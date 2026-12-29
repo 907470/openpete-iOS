@@ -10,6 +10,8 @@ without such a line is reported as unreadable, not as a run without groups.
 
 Run: python3 tests/harness/test_soak_row.py (exit 0 = every case passes).
 """
+import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -97,11 +99,14 @@ class Session(unittest.TestCase):
     """The whole row of a made-up session."""
 
     def test_the_gates_findings_decide(self) -> None:
-        """A session with nothing wrong of its own is what the gate's verdict file says."""
+        """A session with nothing wrong of its own is what the gate's verdict file says; another log, other level rows (which leave nothing counted) and a stop elsewhere are not passed."""
         import argparse
-        import json
+        import contextlib
+        import io
         import unittest.mock as mock
+        rows = "".join(f"{n} 0 1 1 1\n" for n in range(3))
         log = ("clock: vblpos delivered=5\nspuq charged=5\nspureg charged=5\npsxtrace: summary: records=3\n"
+               f"soak-level-rows: wrote 3 rows, digest {soak_oracle_row.fnv(rows.encode())}\n"
                "psxtrace: verifier end: clean (hard_failed=0\nopenpete-exit: reason=psxtrace-eof\n")
         clean = {"schema": 4, "verdict": "PASS", "exit": 0, "ran": ["records"], "owed": ["records"], "findings": []}
         lost = {**clean, "verdict": "FAIL", "exit": 2, "findings": [{"level": "FAIL", "check": "records", "kind": "", "text": "lost"}]}
@@ -110,16 +115,23 @@ class Session(unittest.TestCase):
             (session / "check").mkdir()
             for name, text in (("check/verify.log", log), ("check/check.out", log + "[psx-oracle] card image: identical\n"), ("capture.log", LINE % "ref"),
                                ("trace.bin.loads", ""), ("trace.bin.card1.mcd", "card"), ("fixture.mcr", "card"),
-                               ("check/level.rows", "".join(f"{n} 0 1 1 1\n" for n in range(3)))):
+                               ("check/level.rows", rows)):
                 (session / name).write_text(text)
             args = argparse.Namespace(game="spyro-2", dir=scratch, level_name="x", level=1, seed="0", frames=3, attract="none", repo=".",
                                       min_resident=1, known=False, gate_exit=0)
-            for result, code in ((clean, 0), (lost, 2)):
-                (session / "check/verdict.json").write_text(json.dumps(result))
+            stop = log.replace("clean (hard_failed=0", "failed (hard_failed=1").replace("reason=psxtrace-eof", "reason=psxtrace-divergence")
+            for result, text, level, code in ((clean, log, rows, 0), (lost, log, rows, 2), (clean, None, rows, 2), (clean, log, rows.replace("0 0 1", "0 0 2"), 3),
+                                              (clean, stop + "hard fail: memory at frame=2 region=0 (x)\n", rows, 2), (clean, stop + "hard fail: memory at frame=7 region=0 (x)\n", rows, 2)):
+                (session / "check/verify.log").write_text(text or log)
+                (session / "check/level.rows").write_text(level)
+                (session / "check/verdict.json").write_text(json.dumps({**result, "log": hashlib.sha256((text or "another").encode()).hexdigest()}))
                 args.gate_exit = result["exit"]
                 with mock.patch.multiple(soak_oracle_row, card_level=lambda *_: 1, pending_cut=lambda _: None, off_centre_rows=lambda _: 1,
                                          new_funcs=lambda *_: 0), mock.patch.object(argparse.ArgumentParser, "parse_args", return_value=args):
-                    self.assertEqual(soak_oracle_row.main(), code, result)
+                    with contextlib.redirect_stdout(io.StringIO()) as printed:
+                        self.assertEqual(soak_oracle_row.main(), code, result)
+                self.assertEqual("level.rows is not the file the run wrote" in printed.getvalue(), level != rows, printed.getvalue())
+                self.assertEqual("judged" in printed.getvalue(), text is None, printed.getvalue())
 
 
 class Verdicts(unittest.TestCase):
@@ -132,6 +144,31 @@ class Verdicts(unittest.TestCase):
         for known in (False, True):
             self.assertEqual(judge(["900 resident records"], [], known), "FAIL")
             self.assertEqual(judge(["900 resident records"], ["no command was hashed"], known), "VACUOUS")
+
+    def test_level_rows_are_whole(self) -> None:
+        """One row for each consumed record, in order: a doubled, missing, swapped, negative, broken or further one is wrong."""
+        def of(text, consumed=4, said=None):
+            """Return the rows of TEXT in a log that says it wrote SAID, or that very text."""
+            said = text if said is None else said
+            return soak_oracle_row.level_rows(text, consumed, f"soak-level-rows: wrote {sum(x[:1] != '#' for x in said.splitlines())} rows, digest {soak_oracle_row.fnv(said.encode())}\n")
+        lines = [f"{n} 0 1 1 1" for n in range(4)]
+        whole = "# head\n" + "\n".join(lines) + "\n"
+        self.assertEqual(of(whole), ([[n, 0, 1, 1, 1] for n in range(4)], None))
+        self.assertIsNotNone(of(whole, said=whole.replace("3 0 1 1 1", "3 0 1 1 0"))[1])
+        self.assertIsNotNone(soak_oracle_row.level_rows(whole, 4, "")[1])
+        for bad in (lines[:3], lines + ["4 0 1 1 1"], [lines[0]] * 4, [lines[1], lines[0], *lines[2:]], ["-1 0 1 1 1", *lines[1:]], [*lines[:3], "3 0 1 1"], [],
+                    [*lines[:3], "3 -1 1 1 1"], [*lines[:3], "3 0 1 -9 1"], [*lines[:3], "3 0 1 1 2"], ["0 7 1 1 1", *lines[1:]]):
+            self.assertIsNotNone(of("\n".join(bad))[1], bad)
+
+    def test_the_log_is_the_judged_one(self) -> None:
+        """The log beside the verdict is the one it was given on; another, none, or a verdict that names none is wrong."""
+        with tempfile.TemporaryDirectory() as scratch:
+            check = Path(scratch)
+            self.assertIsNotNone(soak_oracle_row.judged_log(scratch))
+            (check / "verify.log").write_bytes(b"a \xff log\n")
+            for digest, right in ((hashlib.sha256(b"a \xff log\n").hexdigest(), True), ("0" * 64, False), (None, False)):
+                (check / "verdict.json").write_text(json.dumps({"log": digest} if digest else {}))
+                self.assertEqual(soak_oracle_row.judged_log(scratch) is None, right, digest)
 
 
 if __name__ == "__main__":

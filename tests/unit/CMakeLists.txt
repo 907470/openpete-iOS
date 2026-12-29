@@ -119,7 +119,8 @@ add_test(NAME input_stage_test COMMAND input_stage_test)
 
 
 # scene_bound_test - scene_bound.c alone. Which edges of a model's faces the
-# texture continues across, and the store that keeps the bounds per model.
+# texture continues across, how far a filter may go past them, and the store
+# that keeps the bounds per model. Allocations are wrapped to make one fail.
 add_executable(scene_bound_test scene_bound_test.c
     ${CMAKE_SOURCE_DIR}/core/renderer/scene_bound.c)
 target_include_directories(scene_bound_test PRIVATE
@@ -127,6 +128,7 @@ target_include_directories(scene_bound_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/rhi)
 if(NOT WIN32)
     target_link_libraries(scene_bound_test PRIVATE m)
+    target_link_options(scene_bound_test PRIVATE -Wl,--wrap=malloc,--wrap=calloc)
 endif()
 set_target_properties(scene_bound_test PROPERTIES C_STANDARD 11)
 add_test(NAME scene_bound_test COMMAND scene_bound_test)
@@ -206,6 +208,58 @@ if(NOT WIN32)
     target_link_libraries(live_latch_test PRIVATE Threads::Threads)
     add_test(NAME live_latch_test COMMAND live_latch_test)
 endif()
+
+# host_pacer_test - the pacer on a clock the test advances: which present rates
+# interpolate between ticks, and a held rewind's end. Headers only from SDL.
+add_executable(host_pacer_test host_pacer_test.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/host_pacer.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(host_pacer_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/runtime
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/third_party/SDL/include)
+set_target_properties(host_pacer_test PROPERTIES C_STANDARD 11)
+if(NOT WIN32)
+    target_link_libraries(host_pacer_test PRIVATE m)
+endif()
+add_test(NAME host_pacer_test COMMAND host_pacer_test)
+
+# runahead_arm_test - the requested runahead depth outlives the mod that holds
+# runahead off. The linker drops runahead.c's per-tick half, whose symbols the
+# test does not define; not built for Windows, whose linker resolves symbols
+# before it drops sections.
+if(NOT WIN32)
+    add_executable(runahead_arm_test runahead_arm_test.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/runahead.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(runahead_arm_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/runtime
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt
+        ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include)
+    target_compile_options(runahead_arm_test PRIVATE -ffunction-sections -fdata-sections)
+    target_compile_definitions(runahead_arm_test PRIVATE OPENPETE_HAS_PSYCROSS=1)
+    target_link_options(runahead_arm_test PRIVATE -Wl,--gc-sections)
+    target_link_libraries(runahead_arm_test PRIVATE SDL3::SDL3-static m)
+    set_target_properties(runahead_arm_test PROPERTIES C_STANDARD 11)
+    add_test(NAME runahead_arm_test COMMAND runahead_arm_test)
+endif()
+
+# rewind_ring_test - the keyframe cadence and the write slot of the rewind ring
+# across a held rewind, with snapshots and the arena page store stubbed.
+add_executable(rewind_ring_test rewind_ring_test.c
+    ${CMAKE_SOURCE_DIR}/core/record/rewind.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(rewind_ring_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+target_link_libraries(rewind_ring_test PRIVATE SDL3::SDL3-static)
+set_target_properties(rewind_ring_test PROPERTIES C_STANDARD 11)
+add_test(NAME rewind_ring_test COMMAND rewind_ring_test)
 
 # render_res_test - the --resolution grammar and the base-image arithmetic
 # (render_res.c): strict parser, pack round trip, the N width rule, the bound
@@ -391,7 +445,10 @@ set_tests_properties(psxtrace_schedule_spu_transfer PROPERTIES PASS_REGULAR_EXPR
     "SPU transfer polls answered otherwise by openpete: 2 of 13, digest 0x8dcdbf16ef208d0f.*spu-transfer: PASS" FAIL_REGULAR_EXPRESSION "FAIL:|: FAIL")
 add_test(NAME psxtrace_schedule_spu_transfer_outlasts COMMAND psxtrace_schedule_test spu-transfer-outlasts)
 add_test(NAME psxtrace_schedule_spu_transfer_run COMMAND psxtrace_schedule_test spu-transfer-run)
+add_test(NAME psxtrace_schedule_spu_transfer_run_none COMMAND psxtrace_schedule_test spu-transfer-run-none)
+add_test(NAME psxtrace_schedule_spu_transfer_run_wide COMMAND psxtrace_schedule_test spu-transfer-run-wide)
 set_tests_properties(psxtrace_schedule_spu_transfer psxtrace_schedule_spu_transfer_outlasts psxtrace_schedule_spu_transfer_run
+    psxtrace_schedule_spu_transfer_run_none psxtrace_schedule_spu_transfer_run_wide
     PROPERTIES TIMEOUT 30)
 set_tests_properties(psxtrace_schedule_bounds PROPERTIES TIMEOUT 30)
 
@@ -630,6 +687,7 @@ endforeach()
 add_executable(knob_registry_test
     knob_registry_test.c
     ${CMAKE_SOURCE_DIR}/core/config/knob_registry.c
+    ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
     ${CMAKE_SOURCE_DIR}/core/renderer/render_res.c
     ${CMAKE_SOURCE_DIR}/core/config/config.c
     ${CMAKE_SOURCE_DIR}/core/config/config_schema.c
@@ -664,6 +722,7 @@ if(NOT WIN32)
     add_executable(knob_env_race_test
         knob_env_race_test.c
         ${CMAKE_SOURCE_DIR}/core/config/knob_registry.c
+        ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
         ${CMAKE_SOURCE_DIR}/core/renderer/render_res.c
         ${CMAKE_SOURCE_DIR}/core/config/config.c
         ${CMAKE_SOURCE_DIR}/core/config/config_schema.c
@@ -1248,6 +1307,7 @@ add_executable(mod_hostctl_save_test
     ${CMAKE_SOURCE_DIR}/core/launcher/update_check.c
     ${CMAKE_SOURCE_DIR}/core/ui/overlay_anchor.c
     ${CMAKE_SOURCE_DIR}/core/config/knob_registry.c
+    ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
     ${CMAKE_SOURCE_DIR}/core/config/knob_request.c
     ${CMAKE_SOURCE_DIR}/core/config/settings_save.c
     ${CMAKE_SOURCE_DIR}/core/renderer/render_res.c
@@ -1310,6 +1370,48 @@ if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         ENVIRONMENT "KNOB_QUEUE_PLANT=1;TSAN_OPTIONS=halt_on_error=1 exitcode=66"
         PASS_REGULAR_EXPRESSION "WARNING: ThreadSanitizer: data race")
 endif()
+
+# codegen_stamp_test - the key a first-boot module is stored under
+# (games/common/codegen_stamp.cpp): one game's inputs turn its stamp alone,
+# the shared kit, the recompiler and the compiler turn every game's.
+add_executable(codegen_stamp_test
+    codegen_stamp_test.cpp
+    ${CMAKE_SOURCE_DIR}/games/common/codegen_stamp.cpp)
+target_include_directories(codegen_stamp_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common)
+set_target_properties(codegen_stamp_test PROPERTIES CXX_STANDARD 17)
+add_test(NAME codegen_stamp_test COMMAND codegen_stamp_test)
+
+# state_card_test - a savestate's card against the ordinary card of an install
+# in another folder (core/record/state_card.c): the admitted case, and each
+# condition of the rule alone false.
+add_executable(state_card_test
+    state_card_test.c
+    ${CMAKE_SOURCE_DIR}/core/record/state_card.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(state_card_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/record)
+set_target_properties(state_card_test PROPERTIES C_STANDARD 11)
+add_test(NAME state_card_test COMMAND state_card_test ${CMAKE_CURRENT_BINARY_DIR}/state_card_test.d)
+set_tests_properties(state_card_test PROPERTIES LABELS "savestate")
+
+# state_ident_test - the identity in a state file's header
+# (core/record/state_ident.c): a module of the same disc with another codegen
+# stamp reads the same states; another disc, layout number or register file is
+# refused; both hashed forms equal values computed outside the program.
+add_executable(state_ident_test
+    state_ident_test.c
+    ${CMAKE_SOURCE_DIR}/core/record/state_ident.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c)
+target_include_directories(state_ident_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/host
+    ${CMAKE_SOURCE_DIR}/core/record)
+set_target_properties(state_ident_test PROPERTIES C_STANDARD 11)
+add_test(NAME state_ident_test COMMAND state_ident_test)
+set_tests_properties(state_ident_test PROPERTIES LABELS "savestate")
 
 # mod_save_block_test - the mod-save key's block a savestate carries
 # (core/mods/mod_save.c): a block with a legacy length, key, key slot or
@@ -1528,11 +1630,13 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     add_executable(mod_shader_compile_test
         mod_shader_compile_test.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+        ${CMAKE_SOURCE_DIR}/core/host/sha256.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
         ${CMAKE_SOURCE_DIR}/core/diag/log.c)
     target_include_directories(mod_shader_compile_test PRIVATE
         ${CMAKE_SOURCE_DIR}/core/include
         ${CMAKE_SOURCE_DIR}/core/mods
+        ${CMAKE_SOURCE_DIR}/core/rhi
         ${CMAKE_SOURCE_DIR}/third_party)
     target_include_directories(mod_shader_compile_test SYSTEM PRIVATE
         ${CMAKE_BINARY_DIR}/third_party/glslang/include)
@@ -1558,8 +1662,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     # (core/mods/mod_shader_stamp.c): it records every file a compile
     # includes (nested SDK includes, mod-local and subdirectory includes,
     # absent SDK probes), so an edit to any of them makes the cached SPIR-V
-    # stale; the prebuilt interface hash covers every staged SDK shader.
-    # POSIX only (mkdtemp, mkdir with a mode).
+    # stale. POSIX only (mkdtemp, mkdir with a mode).
     if(NOT WIN32)
         add_executable(mod_shader_stamp_test
             mod_shader_stamp_test.c
@@ -1577,18 +1680,153 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
             ${CMAKE_BINARY_DIR}/third_party/glslang/include)
         target_link_libraries(mod_shader_stamp_test PRIVATE
             glslang glslang-default-resource-limits)
-        set_target_properties(mod_shader_stamp_test PROPERTIES C_STANDARD 99)
+        target_link_options(mod_shader_stamp_test PRIVATE -Wl,--wrap=op_atomic_write_file)
+        # Under LTO the link drops the wrapped function (rhi_compile_stress below).
+        set_target_properties(mod_shader_stamp_test PROPERTIES C_STANDARD 99 INTERPROCEDURAL_OPTIMIZATION OFF)
         add_dependencies(mod_shader_stamp_test spyro1_sdk_stage)
         add_test(NAME mod_shader_stamp
                  COMMAND mod_shader_stamp_test ${_shader_dir}/sdk
                          ${CMAKE_SOURCE_DIR}/mods/declarative-reshade/shaders/tint.frag)
         set_tests_properties(mod_shader_stamp PROPERTIES LABELS "mods")
+        # mod_shader_ihash_test - the interface hash a prebuilt mod shader
+        # must match (core/mods/mod_shader_ihash.c), one per contract file: the
+        # edits that keep and those that change each on a small SDK whose values
+        # are pinned, and on the staged SDK the hashes against glslang's
+        # preprocessor.
+        add_executable(mod_shader_ihash_test
+            mod_shader_ihash_test.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+            ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(mod_shader_ihash_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(mod_shader_ihash_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_shader_ihash_test PRIVATE
+            glslang glslang-default-resource-limits)
+        set_target_properties(mod_shader_ihash_test PROPERTIES C_STANDARD 11)
+        add_dependencies(mod_shader_ihash_test spyro1_sdk_stage)
+        add_test(NAME mod_shader_ihash
+                 COMMAND mod_shader_ihash_test ${_shader_dir}/sdk
+                         ${CMAKE_SOURCE_DIR}/core/mods/sdk/shader_releases)
+        set_tests_properties(mod_shader_ihash PROPERTIES LABELS "mods")
+        # mod_shader_prebuilt_test - which `.spv` without a source the shader
+        # registration (core/mods/mod_shader.c) takes: one of each contract,
+        # with no sidecar, wrong ones and its own.
+        add_executable(mod_shader_prebuilt_test
+            mod_shader_prebuilt_test.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_form.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_stages.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+            ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+            ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(mod_shader_prebuilt_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/include/psxrt
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/core/host
+            ${CMAKE_SOURCE_DIR}/core/rhi
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(mod_shader_prebuilt_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_shader_prebuilt_test PRIVATE
+            glslang glslang-default-resource-limits SDL3::SDL3-static ${CMAKE_DL_LIBS})
+        set_target_properties(mod_shader_prebuilt_test PROPERTIES C_STANDARD 11)
+        add_dependencies(mod_shader_prebuilt_test spyro1_sdk_stage)
+        add_test(NAME mod_shader_prebuilt
+                 COMMAND mod_shader_prebuilt_test ${_shader_dir}/sdk)
+        set_tests_properties(mod_shader_prebuilt PROPERTIES LABELS "mods")
+        # mod_shader_cache_test - the compile cache behind the same
+        # registration: which sources compile again and what the folder holds.
+        get_target_property(_shader_srcs mod_shader_prebuilt_test SOURCES)
+        list(TRANSFORM _shader_srcs REPLACE "^mod_shader_prebuilt_test.c$" "mod_shader_cache_test.c")
+        add_executable(mod_shader_cache_test ${_shader_srcs})
+        foreach(_p INCLUDE_DIRECTORIES LINK_LIBRARIES)
+            get_target_property(_v mod_shader_prebuilt_test ${_p})
+            set_target_properties(mod_shader_cache_test PROPERTIES ${_p} "${_v}")
+        endforeach()
+        target_include_directories(mod_shader_cache_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        set_target_properties(mod_shader_cache_test PROPERTIES C_STANDARD 11)
+        add_dependencies(mod_shader_cache_test spyro1_sdk_stage)
+        add_test(NAME mod_shader_cache
+                 COMMAND mod_shader_cache_test ${_shader_dir}/sdk)
+        set_tests_properties(mod_shader_cache PROPERTIES LABELS "mods")
+        # mod_glsl_key_test - the build key of a compiled mod shader
+        # (core/mods/mod_glsl.c): each thing glslang is given, changed alone,
+        # changes it. The test includes the source to reach the options.
+        add_executable(mod_glsl_key_test
+            mod_glsl_key_test.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(mod_glsl_key_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(mod_glsl_key_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_glsl_key_test PRIVATE
+            glslang glslang-default-resource-limits)
+        set_target_properties(mod_glsl_key_test PROPERTIES C_STANDARD 99)
+        add_test(NAME mod_glsl_key COMMAND mod_glsl_key_test)
+        set_tests_properties(mod_glsl_key PROPERTIES LABELS "mods")
     endif()
     add_test(NAME mod_shader_table_move
              COMMAND mod_shader_compile_test
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/spv-cdata-mods
                      ${_shader_dir}/sdk "${_spirv_val}" --expect-moved)
     set_tests_properties(mod_shader_table_move PROPERTIES LABELS "mods")
+
+    # mod_filter_module_test - the fragment modules that draw with a mod's
+    # texture filter (core/rhi/shaders/psx_tap_form.glsl): every profile with
+    # filters of each kind, under a material and without one, and every stage of
+    # the engine that draws filtered faces (core/mods/mod_filter_stages.h), put
+    # together as the engine does and compiled against the staged SDK. POSIX
+    # only (mkdtemp).
+    if(NOT WIN32)
+        add_executable(mod_filter_module_test
+            mod_filter_module_test.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_stages.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(mod_filter_module_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(mod_filter_module_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_filter_module_test PRIVATE
+            glslang glslang-default-resource-limits)
+        set_target_properties(mod_filter_module_test PROPERTIES C_STANDARD 99)
+        add_dependencies(mod_filter_module_test spyro1_sdk_stage)
+        add_test(NAME mod_filter_module
+                 COMMAND mod_filter_module_test ${_shader_dir}/sdk
+                         ${CMAKE_BINARY_DIR}/core/rhi/shaders "${_spirv_val}")
+        set_tests_properties(mod_filter_module PROPERTIES LABELS "mods")
+    endif()
 
     # mod_material_link_test - material composition by source prefixing
     # (core/mods/mod_mat_link.c): every in-tree material shader classified
@@ -1602,6 +1840,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         mod_material_link_test.c
         mod_material_link_vk.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
@@ -1633,6 +1872,196 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
                      --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/data/mat-link)
     set_tests_properties(mod_material_link_vk PROPERTIES LABELS "mods;vulkan"
                          SKIP_RETURN_CODE 77)
+
+    # mod_filter_source_test - a texture filter's file checked by itself
+    # (core/mods/mod_filter_source.c): for each rule a text that keeps it and
+    # one that breaks it with the line and words of the refusal, the filters
+    # under data/mod-filter, texts too large, too deep or too long, on a
+    # thread with 1 MiB of stack, damaged modules, and an accepted filter in
+    # one module with a material of the same names. What the check puts into a
+    # text is run on the host (spv_run.h): bounds of indices, counters of
+    # loops, and the picks of every accepted file against the author's text.
+    set(MOD_FILTER_SOURCE_SOURCES
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_text.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_words.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
+        ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+        ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c
+        ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+    add_executable(mod_filter_source_test mod_filter_source_test.c ${MOD_FILTER_SOURCE_SOURCES})
+    target_include_directories(mod_filter_source_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/mods)
+    target_include_directories(mod_filter_source_test SYSTEM PRIVATE
+        ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+    target_link_libraries(mod_filter_source_test PRIVATE
+        glslang glslang-default-resource-limits $<$<NOT:$<PLATFORM_ID:Windows>>:m>)
+    set_target_properties(mod_filter_source_test PROPERTIES C_STANDARD 11)
+    add_dependencies(mod_filter_source_test spyro1_sdk_stage)
+    add_test(NAME mod_filter_source_test
+             COMMAND mod_filter_source_test ${_shader_dir}/sdk ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
+    set_tests_properties(mod_filter_source_test PROPERTIES LABELS "mods")
+
+    # mod_filter_memory_test - the same check with each of its allocations
+    # failing in turn: a refusal for lack of memory never names the file.
+    if(NOT WIN32 AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(mod_filter_memory_test mod_filter_memory_test.c ${MOD_FILTER_SOURCE_SOURCES})
+        target_include_directories(mod_filter_memory_test PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods)
+        target_include_directories(mod_filter_memory_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_filter_memory_test PRIVATE glslang glslang-default-resource-limits m)
+        target_link_options(mod_filter_memory_test PRIVATE
+            -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc)
+        set_target_properties(mod_filter_memory_test PROPERTIES
+            C_STANDARD 11 INTERPROCEDURAL_OPTIMIZATION OFF)
+        add_test(NAME mod_filter_memory_test COMMAND mod_filter_memory_test)
+        set_tests_properties(mod_filter_memory_test PROPERTIES LABELS "mods")
+    endif()
+
+    # mod_form_test - a texture filter and a fragment stage in one module
+    # (core/mods/mod_form.c, mod_twin.c and their builds in mod_shader.c):
+    # materials, a combined module and every stage of the engine built with
+    # filters, the form each comes to, its constant tables, whose failure a
+    # failure is, each allocation failing in turn, and a second process that has
+    # to find every module in the cache.
+    if(TARGET mod_shader_prebuilt_test AND NOT WIN32 AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        get_target_property(_form_srcs mod_shader_prebuilt_test SOURCES)
+        list(TRANSFORM _form_srcs REPLACE "^mod_shader_prebuilt_test.c$" "mod_form_test.c")
+        list(APPEND _form_srcs ${MOD_FILTER_SOURCE_SOURCES})
+        list(REMOVE_DUPLICATES _form_srcs)
+        add_executable(mod_form_test ${_form_srcs})
+        foreach(_p INCLUDE_DIRECTORIES LINK_LIBRARIES)
+            get_target_property(_v mod_shader_prebuilt_test ${_p})
+            set_target_properties(mod_form_test PROPERTIES ${_p} "${_v}")
+        endforeach()
+        target_include_directories(mod_form_test SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(mod_form_test PRIVATE m)
+        target_link_options(mod_form_test PRIVATE
+            -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc)
+        set_target_properties(mod_form_test PROPERTIES
+            C_STANDARD 11 INTERPROCEDURAL_OPTIMIZATION OFF)
+        add_dependencies(mod_form_test spyro1_sdk_stage)
+        add_test(NAME mod_form_test
+                 COMMAND mod_form_test ${_shader_dir}/sdk ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
+        set_tests_properties(mod_form_test PROPERTIES LABELS "mods" TIMEOUT 600)
+    endif()
+
+    # mod_filter_state_test - what each channel is drawn with as mods are
+    # loaded, switched off and on, reloaded and gone
+    # (core/mods/mod_filter_state.c, mod_filter_store.c, mod_filter_pick.c),
+    # over a made-up loader and files of the test's own. mod_filter_state_tsan
+    # runs its case with threads under ThreadSanitizer.
+    set(MOD_FILTER_STATE_SOURCES
+        mod_filter_state_test.c
+        ${CMAKE_SOURCE_DIR}/core/config/paths.c
+        ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_pick.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_result.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_state.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_store.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_text.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_words.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
+        ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+        ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+        ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c
+        ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+    set(MOD_FILTER_STATE_TARGETS mod_filter_state_test)
+    if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        list(APPEND MOD_FILTER_STATE_TARGETS mod_filter_state_test_tsan)
+    endif()
+    foreach(_target ${MOD_FILTER_STATE_TARGETS})
+        add_executable(${_target} ${MOD_FILTER_STATE_SOURCES})
+        target_include_directories(${_target} PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/include/psxrt
+            ${CMAKE_SOURCE_DIR}/core/mods)
+        target_include_directories(${_target} SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(${_target} PRIVATE
+            glslang glslang-default-resource-limits SDL3::SDL3-static Threads::Threads)
+        set_target_properties(${_target} PROPERTIES C_STANDARD 11)
+    endforeach()
+    add_test(NAME mod_filter_state_test
+             COMMAND mod_filter_state_test ${CMAKE_CURRENT_BINARY_DIR}/mod-filter-state)
+    set_tests_properties(mod_filter_state_test PROPERTIES LABELS "mods")
+    if(TARGET mod_filter_state_test_tsan)
+        target_compile_options(mod_filter_state_test_tsan PRIVATE -fsanitize=thread -g -O1)
+        target_link_options(mod_filter_state_test_tsan PRIVATE -fsanitize=thread)
+        set_target_properties(mod_filter_state_test_tsan PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+        add_test(NAME mod_filter_state_tsan
+                 COMMAND setarch ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:mod_filter_state_test_tsan>
+                         ${CMAKE_CURRENT_BINARY_DIR}/mod-filter-state-tsan threads)
+        set_tests_properties(mod_filter_state_tsan PROPERTIES LABELS "mods;tsan"
+            ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1 exitcode=66")
+    endif()
+
+    # mod_spv_alpha_test - whether a compiled material hands its texel's alpha
+    # back unchanged and drops no pixel (core/mods/mod_spv_alpha.c), over
+    # small sources whose answer is known. The _planted test links a copy of
+    # the trace that keeps the first path into a block and forgets the others,
+    # and passes when the cases that hang on it come out wrong.
+    set(_alpha_src ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c)
+    set(_alpha_bad ${CMAKE_CURRENT_BINARY_DIR}/mod_spv_alpha_planted.c)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_alpha_src})
+    file(READ ${_alpha_src} _alpha_text)
+    string(REPLACE "(uint8_t)(in[v] & f->cur[v])" "in[v]" _alpha_text_bad "${_alpha_text}")
+    if(_alpha_text_bad STREQUAL _alpha_text)
+        message(FATAL_ERROR "mod_spv_alpha_test: the line that joins two paths is not in ${_alpha_src}")
+    endif()
+    file(GENERATE OUTPUT ${_alpha_bad} CONTENT "${_alpha_text_bad}")
+    foreach(_alpha_case IN ITEMS "mod_spv_alpha_test|${_alpha_src}|" "mod_spv_alpha_planted_test|${_alpha_bad}|--planted")
+        string(REPLACE "|" ";" _alpha_case "${_alpha_case}")
+        list(GET _alpha_case 0 _alpha_name)
+        list(GET _alpha_case 1 _alpha_trace)
+        list(GET _alpha_case 2 _alpha_arg)
+        add_executable(${_alpha_name}
+            mod_spv_alpha_test.c
+            ${_alpha_trace}
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
+            ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+            ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+            ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+        target_include_directories(${_alpha_name} PRIVATE
+            ${CMAKE_SOURCE_DIR}/core/include
+            ${CMAKE_SOURCE_DIR}/core/mods
+            ${CMAKE_SOURCE_DIR}/third_party)
+        target_include_directories(${_alpha_name} SYSTEM PRIVATE
+            ${CMAKE_BINARY_DIR}/third_party/glslang/include)
+        target_link_libraries(${_alpha_name} PRIVATE
+            glslang glslang-default-resource-limits)
+        set_target_properties(${_alpha_name} PROPERTIES C_STANDARD 11)
+        add_dependencies(${_alpha_name} spyro1_sdk_stage)
+        add_test(NAME ${_alpha_name} COMMAND ${_alpha_name} ${_shader_dir}/sdk ${_alpha_arg})
+        set_tests_properties(${_alpha_name} PROPERTIES LABELS "mods")
+    endforeach()
 endif()
 
 # rhi_smoketest --headless - the RHI self-checking cases on a surfaceless
@@ -1755,6 +2184,22 @@ add_test(NAME mod_mat_keys_test
          COMMAND mod_mat_keys_test ${CMAKE_SOURCE_DIR}/docs/src/modding/shaders.md)
 set_tests_properties(mod_mat_keys_test PROPERTIES LABELS "mods")
 
+# mod_filter_test - a mod's texture filters as its manifest declares them
+# (core/mods/mod_filter.c): for each rule a manifest that keeps it and one
+# that breaks it with the log's line, and the order in which a channel finds
+# its filter.
+add_executable(mod_filter_test
+    mod_filter_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
+    ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+target_include_directories(mod_filter_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_filter_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_filter_test COMMAND mod_filter_test ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
+set_tests_properties(mod_filter_test PROPERTIES LABELS "mods")
+
 # mod_object_test - a mod's compiled object against its stamp
 # (core/mods/mod_object.c): an emptied, cut or missing object is stale, a
 # one-line stamp is unproven, and a failed write never leaves an object
@@ -1783,6 +2228,7 @@ add_executable(mod_unpack_test
     mod_unpack_test.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_unpack.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_object.c
+    ${CMAKE_SOURCE_DIR}/core/host/remove_tree.c
     ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
     ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
     ${CMAKE_SOURCE_DIR}/core/host/sha256.c
@@ -1800,7 +2246,7 @@ set_tests_properties(mod_unpack_test PROPERTIES LABELS "mods")
 # mod_deps_test - the files a mod's sources include (core/mods/mod_deps.c):
 # the make rules GCC and clang print, Windows paths included, become the list
 # the loader keeps, and the build key moves with the content and the presence of
-# each listed file.
+# each listed file and of every file under src/.
 add_executable(mod_deps_test
     mod_deps_test.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_deps.c
@@ -1810,6 +2256,50 @@ set_target_properties(mod_deps_test PROPERTIES C_STANDARD 11)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
 add_test(NAME mod_deps_test COMMAND mod_deps_test ${CMAKE_CURRENT_BINARY_DIR}/mod_deps_scratch)
 set_tests_properties(mod_deps_test PROPERTIES LABELS "mods")
+
+# mod_prepare_store_test - the store of mods' prepare results
+# (core/mods/mod_prepare_store.cpp): keys, selection, cleaning, remembered
+# failures and the lookup thread; child processes that share a store, hold it
+# and are killed; and a writer that ends, or whose call fails, at each file
+# call of a run. The wrapped calls include the C++ library's own.
+add_executable(mod_prepare_store_test
+    mod_prepare_store_test.cpp
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare_store.cpp
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_deps.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/remove_tree.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(mod_prepare_store_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/mods)
+target_link_libraries(mod_prepare_store_test PRIVATE SDL3::SDL3-static)
+target_link_options(mod_prepare_store_test PRIVATE -static-libstdc++
+    -Wl,--wrap=fopen,--wrap=fwrite,--wrap=fflush,--wrap=fclose,--wrap=remove)
+if(WIN32)
+    target_link_options(mod_prepare_store_test PRIVATE -Wl,--wrap=_commit)
+    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/openpete_manifest.rc
+         "1 24 \"${CMAKE_SOURCE_DIR}/games/common/openpete.manifest\"\n")
+    target_sources(mod_prepare_store_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/openpete_manifest.rc)
+else()
+    target_link_options(mod_prepare_store_test PRIVATE -Wl,--wrap=fsync,--wrap=rename,--wrap=mkdir)
+endif()
+set_target_properties(mod_prepare_store_test PROPERTIES C_STANDARD 11 CXX_STANDARD 20)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_store_scratch)
+add_test(NAME mod_prepare_store_test COMMAND mod_prepare_store_test ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_store_scratch)
+set_tests_properties(mod_prepare_store_test PROPERTIES LABELS "mods" TIMEOUT 300)
+
+# prepare_table - the compile-time checks that make every mod api entry declare
+# whether a prepare step may call it (core/mods/mod_prepare_table.c), broken
+# one at a time under each compiler found.
+add_test(NAME prepare_table COMMAND ${CMAKE_SOURCE_DIR}/tests/harness/check_prepare_table.sh)
+set_tests_properties(prepare_table PROPERTIES LABELS "mods")
 
 # tracer_snapshot_test - the Spyro 1 tracer set copy clamps the guest set
 # count to the game's four-entry tables (fake bus, no game link).
@@ -2297,6 +2787,25 @@ target_include_directories(sfx_name_parse_test PRIVATE
 set_target_properties(sfx_name_parse_test PROPERTIES C_STANDARD 11)
 add_test(NAME sfx_name_parse_test COMMAND sfx_name_parse_test)
 
+# nr_filter_plan_test - nr_filter_plan.c alone: the texel filter of each kind
+# of surface that a filter or a harness table stands for.
+add_executable(nr_filter_plan_test nr_filter_plan_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_plan.c)
+target_include_directories(nr_filter_plan_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(nr_filter_plan_test PROPERTIES C_STANDARD 11)
+add_test(NAME nr_filter_plan_test COMMAND nr_filter_plan_test)
+
+# rhi_pipe_forms_test - rhi_pipe_forms.c alone: which built object each form
+# of a pipeline names, and which forms need a build.
+add_executable(rhi_pipe_forms_test rhi_pipe_forms_test.c
+    ${CMAKE_SOURCE_DIR}/core/rhi/rhi_pipe_forms.c)
+target_include_directories(rhi_pipe_forms_test PRIVATE ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(rhi_pipe_forms_test PROPERTIES C_STANDARD 11)
+add_test(NAME rhi_pipe_forms_test COMMAND rhi_pipe_forms_test)
+
 # rhi_compile_stress - variant-explicit compile jobs run on worker threads
 # while the mod registry's per-tick writers, enable toggles and hot reloads
 # run on a guest thread and the display owner makes jobs, edits the
@@ -2312,10 +2821,14 @@ set(RHI_STRESS_SOURCES
     rhi_compile_stress.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_form.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_stages.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_alpha.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_link.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
     ${CMAKE_SOURCE_DIR}/core/host/sha256.c
@@ -2351,10 +2864,11 @@ set_tests_properties(rhi_compile_stress PROPERTIES SKIP_RETURN_CODE 77 LABELS "v
 add_test(NAME rhi_compile_pool_boot COMMAND rhi_compile_stress 0 0 - boot)
 set_tests_properties(rhi_compile_pool_boot PROPERTIES SKIP_RETURN_CODE 77 LABELS "vulkan")
 
-# rhi_filter_const_test - constant 10 of a filtered twin carries its
+# rhi_filter_const_test - the filter constant of a filtered twin carries its
 # pipeline's blend class, over every blend mode and texel filter, in the job's
-# key and in the copy it compiles from. Compiles rhi_vulkan.c in for its static
-# functions; no Vulkan device.
+# key and in the copy it compiles from, and a mod's stage is handed the ids of
+# its contract alone. Compiles rhi_vulkan.c in for its static functions; no
+# Vulkan device.
 get_property(OPENPETE_RHI_SOURCES GLOBAL PROPERTY OPENPETE_RHI_SOURCES)
 set(RHI_FILTER_CONST_SOURCES ${OPENPETE_RHI_SOURCES})
 list(FILTER RHI_FILTER_CONST_SOURCES EXCLUDE REGEX "rhi_vulkan\\.c$")
@@ -2555,6 +3069,23 @@ set_target_properties(mod_modset_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_modset_test COMMAND mod_modset_test)
 set_tests_properties(mod_modset_test PROPERTIES LABELS "mods")
 
+# shadow_ground_test - shadow_ground.c without the renderer. Which see-through faces
+# carry a player's shadow: ice, a shore, a ledge, a roof, a film and a wall.
+add_executable(shadow_ground_test shadow_ground_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_ground.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(shadow_ground_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+target_link_libraries(shadow_ground_test PRIVATE SDL3::SDL3-static)
+if(NOT WIN32)
+    target_link_libraries(shadow_ground_test PRIVATE m)
+endif()
+set_target_properties(shadow_ground_test PROPERTIES C_STANDARD 11)
+add_test(NAME shadow_ground_test COMMAND shadow_ground_test)
+
 # Every OPENPETE_* read in core/ and games/ calls op_envrow_get, so every
 # executable defined above compiles the variable store
 # (core/host/env_rows.c) under its own flags, sanitizer builds included,
@@ -2573,3 +3104,19 @@ foreach(unit_target IN LISTS OPENPETE_UNIT_TARGETS)
         target_sources(${unit_target} PRIVATE ${CMAKE_SOURCE_DIR}/core/host/env_rows.c)
     endif()
 endforeach()
+
+# shadow_ellipse_test - compiles shadow_ellipse.c and shadow_pose.c alone. The
+# player shadow's ellipse against rings of known shape, the ring's own turn, a
+# pair of ticks nearly half a turn apart and a turn past the byte's wrap.
+add_executable(shadow_ellipse_test shadow_ellipse_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_ellipse.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_pose.c)
+target_include_directories(shadow_ellipse_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+if(NOT WIN32)
+    target_link_libraries(shadow_ellipse_test PRIVATE m)
+endif()
+set_target_properties(shadow_ellipse_test PROPERTIES C_STANDARD 11)
+add_test(NAME shadow_ellipse_test COMMAND shadow_ellipse_test)

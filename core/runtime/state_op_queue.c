@@ -6,6 +6,25 @@
 
 #include <string.h>
 
+int state_req_op(int req, state_op_kind* op) {
+    if (req == (STATE_REQ_SAVE | STATE_REQ_LOAD)) return -1;
+    if (!req) return 0;
+    *op = req == STATE_REQ_SAVE ? STATE_OP_SAVE_SLOT : STATE_OP_LOAD_SLOT;
+    return 1;
+}
+
+const char* state_op_notice(state_op_kind kind, int rc, int present) {
+    if (kind == STATE_OP_SAVE_SLOT) return rc == STATE_OP_DONE ? "STATE SAVED: SLOT %u" : "SAVE FAILED: SLOT %u";
+    if (kind != STATE_OP_LOAD_SLOT) return NULL;
+    switch (rc) {
+    case STATE_OP_DONE:         return "STATE LOADED: SLOT %u";
+    case STATE_OP_SITE:         return "LOAD WAITS: SLOT %u";
+    case STATE_OP_SUPERSEDED:   return "LOAD DROPPED: SLOT %u SAVED OVER";
+    case STATE_OP_SITE_REFUSED: return "LOAD REFUSED: SLOT %u";
+    default:                    return present ? "LOAD REFUSED: SLOT %u" : "LOAD: SLOT %u EMPTY";
+    }
+}
+
 /** @brief Report whether two paths name one file, however each is spelled. */
 static int same_file(const char* a, const char* b) {
     return a && b && (strcmp(a, b) == 0 || (openpete_paths_within(a, b) && openpete_paths_within(b, a)));

@@ -1,0 +1,17 @@
+The window image is sampled by a filter without the transition to the sampled layout.
+Rows: spyro-1:validation-live=FAIL:VUID-vkCmdDraw-None-08114
+
+--- a/core/rhi/rhi_vulkan.c
++++ b/core/rhi/rhi_vulkan.c
+@@ -14324,11 +14324,4 @@
+     /* off_rp left the image TRANSFER_SRC (its finalLayout); its subpass->
+      * external dependency covers TRANSFER reads only, so raise our own
+      * color-write -> fragment-read barrier with the layout flip. */
+-    image_barrier(dev->cmd[dev->frame], dev->off_image,
+-                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+-                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+-                  VK_ACCESS_SHADER_READ_BIT,
+-                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+-                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+ }

@@ -396,14 +396,14 @@ layout(constant_id = 4) const bool SLOT_CONTEST = false;
  * 26-28, bit 25 the mode-7 verdict-class word. 0 in every shipped
  * configuration, so the driver drops each tint branch from the stage. */
 layout(constant_id = 9) const int TER_TINT = 0;
-/* Spec-constant 10, as psx_filter.glsl: the texel filter (RHI_TEX_FILTER_*).
+/* Spec-constant 31, as psx_filter.glsl: the texel filter (RHI_TEX_FILTER_*).
  * The tile block word (vTexBlock) and the neighbour word (vNbr) are read
  * only by a filtered fragment stage, so under nearest the stage neither
  * computes nor writes them (TER_TEX_CARRIER false); kill_vert, whose
  * vertex draws nothing, leaves them unwritten too. The census vertex
  * stages (TERRAIN_TEX_CARRIER, native_terrain_cache.c tc_pipe) write them
  * under every filter: the texel censuses read them at nearest. */
-layout(constant_id = 10) const int TER_TEX_FILTER = 0;
+layout(constant_id = 31) const int TER_TEX_FILTER = 0;
 #ifdef TERRAIN_TEX_CARRIER
 const bool TER_TEX_CARRIER = true;
 #else

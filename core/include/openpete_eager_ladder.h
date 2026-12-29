@@ -202,6 +202,31 @@ static inline int64_t op_eager_ladder_fill(int64_t len, int afford, int64_t floo
     return period;
 }
 
+/** @brief Return the spacing of a free span under a render rate below two presents per tick: the render period itself, not the span's even division.
+ *
+ * op_eager_ladder_fill stretches the period until the instants fill the
+ * span. Below two render periods per tick that leaves one instant per tick
+ * at every rate. At the render period the span ends before its end, the next
+ * one continues after its last instant with the remainder added to its
+ * length, and the spans hold one or two instants in the proportion the rate
+ * asks for, all one period apart. A span the budget or a floor above the
+ * render period limits keeps the division, and so does every rate of two
+ * presents per tick or more.
+ * @param period The period op_eager_ladder_fill returned.
+ * @param len The span's length in nanoseconds.
+ * @param count The number of instants op_eager_ladder_fill returned.
+ * @param floor_ns The least period in nanoseconds.
+ * @param cap_ns The render period in nanoseconds.
+ * @param tick_ns The tick period in nanoseconds.
+ * @param after Nonzero when the anchor is the previous span's last instant.
+ * @return The spacing in nanoseconds. */
+static inline int64_t op_eager_rate_spacing(int64_t period, int64_t len, int count, int64_t floor_ns,
+                                            int64_t cap_ns, int64_t tick_ns, int after)
+{
+    if (cap_ns <= 0 || floor_ns > cap_ns || 2 * cap_ns <= tick_ns) return period;
+    return count == len / cap_ns + (after ? 0 : 1) ? cap_ns : period;
+}
+
 /** @brief Return a span's first instant when it continues the previous span's grid, and the instant that grid placed before it.
  *
  * The continuation is the previous span's last instant plus one period.

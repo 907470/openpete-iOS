@@ -3,11 +3,11 @@
 
 #include "mod_unpack.h"
 #include "mod_object.h" /* a shipped object's own check */
+#include "../host/remove_tree.h"
 #include "../host/sha256.h"
 #include "miniz.h"
 #include "openpete_atomic_file.h"
 #include "openpete_log.h"
-#include "openpete_paths.h" /* openpete_paths_is_link */
 
 #include <dirent.h>
 #include <errno.h>
@@ -39,45 +39,6 @@ static long long file_size(const char* path) {
 static int path_exists(const char* path) {
     struct stat st;
     return stat(path, &st) == 0;
-}
-
-/** @brief Remove a directory tree (or a file) at path, depth first, removing each link itself without following it.
- *
- * A link (a symbolic link, or a junction on Windows; openpete_paths_is_link)
- * is removed as an entry and never entered, so a link in the tree to a
- * directory outside it leaves that directory's contents alone. Entries that
- * cannot be removed (a DLL the process holds on Windows) are left, and the
- * removal of their parents then fails.
- * @param path The tree's root.
- * @return 0 when nothing remains at path, -1 otherwise. */
-static int mod_rmtree(const char* path) {
-    if (openpete_paths_is_link(path)) {
-        if (remove(path) == 0) return 0;
-#ifdef _WIN32
-        return _rmdir(path) == 0 ? 0 : -1; /* a directory link or junction */
-#else
-        return -1;
-#endif
-    }
-    struct stat st;
-    if (stat(path, &st) != 0) return 0;
-    if (!S_ISDIR(st.st_mode)) return remove(path) == 0 ? 0 : -1;
-    DIR* d = opendir(path);
-    if (d) {
-        struct dirent* e;
-        while ((e = readdir(d)) != NULL) {
-            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-            char child[MOD_PATH_MAX];
-            snprintf(child, sizeof child, "%s/%s", path, e->d_name);
-            (void)mod_rmtree(child);
-        }
-        closedir(d);
-    }
-#ifdef _WIN32
-    return _rmdir(path) == 0 ? 0 : -1;
-#else
-    return rmdir(path) == 0 ? 0 : -1;
-#endif
 }
 
 /** @brief Find the single top-level directory that wraps every entry of a zip with no root-level mod.toml.
@@ -234,7 +195,7 @@ static void zip_merge_data(const char* staging) {
         }
         closedir(d);
     }
-    (void)mod_rmtree(zd);
+    (void)op_remove_tree(zd);
 }
 
 /** @brief Move the player's data directory and edited config.toml from the unpacked tree into the staged one.
@@ -448,7 +409,7 @@ static int zip_stage(mz_zip_archive* zip, const char* staging, size_t wrap_len, 
                      int* files) {
     char toml[MOD_PATH_MAX + 24];
     snprintf(toml, sizeof toml, "%s/mod.toml", staging);
-    (void)mod_rmtree(staging);
+    (void)op_remove_tree(staging);
     mod_mkdir(staging);
     int ok = zip_within_bounds(zip, id) && zip_extract_all(zip, staging, wrap_len, id, files);
     if (ok && !path_exists(toml)) {
@@ -457,7 +418,7 @@ static int zip_stage(mz_zip_archive* zip, const char* staging, size_t wrap_len, 
         ok = 0;
     }
     if (ok) return 0;
-    (void)mod_rmtree(staging);
+    (void)op_remove_tree(staging);
     return -1;
 }
 
@@ -478,14 +439,14 @@ static int zip_install(const char* staging, const char* dest, const char* stamp_
     if (moved < 0) {
         OPL_ERROR_F("mods", "%s.zip: the player's data could not move to the new version - previous "
                     "tree kept, skipped", id);
-        (void)mod_rmtree(staging);
+        (void)op_remove_tree(staging);
         return -1;
     }
-    if (op_atomic_replace_dir(staging, dest, mod_rmtree) != 0) {
+    if (op_atomic_replace_dir(staging, dest, op_remove_tree) != 0) {
         OPL_ERROR_F("mods", "%s.zip: cannot replace %s (a file in it is in "
                     "use?) - skipped", id, dest);
         if (moved) zip_return_data(dest, staging);
-        (void)mod_rmtree(staging);
+        (void)op_remove_tree(staging);
         return -1;
     }
     zip_stamp_t stamp = { .checked = 0 };

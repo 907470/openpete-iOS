@@ -56,9 +56,9 @@ void render_paths_init(const char* spec) {
             if (strcmp(tok, k_names[i]) == 0) { matched = i; break; }
         if (matched >= 0) s_mask |= (1u << matched);
         else if (strcmp(tok, "none") == 0) { /* selects no path */ }
-        else fprintf(stderr, "[render-paths] unknown path '%s' (known: "
+        else OPL_WARN_F("render-paths", "unknown path '%s' (known: "
                              "cyclorama,spyro,moby,terrain,shadow,flame,particles,"
-                             "tracer,transition,portal,glow,sparkle,moby_shadow,ui)\n", tok);
+                             "tracer,transition,portal,glow,sparkle,moby_shadow,ui)", tok);
     }
 
     fprintf(stderr, "[render-paths] isolating:");

@@ -233,7 +233,7 @@ int mod_fvec_reserve_noted(mod_fvec* v, size_t n) {
         return -1;
     }
     if (v->cap > v->census.was)
-        OPL_WARN_F("vec", "%s grew %zu -> %zu elements (%.1f MiB; former fixed "
+        OPL_INFO_F("vec", "%s grew %zu -> %zu elements (%.1f MiB; former fixed "
                    "capacity %lu)", name, before, v->cap,
                    (double)v->cap * (double)v->elem_size / (1024.0 * 1024.0),
                    v->census.was);

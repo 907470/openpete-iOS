@@ -3,10 +3,12 @@
 
 #include "mod_deps.h"
 
+#include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* A mod directory and a path below it. */
 #define DEPS_PATH_MAX 2304
@@ -204,12 +206,7 @@ char* openpete_mod_deps_parse(const char* text, const char* mod_dir, const char*
     return out.s;
 }
 
-/** @brief Compute the digest of a file's content.
- *
- * @param path The file.
- * @param digest Receives the digest.
- * @return 1, or 0 when the file does not open. */
-static int file_digest(const char* path, uint8_t digest[32]) {
+int openpete_mod_file_digest(const char* path, uint8_t digest[32]) {
     FILE* f = fopen(path, "rb");
     if (!f) return 0;
     openpete_sha256_ctx hc;
@@ -217,9 +214,10 @@ static int file_digest(const char* path, uint8_t digest[32]) {
     uint8_t buf[4096];
     size_t got;
     while ((got = fread(buf, 1, sizeof buf, f)) > 0) openpete_sha256_update(&hc, buf, got);
+    const int whole = !ferror(f);
     fclose(f);
     openpete_sha256_final(&hc, digest);
-    return 1;
+    return whole;
 }
 
 int openpete_mod_deps_hash(const char* deps_path, const char* mod_dir, openpete_sha256_ctx* hc) {
@@ -235,7 +233,7 @@ int openpete_mod_deps_hash(const char* deps_path, const char* mod_dir, openpete_
         if (tail) snprintf(path, sizeof path, "%s/%s", mod_dir, tail);
         else snprintf(path, sizeof path, "%s", line);
         uint8_t digest[32];
-        const uint8_t opens = (uint8_t)file_digest(path, digest);
+        const uint8_t opens = (uint8_t)openpete_mod_file_digest(path, digest);
         openpete_sha256_update(&h, line, strlen(line) + 1);
         openpete_sha256_update(&h, &opens, 1);
         if (opens) openpete_sha256_update(&h, digest, sizeof digest);
@@ -244,4 +242,99 @@ int openpete_mod_deps_hash(const char* deps_path, const char* mod_dir, openpete_
     if (want < 0 || n != want) return -1;
     *hc = h;
     return n;
+}
+
+int openpete_mod_name_counts(const char* name) {
+    const size_t n = strlen(name);
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return 0;
+    if (n > 2 && !strcmp(name + n - 2, ".c")) return 1;
+    return name[0] != '.' && name[n - 1] != '~';
+}
+
+/** @brief Order two names of a directory listing by their bytes. */
+static int cmp_name(const void* a, const void* b) {
+    return strcmp(*(char* const*)a, *(char* const*)b);
+}
+
+/** @brief List the names of a directory that count, sorted.
+ *
+ * @param dir The directory.
+ * @param n_out Receives the number of names.
+ * @return The names, each and the array for the caller to free; NULL when
+ *         there are none. A failed allocation ends the list early. */
+static char** src_names(const char* dir, size_t* n_out) {
+    char** names = NULL;
+    size_t n = 0, cap = 0;
+    DIR* d = opendir(dir);
+    const struct dirent* e;
+    while (d && (e = readdir(d)) != NULL) {
+        if (!openpete_mod_name_counts(e->d_name)) continue;
+        if (n == cap) {
+            cap = cap ? cap * 2 : 16;
+            char** grown = (char**)realloc(names, cap * sizeof *names);
+            if (!grown) break;
+            names = grown;
+        }
+        names[n] = strdup(e->d_name);
+        if (!names[n]) break;
+        n++;
+    }
+    if (d) closedir(d);
+    if (n > 1) qsort(names, n, sizeof *names, cmp_name);
+    *n_out = n;
+    return names;
+}
+
+/** @brief Visit the files of one directory below a mod, and of those under it (openpete_mod_walk).
+ *
+ * @param mod_dir The mod's directory.
+ * @param rel The directory, relative to it; "" for the mod's directory.
+ * @param depth Directories between it and the walk's first.
+ * @param visit Called for each file.
+ * @param user Passed to @p visit. */
+static void walk_dir(const char* mod_dir, const char* rel, int depth, openpete_mod_walk_fn visit, void* user) {
+    char path[2 * DEPS_PATH_MAX], sub[DEPS_PATH_MAX];
+    snprintf(path, sizeof path, "%s/%s", mod_dir, rel);
+    size_t n = 0;
+    char** names = src_names(path, &n);
+    for (size_t i = 0; i < n; i++) {
+        struct stat st;
+        const int cut = snprintf(sub, sizeof sub, "%s%s%s", rel, rel[0] ? "/" : "", names[i]) >= (int)sizeof sub;
+        free(names[i]);
+        if (cut) continue;
+        snprintf(path, sizeof path, "%s/%s", mod_dir, sub);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (depth < OPENPETE_MOD_WALK_DEPTH) walk_dir(mod_dir, sub, depth + 1, visit, user);
+            continue;
+        }
+        visit(sub, user);
+    }
+    free(names);
+}
+
+void openpete_mod_walk(const char* mod_dir, const char* rel, openpete_mod_walk_fn visit, void* user) {
+    walk_dir(mod_dir, rel, 0, visit, user);
+}
+
+/** @brief What fold_file works on. */
+typedef struct {
+    const char*         mod_dir;
+    openpete_sha256_ctx* hc;
+} src_fold;
+
+/** @brief Fold one file's name, whether it opens and its digest into a key (an openpete_mod_walk_fn). */
+static void fold_file(const char* rel, void* user) {
+    const src_fold* to = (const src_fold*)user;
+    char path[2 * DEPS_PATH_MAX];
+    uint8_t digest[32];
+    snprintf(path, sizeof path, "%s/%s", to->mod_dir, rel);
+    const uint8_t opens = (uint8_t)openpete_mod_file_digest(path, digest);
+    openpete_sha256_update(to->hc, rel, strlen(rel) + 1);
+    openpete_sha256_update(to->hc, &opens, 1);
+    if (opens) openpete_sha256_update(to->hc, digest, sizeof digest);
+}
+
+void openpete_mod_src_hash(const char* mod_dir, openpete_sha256_ctx* hc) {
+    src_fold to = { mod_dir, hc };
+    openpete_mod_walk(mod_dir, "src", fold_file, &to);
 }

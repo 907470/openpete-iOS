@@ -14,6 +14,7 @@
  */
 #include "openpete_vstream.h"
 #include "psx_runtime.h"
+#include "psx_runtime_host.h"
 #include "openpete_psx.h"
 
 #include <stdio.h>

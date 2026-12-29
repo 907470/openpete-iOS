@@ -14,15 +14,17 @@ static const char* const k_names[MOD_MAT_KEY_COUNT] = {
 
 const char* mod_mat_key_name(mod_mat_key_t key) { return k_names[key]; }
 
-const char* mod_mat_key_nearest(const char* word) {
+const char* mod_word_nearest(const char* word, const char* const* words, int n) {
     const char* best = NULL;
     int best_d = (int)strlen(word) / 2 + 1;
-    for (int i = 0; i < MOD_MAT_KEY_COUNT; i++) {
-        const int d = op_edit_distance(word, k_names[i]);
-        if (d < best_d) { best_d = d; best = k_names[i]; }
+    for (int i = 0; i < n; i++) {
+        const int d = op_edit_distance(word, words[i]);
+        if (d < best_d) { best_d = d; best = words[i]; }
     }
     return best;
 }
+
+const char* mod_mat_key_nearest(const char* word) { return mod_word_nearest(word, k_names, MOD_MAT_KEY_COUNT); }
 
 /** @brief Whether a word is a key of the list.
  * @param word The word as written.

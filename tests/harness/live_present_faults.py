@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plant each fault of tests/harness/live_present_faults/ into a binary of its own and check that check_live_present_ab.sh refuses it.
+"""Plant each fault of tests/harness/live_present_faults/ into a binary of its own and check that check_live_present_ab.sh or check_vk_validation.sh refuses it.
 
 usage: live_present_faults.py [--check | --list] [--only NAME[,NAME...]]
                               [--build-dir DIR] [--out DIR] [--one-at-a-time]
@@ -16,7 +16,10 @@ A refusal for any other cause is a wrong verdict: a build that exits, shows
 another scene or drops a trace says nothing about the comparison of pixels. A
 row marked =PASS states what the fault does not reach, so the row beside it
 is the one that sees it. A row spelled spyro-1:direct@self=FAIL:pixels runs
-the faulty build against itself; every other runs it against --build-dir.
+the faulty build against itself; every other runs it against --build-dir. A
+row spelled spyro-1:validation-LEG=FAIL:ID is that leg of
+check_vk_validation.sh, which judges the faulty build alone; ID is a message id
+the layer must report as an error.
 
 The source copy is compiled with the command compile_commands.json gives
 for the original, and the binary is linked with the build's own link command
@@ -48,7 +51,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 FAULTS = os.path.join(ROOT, "tests", "harness", "live_present_faults")
 APPLY = os.path.join(ROOT, "tests", "sched", "present", "apply_mutant.py")
 CHECK = os.path.join(ROOT, "tests", "harness", "check_live_present_ab.sh")
-ROW = re.compile(r"^(spyro-\d):([\w-]+)(@self)?=(PASS|(?:FAIL|VACUOUS):[a-z]+)$")
+VALIDATION = os.path.join(ROOT, "tests", "harness", "check_vk_validation.sh")
+ROW = re.compile(r"^(spyro-\d):([\w-]+)(@self)?=(PASS|(?:FAIL|VACUOUS):[\w-]+)$")
 VERDICT = re.compile(r"^\[live-present\] game=(\S+) row=(\S+) leg=\w+ verdict=(\w+)(?: cause=(\w+))? ?(.*)$", re.M)
 # The eager faults are planted on Spyro 1 alone: a run of these takes up to two minutes.
 UNPROVEN = {("spyro-2", "eager"), ("spyro-3", "eager")}
@@ -144,18 +148,40 @@ def verdict_of(row, status, text):
     return verdict if verdict == "PASS" else f"{verdict}:{cause or 'none'}", figures
 
 
+def validation_verdict(want, status, text):
+    """Return ('PASS' or '<verdict>:<id>', figures) of a leg of check_vk_validation.sh from its output and exit status.
+
+    The id is the wanted one when the layer reported it as an error, else every id it did report.
+    """
+    line = re.search(r"^\[vk-validation\] .*?(errors=.*)verdict=(\w+)(.*)$", text, re.M)
+    if not line:
+        return "NONE", text.strip()[-300:]
+    counts, verdict, why = line.groups()
+    ids = re.search(r"^\[vk-validation\]   error ids: (.*)$", text, re.M)
+    seen = re.findall(r"\d+x(\S+)", ids[1]) if ids else []
+    figures = f"{counts.strip()}{why} {ids[1] if ids else ''}".strip()
+    if (verdict == "PASS") != (status == 0):
+        return f"{verdict}:exit{status}", figures
+    if verdict == "PASS":
+        return verdict, figures
+    wanted = want.partition(":")[2]
+    return f"{verdict}:{wanted if wanted in seen else ','.join(seen) or 'none'}", figures
+
+
 def judge(fault, build, out, options=()):
     """Run a fault's rows with the check's options added; return [(game, row, wanted, got, figures)] or None when the check skipped."""
     results = []
     for game, row, on_self, want in fault.rows:
+        leg = row.partition("validation-")[2]
         against = [] if on_self else [f"--against={build}"]
-        r = subprocess.run([CHECK, "--game", game, f"--build-dir={out}", *against,
-                            f"--filter={row}", f"--out={os.path.join(out, 'runs', game)}", *options],
-                           cwd=ROOT, capture_output=True, text=True)
+        argv = ([VALIDATION, "--game", game, f"--leg={leg}", f"--build-dir={out}"] if leg else
+                [CHECK, "--game", game, f"--build-dir={out}", *against,
+                 f"--filter={row}", f"--out={os.path.join(out, 'runs', game)}", *options])
+        r = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True)
         if r.returncode == 64 and not VERDICT.search(r.stdout):
             print(r.stdout.strip())
             return None
-        got, figures = verdict_of(row, r.returncode, r.stdout)
+        got, figures = validation_verdict(want, r.returncode, r.stdout) if leg else verdict_of(row, r.returncode, r.stdout)
         results.append((game, row + (on_self or ""), want, got, figures))
         print(f"[fault] {fault.name} {game}:{row}{on_self or ''} want={want} got={got} {figures}", flush=True)
     return results

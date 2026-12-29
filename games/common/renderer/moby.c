@@ -1703,7 +1703,7 @@ static inline void rt_add(int slot, uint64_t t0, long n) {
  * @return The CPU time, or 0. */
 static uint64_t rt_cpu_ns(void) {
     if (!rank_time_on()) return 0;
-    struct timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    struct timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);   /* clock-guard: wall: a stage's CPU time for the cost line */
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 static double s_rt_cpu_us[RT_N];
@@ -1774,7 +1774,7 @@ static uint64_t mst_now(void) {
     const int on = op_prof_on();
     s_msp_on = on && msp_enabled();
     if (!on) return 0;
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);   /* clock-guard: wall: a stage's span for the trace */
     uint64_t ns = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
     return ns ? ns : 1;
 }
@@ -7311,6 +7311,7 @@ typedef struct {
     uint32_t col_span;            /* bytes of the colour table f[] indexes: max corner offset + 4 */
     wface_t* f;
     openpete_bound_pair* tb;      /* f[]'s texel bounds; NULL until fcache_bounds first builds them */
+    int      tb_reach;            /* the reach tb was built for, 0 while it is NULL or its build ran out of memory */
 } fcache_t;
 #define FC_SLOTS 512
 static fcache_t s_fcache[FC_SLOTS];
@@ -7482,6 +7483,7 @@ static int fcache_decode_into(CPUState* cpu, uint32_t fb, uint32_t bytecount,
     free(C->f);
     free(C->tb);
     C->tb = NULL;
+    C->tb_reach = 0;
     C->fb = fb; C->bytecount = bytecount;
     C->keylen = keylen; C->key = key ? (const uint8_t*)arr + fbytes : NULL;
     C->nfaces = n; C->raw = st.raw; C->sprites = st.sprites; C->skips = st.skips;
@@ -7505,24 +7507,25 @@ void moby_bound_faces(const moby_wface_t* F, int n, openpete_bound_face* out) {
             .cly = F->cly, .bpp = F->bpp, .textured = F->textured && F->bpp != 32, .quad = F->fresh };
 }
 
-/** @brief Build the texel bounds of a cache entry's faces, at the first call after a decode.
+/** @brief Build the texel bounds of a cache entry's faces, at the first call after a decode and again when a wider reach is wanted.
  *
  * Called by the record prologue, on one thread, while a texel filter covers
- * model faces; the walk workers read them. A failed allocation leaves the
- * entry without bounds, and its records draw nearest.
+ * model faces. The walk workers read them after it, and a scene holds copies of
+ * the words (moby_tri_bound), so they are written again in place. Without
+ * memory for the faces or the pairs the entry stays as it was: without bounds its
+ * records draw nearest, and with those of a smaller reach the filter keeps to
+ * that. Without memory inside the build every edge is shut, and the next call
+ * builds again.
  * @param FC The entry, held by the open resolve pass.
- * @param wanted 0 leaves an entry without bounds as it is (openpete_bound_wanted). */
-static void fcache_bounds(const fcache_t* FC, int wanted) {
+ * @param reach The reach wanted (openpete_bound_wanted), 0 for none. */
+static void fcache_bounds(const fcache_t* FC, int reach) {
     fcache_t* C = (fcache_t*)FC;   /* the entry is this file's own */
-    if (!wanted || C->tb || C->nfaces <= 0) return;
+    if (reach <= C->tb_reach || C->nfaces <= 0) return;
     openpete_bound_face* f = malloc(sizeof *f * (size_t)C->nfaces);
-    C->tb = malloc(sizeof *C->tb * (size_t)C->nfaces);
+    if (f && !C->tb) C->tb = malloc(sizeof *C->tb * (size_t)C->nfaces);
     if (f && C->tb) {
         moby_bound_faces(C->f, C->nfaces, f);
-        openpete_bound_build(f, C->nfaces, C->tb);
-    } else {
-        free(C->tb);
-        C->tb = NULL;
+        C->tb_reach = openpete_bound_build(f, C->nfaces, reach, C->tb) ? reach : 0;
     }
     free(f);
 }
@@ -11180,7 +11183,7 @@ static int rr_negctl_on(void) {
  * @return The clock, or 0. */
 static uint64_t rr_clock(void) {
     if (rr_mode() != 2) return 0;
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);   /* clock-guard: wall: a run's census time for the log */
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 /** @brief Grow an array to hold at least need elements, doubling from 256.
@@ -13576,10 +13579,10 @@ static int moby_tie_census_keep(int i, int b, int ord) OP_REQUIRES(sim) {
     const long v0 = s_tie_visits;
     const int n0 = s_tie_face_stamp == stamp ? s_tie_face_n : 0;
     struct timespec ta, tb, tc;
-    clock_gettime(CLOCK_MONOTONIC, &ta);
+    clock_gettime(CLOCK_MONOTONIC, &ta);   /* clock-guard: wall: the tie census's cost */
     const int hit = moby_tie_keep(i, b, ord);
-    clock_gettime(CLOCK_MONOTONIC, &tb);
-    clock_gettime(CLOCK_MONOTONIC, &tc);
+    clock_gettime(CLOCK_MONOTONIC, &tb);   /* clock-guard: wall: the tie census's cost */
+    clock_gettime(CLOCK_MONOTONIC, &tc);   /* clock-guard: wall: the read's own cost */
     s_tie_cen.ns += (uint64_t)((tb.tv_sec - ta.tv_sec) * 1000000000L + (tb.tv_nsec - ta.tv_nsec));
     s_tie_cen.ns_clock += (uint64_t)((tc.tv_sec - tb.tv_sec) * 1000000000L + (tc.tv_nsec - tb.tv_nsec));
     s_tie_cen.visits += s_tie_visits - v0;
@@ -14266,7 +14269,7 @@ static void pfc_atexit(void) { pfc_print("final"); }
 /** @brief A monotonic nanosecond stamp for the check's timings.
  * @return The stamp. */
 static uint64_t pfc_ns(void) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);   /* clock-guard: wall: an emit's length for the check's line */
     return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 

@@ -2,11 +2,16 @@
  * include resolution against the staged SDK, and one glslang compile of
  * one profile to SPIR-V (vulkan1.0).
  *
+ * One struct, openpete_mod_glsl_input_t, holds all that a compile is given.
+ * The compile and the build key a compile cache files its result under both
+ * take that struct, so nothing reaches glslang that the key leaves out; the
+ * files glslang opens itself are recorded as it reads them.
+ *
  * mod_shader.c registers and caches mod shaders through it at boot; the
  * mod_shader_compile test compiles every shipped mod shader through it,
  * so the test and compile-on-boot share the compiler settings, the
- * include path and the profile rule. Depends on glslang and the logger
- * only. */
+ * include path and the profile rule. Depends on glslang, SHA-256 and the
+ * logger only. */
 #ifndef OPENPETE_MOD_GLSL_H
 #define OPENPETE_MOD_GLSL_H
 
@@ -24,6 +29,7 @@ extern "C" {
 #define OPENPETE_MOD_GLSL_STAGE_FRAG 4   /* == GLSLANG_STAGE_FRAGMENT */
 
 #define OPENPETE_MOD_GLSL_SRC_MAX  (1u << 20)   /* 1 MiB file cap */
+#define OPENPETE_MOD_GLSL_SPV_MAX  (1u << 24)   /* and of a module, which passes 1 MiB for a heavy material */
 #define OPENPETE_MOD_GLSL_PATH_MAX 512
 
 /* The define that selects the retained-terrain engine half of
@@ -41,23 +47,47 @@ extern "C" {
  * and each SDK path it found absent before falling back to the shader's
  * own directory (a file appearing there would change what the include
  * resolves to). A compile cache keys on these files (mod_shader_stamp.h).
- * Paths are listed once, in first-probe order; a compile probing more
- * than OPENPETE_MOD_GLSL_DEPS_MAX distinct paths sets overflow. */
-#define OPENPETE_MOD_GLSL_DEPS_MAX 64
+ * Paths are listed once, in first-probe order, each file read with the
+ * SHA-256 of the bytes glslang was given. A compile that probes more than
+ * OPENPETE_MOD_GLSL_DEPS_MAX distinct paths sets overflow; one that finds a
+ * path changed between two probes sets changed, since no one content of
+ * that file then stands for the result. */
+#define OPENPETE_MOD_GLSL_DEPS_MAX 128
 typedef struct {
     char          path[OPENPETE_MOD_GLSL_DEPS_MAX][OPENPETE_MOD_GLSL_PATH_MAX * 2];
-    unsigned char present[OPENPETE_MOD_GLSL_DEPS_MAX];  /* 1 read, 0 probed absent */
+    unsigned char present[OPENPETE_MOD_GLSL_DEPS_MAX];     /* 1 read, 0 probed absent */
+    uint8_t       digest[OPENPETE_MOD_GLSL_DEPS_MAX][32];  /* of the bytes read       */
     int           n;
     int           overflow;
+    int           changed;
+    int           no_memory;   /* an allocation failed: a failed compile says nothing about its source */
 } openpete_mod_glsl_deps_t;
 
-/* Include resolution: a name resolves in the staged SDK shader dir
- * (<sdk>/shaders) first, then in the including shader's own dir. */
+/* A text an include finds under its name before any directory is looked in. */
 typedef struct {
-    char shader_dir[OPENPETE_MOD_GLSL_PATH_MAX];      /* dir of the shader */
-    char sdk_shader_dir[OPENPETE_MOD_GLSL_PATH_MAX];  /* <sdk>/shaders     */
-    openpete_mod_glsl_deps_t* deps;  /* receives the probed files, or NULL */
-} openpete_mod_glsl_include_t;
+    const char* name;
+    const char* text;
+} openpete_mod_glsl_text_t;
+
+/* All that one compile or preprocess is given (openpete_mod_glsl_input_init).
+ * An include resolves in the named texts first, then in the staged SDK
+ * shader dir (<sdk>/shaders), then in the shader's own dir. The strings and
+ * the texts are the caller's and outlive the calls that take the struct.
+ *
+ * openpete_mod_glsl_key covers every member but the two directories, whose
+ * place in the file system decides nothing: which files the includes found
+ * there, and with what content, is in the dependency list. A member added
+ * here is added there. */
+typedef struct {
+    const char* src;        /* the NUL-terminated source */
+    int         stage;      /* OPENPETE_MOD_GLSL_STAGE_VERT or _FRAG */
+    const char* preamble;   /* injected after #version, or NULL */
+    const openpete_mod_glsl_text_t* texts;
+    int         n_texts;
+    char        folder[OPENPETE_MOD_GLSL_PATH_MAX];          /* the shader's dir below its root */
+    char        shader_dir[OPENPETE_MOD_GLSL_PATH_MAX];      /* the same dir as a path */
+    char        sdk_shader_dir[OPENPETE_MOD_GLSL_PATH_MAX];  /* <sdk>/shaders */
+} openpete_mod_glsl_input_t;
 
 /** @brief Map a shader path's extension to its stage.
  *
@@ -75,8 +105,14 @@ int openpete_mod_glsl_stage_from_path(const char* path);
  * @param len_out receives the byte count read, excluding the NUL; may be
  *        NULL.
  * @return the buffer, or NULL when the file does not open, is larger than
- *         OPENPETE_MOD_GLSL_SRC_MAX, or the allocation fails. */
+ *         OPENPETE_MOD_GLSL_SRC_MAX (OPENPETE_MOD_GLSL_SPV_MAX for a name
+ *         that ends in `.spv`), or the allocation fails. */
 char* openpete_mod_glsl_read_file(const char* path, size_t* len_out);
+
+/** @brief Return how many reads of the calling thread found no memory, so that a caller can tell such a one from a file that is not there.
+ *
+ * @return The count since the thread began. */
+unsigned openpete_mod_glsl_reads_starved(void);
 
 /** @brief A source of file contents openpete_mod_glsl_read_file asks before opening the file (openpete_mod_glsl_read_hook_set).
  *
@@ -93,18 +129,29 @@ typedef char* (*openpete_mod_glsl_read_hook_fn)(const char* path, size_t* len_ou
  * @param fn The hook, or NULL. */
 void openpete_mod_glsl_read_hook_set(openpete_mod_glsl_read_hook_fn fn);
 
-/** @brief Fill an include context for one shader.
+/** @brief Fill the input of one shader's compile, with no preamble and no named texts.
  *
- * shader_dir is shader_path cut at its last '/' (the whole path when it
- * holds none); sdk_shader_dir is `<sdk_dir>/shaders`. Both truncate at
- * OPENPETE_MOD_GLSL_PATH_MAX. deps is NULL; a caller that keys a cache on
- * the files a compile reads points it at a list for that compile.
- * @param inc the context to fill.
- * @param shader_path the shader's file path.
- * @param sdk_dir the staged SDK root. */
-void openpete_mod_glsl_include_init(openpete_mod_glsl_include_t* inc,
-                                    const char* shader_path,
-                                    const char* sdk_dir);
+ * The shader's dir is the path cut at its last '/' (the whole path when it
+ * holds none), below the root when there is one; the SDK's is
+ * `<sdk_dir>/shaders`. Each truncates at OPENPETE_MOD_GLSL_PATH_MAX.
+ * @param in The input to fill.
+ * @param src The NUL-terminated source; must outlive the input.
+ * @param stage OPENPETE_MOD_GLSL_STAGE_VERT or OPENPETE_MOD_GLSL_STAGE_FRAG.
+ * @param root The directory the shader's path is relative to, its mod's, or NULL when the path is whole.
+ * @param path The shader's path; the key covers its folder, so that two shaders whose names a cache flattens to one keep apart.
+ * @param sdk_dir The staged SDK root. */
+void openpete_mod_glsl_input_init(openpete_mod_glsl_input_t* in, const char* src, int stage,
+                                  const char* root, const char* path, const char* sdk_dir);
+
+/** @brief Compute the build key of an input: a SHA-256 over all that decides its SPIR-V but the files it includes.
+ *
+ * Covers glslang by the content of its sources, the options every compile
+ * is given, and the input's source, stage,
+ * preamble, named texts and folder. Each part is delimited, so that no text
+ * moved from one to the next gives the same key.
+ * @param in The input.
+ * @param hex Receives the 64-character hex digest and a NUL. */
+void openpete_mod_glsl_key(const openpete_mod_glsl_input_t* in, char hex[65]);
 
 /** @brief Test whether a shader is a material fragment that also needs the terrain profile.
  *
@@ -117,46 +164,61 @@ void openpete_mod_glsl_include_init(openpete_mod_glsl_include_t* inc,
  * @return 1 when the terrain profile applies, 0 otherwise. */
 int openpete_mod_glsl_has_terrain_profile(const char* src, int stage);
 
-/** @brief Compile one profile of a GLSL source to SPIR-V (vulkan1.0, SPIR-V 1.0).
+/** @brief Compile one input to SPIR-V (vulkan1.0, SPIR-V 1.0).
  *
  * Initializes the glslang process on the first call and never finalizes
- * it. Includes resolve through `inc`: the SDK shader dir first, then the
- * shader's own dir, to a depth of 8. A preprocess, parse or link failure
- * writes the phase and the glslang info logs to log_path; a failure to
- * create the shader or an empty SPIR-V result writes no log. SPIR-V
- * generator messages go to the engine log at info level. Built with
- * OPENPETE_NO_GLSLANG, every call fails and writes a log naming the
- * prebuilt .spv route.
- * @param src the NUL-terminated shader source.
- * @param stage OPENPETE_MOD_GLSL_STAGE_VERT or OPENPETE_MOD_GLSL_STAGE_FRAG.
- * @param inc the include context; must outlive the call.
- * @param preamble text injected after #version, or NULL.
- * @param log_path the file a failure log is written to.
- * @param out_words receives the malloc'd SPIR-V words on success; untouched
+ * it. Includes resolve as openpete_mod_glsl_input_t states, to a depth of
+ * 8. A preprocess, parse or link failure writes the phase and the glslang
+ * info logs to log_path; a failure to create the shader or an empty SPIR-V
+ * result writes no log. SPIR-V generator messages go to the engine log at
+ * info level. Built with OPENPETE_NO_GLSLANG, every call fails and writes a
+ * log naming the prebuilt .spv route.
+ * @param in The input.
+ * @param deps Receives the files the includes probed, or NULL; cleared first.
+ * @param log_path The file a failure log is written to, or NULL.
+ * @param out_words Receives the malloc'd SPIR-V words on success; untouched
  *        on failure.
- * @return the word count, or 0 on failure. */
-size_t openpete_mod_glsl_compile(const char* src, int stage,
-                                 const openpete_mod_glsl_include_t* inc,
-                                 const char* preamble, const char* log_path,
-                                 uint32_t** out_words);
+ * @return The word count, or 0 on failure. */
+size_t openpete_mod_glsl_compile(const openpete_mod_glsl_input_t* in, openpete_mod_glsl_deps_t* deps,
+                                 const char* log_path, uint32_t** out_words);
 
-/** @brief Run only the glslang preprocessor over a source, under the same settings and include resolution as openpete_mod_glsl_compile.
+/** @brief Return how many texts glslang was given since the start, to preprocess or to compile; any thread.
+ *
+ * @return The count; 0 also means that glslang has not built its tables. */
+unsigned openpete_mod_glsl_texts(void);
+
+/** @brief Compile a fragment source that includes nothing to SPIR-V with an OpLine per source line, its messages in memory.
+ *
+ * The compiler settings are those of openpete_mod_glsl_compile.
+ * @param src The NUL-terminated source, without `#include`.
+ * @param log Receives glslang's messages on failure, cut to @p cap.
+ * @param cap The buffer's size.
+ * @param out_words Receives the malloc'd SPIR-V words on success; untouched
+ *        on failure.
+ * @return The word count, or 0 on failure. */
+size_t openpete_mod_glsl_compile_text(const char* src, char* log, size_t cap, uint32_t** out_words);
+
+/** @brief Run only the glslang preprocessor over an input, under the same settings and include resolution as openpete_mod_glsl_compile.
  *
  * The result is glslang's preprocessed text: comments removed, macros
  * expanded, includes inlined, `#version`, `#extension`, `#pragma` and
  * `#line` directives kept. A failure writes the phase and the glslang info
  * logs to log_path.
- * @param src The NUL-terminated shader source.
- * @param stage OPENPETE_MOD_GLSL_STAGE_VERT or OPENPETE_MOD_GLSL_STAGE_FRAG.
- * @param inc The include context; must outlive the call.
- * @param preamble Text injected after #version, or NULL.
- * @param log_path The file a failure log is written to.
+ * @param in The input.
+ * @param log_path The file a failure log is written to, or NULL.
  * @param len_out Receives the text length on success; may be NULL.
  * @return The malloc'd NUL-terminated text, or NULL on failure. */
-char* openpete_mod_glsl_preprocess(const char* src, int stage,
-                                   const openpete_mod_glsl_include_t* inc,
-                                   const char* preamble, const char* log_path,
-                                   size_t* len_out);
+char* openpete_mod_glsl_preprocess(const openpete_mod_glsl_input_t* in, const char* log_path, size_t* len_out);
+
+/** @brief Run glslang's preprocessor over a fragment source that includes nothing, its messages in memory.
+ *
+ * What stands in the result stands in its line of the source.
+ * @param src The NUL-terminated source, without `#include` and `#line`.
+ * @param preamble Text ahead of the source that makes no line, such as `#define` lines; or NULL.
+ * @param log Receives glslang's messages on failure, cut to @p cap.
+ * @param cap The buffer's size.
+ * @return The malloc'd NUL-terminated text, or NULL on failure. */
+char* openpete_mod_glsl_preprocess_text(const char* src, const char* preamble, char* log, size_t cap);
 
 /** @brief Build glslang's built-in symbol table for the engine's settings by preprocessing an empty `#version 450` fragment shader.
  *
@@ -179,7 +241,7 @@ int openpete_mod_glsl_prewarm(void);
  * size probe, the buffer malloc, fread and fclose; N_FILES and N_KB count
  * those calls and their bytes (KiB) and are counts, not ns. */
 enum {
-    MOD_LT_SRC, MOD_LT_KEY, MOD_LT_PRE_SETUP, MOD_LT_PRE_RUN, MOD_LT_PRE_INC, MOD_LT_PRE_DEL,
+    MOD_LT_SRC, MOD_LT_PRE_SETUP, MOD_LT_PRE_RUN, MOD_LT_PRE_INC, MOD_LT_PRE_DEL,
     MOD_LT_HEADER, MOD_LT_CHECKS, MOD_LT_TEXT, MOD_LT_CACHE, MOD_LT_STAMP, MOD_LT_POST,
     MOD_LT_LAYOUT, MOD_LT_LOG,
     MOD_LT_C_SHA, MOD_LT_C_SPV, MOD_LT_C_TAIL, MOD_LT_S_READ, MOD_LT_S_DEP, MOD_LT_S_SHA, MOD_LT_S_WAIT,

@@ -157,6 +157,10 @@ typedef struct {
     int       C[3][3];       /* camera matrix the points projected through */
     double    ofx, ofy, H;   /* projection registers of that view */
     int       shrunk;        /* 1 = the routine's three-quarter scale is on */
+    int       ellipse;       /* 1 = ell is drawn in place of the ring, -1 = nothing is, 0 = the ring */
+    double    ell_ground[2]; /* the lowest and highest world height of the ground at the ring's points, over
+                              * both ticks of a sub-tick present */
+    float     ell[3][3];     /* the centre and the two half axes from the anchor, in the GTE's input axes */
 } shadow_fan;
 
 /* One tick's player ring before the camera: the sixteen points round the
@@ -193,6 +197,12 @@ const shadow_pose_pair* shadow_pose_get_pair(void) OP_REQUIRES(sim);
  * @param off The position's offset in the shadow state block.
  * @param pos Receives x, y, z. */
 void   shadow_pose_anchor(const shadow_pose_pair* p, uint32_t off, double pos[3]);
+/** @brief The world heights of the shadow's anchor at the pair's two ticks.
+ * @param p The pair.
+ * @param off The position's offset in the shadow state block.
+ * @param up Receives the earlier and the newer tick's height; the newer one's twice
+ *        where the pair does not move the anchor. */
+void   shadow_pose_heights(const shadow_pose_pair* p, uint32_t off, double up[2]);
 /** @brief The ring's points round the anchor at a phase between two ticks, in the GTE's input axes.
  *
  * Each tick's points are turned by its own angles, then each pair of points is
@@ -204,6 +214,51 @@ void   shadow_pose_anchor(const shadow_pose_pair* p, uint32_t off, double pos[3]
  * @param w Receives the points; the camera matrix alone projects them. */
 void   shadow_pose_ring(const shadow_pose* prev, const shadow_pose* curr, double alpha,
                         float w[SHADOW_FAN_RING][3]);
+
+/* One tick's shadow as an ellipse in the ring's own axes: the centroid x, z;
+ * the symmetric matrix xx, xz, zz whose image of the unit disc is the ellipse;
+ * its area. The ring's heights are left out: the shadow falls on the ground under it. */
+typedef struct {
+    float c[2];
+    float m[3];
+    float area;
+} shadow_ellipse;
+
+/** @brief Fits an ellipse of the ring's area, centroid and second moments to a tick's ring.
+ *
+ * Exact for a ring that is an ellipse, whichever way it is turned.
+ * @param ring The ring round the anchor, in its own axes.
+ * @param o Receives the fit; all 0 when none exists.
+ * @return 1 when fitted, 0 for a ring without area. */
+int    shadow_ellipse_fit(const float ring[SHADOW_FAN_RING][3], shadow_ellipse* o);
+/** @brief The ellipse at a phase between two ticks, turned into the GTE's input axes.
+ *
+ * Centre, matrix and area are blended linearly in the ring's axes, the
+ * rotation along the shortest arc. Without an earlier fit of positive area the
+ * newer one stands alone.
+ * @param prev The earlier tick's fit, or NULL.
+ * @param prev_rot Its byte-angles Y, X, Z.
+ * @param curr The newer tick's fit.
+ * @param curr_rot Its byte-angles.
+ * @param t The phase, 0 at prev and 1 at curr.
+ * @param out Receives the centre and the two half axes from the anchor.
+ * @return 1 when placed, 0 when the newer fit has no area. */
+int    shadow_ellipse_place(const shadow_ellipse* prev, const float prev_rot[3], const shadow_ellipse* curr,
+                            const float curr_rot[3], float t, float out[3][3]);
+
+/** @brief Reports whether the player's shadow is drawn as an ellipse; OPENPETE_SHADOW_QUALITY=high turns it on.
+ * @return 1 when on, else 0. */
+int    shadow_quality_high(void);
+/** @brief Places the fan's ellipse from the ticks' poses, or marks the fan as the ring.
+ *
+ * A newer pose without area leaves the fan drawing nothing.
+ * @param f The fan; ellipse and ell are written.
+ * @param prev The earlier tick's pose, or NULL for `curr` alone.
+ * @param curr The newer tick's pose.
+ * @param up The world heights of the anchor at `prev` and at `curr`.
+ * @param alpha The phase, 0 at `prev` and 1 at `curr`. */
+void   shadow_fan_set_ellipse(shadow_fan* f, const shadow_pose* prev, const shadow_pose* curr,
+                              const double up[2], double alpha);
 
 /** @brief Hands the renderer the fan's footprint block and feeds the fan triangles and the prism hull.
  *

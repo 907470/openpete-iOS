@@ -38,6 +38,9 @@ RING_FUNCTIONS = [
     "openpete_native_scene_ring_free",
     "openpete_native_scene_ring_superseded",
     "openpete_native_scene_ring_report",
+    "nr_window_adopt_size",
+    "nr_size_is_toggles",
+    "nr_window_follow_size",
     "render_scene_impl",
     "openpete_native_render_scene",
     "openpete_native_render_scene_to_stage",
@@ -49,9 +52,6 @@ RING_FUNCTIONS = [
     "openpete_native_stage_gen",
     "openpete_native_render_present_outstanding",
     "openpete_native_render_present_wait",
-    "nr_window_adopt_size",
-    "nr_size_is_toggles",
-    "nr_window_follow_size",
 ]
 
 PT_STATE = ["s_pt", "s_staged", "s_lat"]

@@ -29,6 +29,12 @@ def writer_source():
         return f.read()
 
 
+def ident_source():
+    """Returns the source text of the header's identity field."""
+    with open(os.path.join(ROOT, "core", "record", "state_ident.h"), encoding="utf-8") as f:
+        return f.read()
+
+
 def struct_fields(src, name):
     """Returns [(field, type, array length or None)] of the typedef struct named name."""
     m = re.search(r"typedef struct \{([^{}]*)\}\s*" + re.escape(name) + r";", src)
@@ -55,7 +61,7 @@ def define(src, name):
 class WriterLayout(unittest.TestCase):
     def test_header_fields(self):
         src = writer_source()
-        sizes = {"OPENPETE_STATE_HASH_LEN": define(src, "OPENPETE_STATE_HASH_LEN"),
+        sizes = {"OPENPETE_STATE_HASH_LEN": define(ident_source(), "OPENPETE_STATE_HASH_LEN"),
                  "OPENPETE_STATE_GAME_LEN": define(src, "OPENPETE_STATE_GAME_LEN")}
         want = []
         for field, ctype, arr in struct_fields(src, "openpete_state_header_t"):

@@ -40,6 +40,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 
 DB_DEFAULT = "build/linux-release/compile_commands.json"
@@ -330,10 +331,17 @@ NICE = ["nice", "-n", "10"]
 # How long an on-demand build waits for the build directory's lock
 # (scripts/lib/build_lock.py, which holds the repository's lock order), and
 # how long while a timing job holds or wants the timing window: the commit may
-# keep that window shut. No fence takes a lock itself: this wait is the only
-# one.
+# keep that window shut. The build takes the lock; a configure of
+# refresh_db runs under one this process takes, after the same wait.
 BUILD_LOCK_WAIT_S = 1800
 BUILD_LOCK_TIMED_WAIT_S = 300
+
+
+def signature(path):
+    """-> what tells one state of a file from the next without reading it:
+    device, inode, size, mtime, ctime."""
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def may_build(build=True):
@@ -342,15 +350,17 @@ def may_build(build=True):
     return build and os.environ.get(NO_BUILD_ENV, "") in ("", "0")
 
 
-def _cmake(cmd, root, what):
-    """Run a cmake command under nice -n 10. -> seconds taken; Refusal
-    naming `what` with the output tail on a nonzero exit."""
+def _cmake(cmd, root, what, held=None):
+    """Run a cmake command under nice -n 10. held: the flock_hold.Hold it runs
+    under, whose descriptor it gets, so that the lock lasts as long as the
+    command when this process is killed. -> seconds taken; Refusal naming
+    `what` with the output tail on a nonzero exit."""
     t0 = time.monotonic()
     env = dict(os.environ)
     env.setdefault("OPENPETE_BUILD_LOCK_WAIT_S", str(BUILD_LOCK_WAIT_S))
     env.setdefault("OPENPETE_BUILD_LOCK_TIMED_WAIT_S", str(BUILD_LOCK_TIMED_WAIT_S))
     p = subprocess.run(NICE + cmd, cwd=root, capture_output=True, text=True,
-                       errors="replace", env=env)
+                       errors="replace", env=env, pass_fds=(held.fd,) if held else ())
     if p.returncode != 0:
         tail = (p.stdout + p.stderr).strip()[-1200:]
         raise Refusal("%s failed (rc %d, `%s`):\n%s"
@@ -378,15 +388,15 @@ def configure_db(root, fence, preset, path, build=True):
     return True
 
 
-def reconfigure_db(root, fence, preset, path, stale, build=True):
+def reconfigure_db(root, fence, preset, path, stale, build=True, held=None):
     """Re-run `cmake --preset <preset>` (under nice -n 10) for a compile
     database at path older than the CMake files in stale; the build
     directory's cache keeps its compiler launcher. -> seconds taken.
     Refusal naming the command when building is not allowed, when path is
     not the preset's own database (an environment override), or when the
-    configure fails."""
+    configure fails. held: the hold on the build directory, if one is held."""
     cmd = ["cmake", "--preset", preset]
-    head = ("STALE-DB: CMake files newer than the %s database: %s"
+    head = ("STALE-DB: the %s database is out of date, CMake files are newer: %s"
             % (preset, ", ".join(stale[:5])))
     own = os.path.join(root, "build", preset, "compile_commands.json")
     if os.path.realpath(path) != os.path.realpath(own):
@@ -397,9 +407,151 @@ def reconfigure_db(root, fence, preset, path, stale, build=True):
                       % (head, "%s set" % NO_BUILD_ENV if build else "a build-time check",
                          " ".join(cmd)))
     say("%s: %s; configuring: %s" % (fence.name, head, " ".join(cmd)))
-    secs = _cmake(cmd, root, "configuring %s" % preset)
+    secs = _cmake(cmd, root, "configuring %s" % preset, held)
     say("%s: configured %s in %.1f s" % (fence.name, preset, secs))
     return secs
+
+
+def ninja_inputs(root, build_dir):
+    """-> {path: signature, None when it is gone} of what a Ninja build
+    directory was configured from: the CMake files its build.ninja lists, read
+    as text (a ninja process writes its logs there), and the presets. Empty
+    when the directory has no build.ninja."""
+    manifest = os.path.join(build_dir, "build.ninja")
+    if not os.path.isfile(manifest):
+        return {}
+    with open(manifest, errors="replace") as fh:
+        rule = next((line for line in fh if line.startswith("build build.ninja: RERUN_CMAKE ")), None)
+    if rule is None:
+        raise Refusal("%s does not name its inputs" % manifest)
+    listed = [re.sub(r"\$(.)", r"\1", w) for w in re.findall(r"(?:\$.|[^\s$])+", rule)[3:]]
+    out = {}
+    for name in [w for w in listed if w.strip("|")] + [os.path.join(root, "CMakePresets.json")]:
+        path = os.path.normpath(os.path.join(build_dir, name))
+        try:
+            out[path] = signature(path)
+        except OSError:
+            out[path] = None
+    return out
+
+
+def globs_moved(build_dir):
+    """Whether a file glob of the last configure finds other files now: CMake's
+    own check, without the line that marks a mismatch in the directory."""
+    script = os.path.join(build_dir, "CMakeFiles", "VerifyGlobs.cmake")
+    if not os.path.isfile(script):
+        return False
+    with open(script) as fh:
+        text = re.sub(r"(?m)^ *file\(TOUCH_NOCREATE .*$", "", fh.read())
+    with tempfile.NamedTemporaryFile("w", suffix=".cmake") as copy:
+        copy.write(text)
+        copy.flush()
+        p = subprocess.run(["cmake", "-P", copy.name], cwd=build_dir, capture_output=True,
+                           text=True)
+    return p.returncode != 0 or "GLOB mismatch" in p.stdout + p.stderr
+
+
+def newer_inputs(build_dir, inputs):
+    """-> the inputs changed since build.ninja was written, or gone. A file of
+    the tree counts by its ctime too, which a copy with an older mtime does
+    not set back; one restored with both, or changed under a clock that
+    stepped back, is not seen."""
+    if not inputs:
+        return []
+    made = os.stat(os.path.join(build_dir, "build.ninja")).st_mtime_ns
+    return sorted(p for p, sig in inputs.items() if sig is None
+                  or max(sig[3:4] if _under(build_dir, p) else sig[3:]) > made)
+
+
+def _under(build_dir, path):
+    return path.startswith(build_dir + os.sep)
+
+
+def hold_build_dir(build_dir):
+    """Hold a build directory's lock exclusive in this process, as a build
+    does. -> the flock_hold.Hold to release; Refusal naming the holders when
+    the wait runs out, the shorter one while a timing job holds or wants the
+    timing window."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                    "lib"))
+    import build_lock
+    import flock_hold
+    lock = build_lock.lock_path(os.path.realpath(build_dir))
+    t0, told = time.monotonic(), False
+    while True:
+        held = flock_hold.hold(lock, flock_hold.EX)
+        if held is not None:
+            return held
+        waited = time.monotonic() - t0
+        if waited >= BUILD_LOCK_WAIT_S or (waited >= BUILD_LOCK_TIMED_WAIT_S
+                                           and build_lock._timing_job()):
+            raise Refusal("%s is still held after %.0f s by %s. Run again once it is free."
+                          % (build_dir, waited, "; ".join(build_lock._describe(lock, "")) or "?"))
+        if not told:
+            say("waiting for %s, held by %s"
+                % (build_dir, "; ".join(build_lock._describe(lock, "")) or "?"))
+            told = True
+        time.sleep(build_lock.POLL_S)
+
+
+FUTURE_NS = 10 * 10**9  # an mtime this far ahead is no clock that stepped back
+_CURRENT = set()        # the databases this process found or brought up to date
+
+
+def refresh_db(root, fence, preset, path):
+    """Configure the preset again, holding its build directory's lock, when an
+    input of its build.ninja changed (newer_inputs, globs_moved): the database
+    then holds the command lines of an earlier tree. Refusal when this caller
+    does not configure or path is not the preset's (reconfigure_db), for an
+    input dated in the future, and for one that changed during the configure.
+    -> True when it was configured."""
+    if path in _CURRENT:
+        return False
+    build_dir = os.path.realpath(os.path.dirname(path))
+    done = False
+    if _stale_inputs(root, build_dir)[1]:
+        held = hold_build_dir(build_dir) if may_build() else None
+        try:
+            # Another process may have configured it during the wait.
+            before, stale = _stale_inputs(root, build_dir)
+            if stale:
+                start = time.time_ns()
+                ahead = [p for p in stale if before.get(p) and before[p][3] > start + FUTURE_NS]
+                if ahead:
+                    raise Refusal("STALE-DB: %s is dated in the future, so the %s database is "
+                                  "older after every configure. Run: touch %s"
+                                  % (", ".join(ahead[:5]), preset, " ".join(ahead)))
+                reconfigure_db(root, fence, preset, path,
+                               [os.path.relpath(p, root) for p in stale], held=held)
+                done = True
+                refuse_changed(root, build_dir, preset, before, start)
+        finally:
+            if held is not None:
+                held.release()
+    _CURRENT.add(path)
+    return done
+
+
+def _stale_inputs(root, build_dir):
+    """-> (ninja_inputs, those that ask for a configure)."""
+    inputs = ninja_inputs(root, build_dir)
+    stale = newer_inputs(build_dir, inputs)
+    if inputs and not stale and globs_moved(build_dir):
+        stale = [os.path.join(build_dir, "CMakeFiles", "VerifyGlobs.cmake")]
+    return inputs, stale
+
+
+def refuse_changed(root, build_dir, preset, before, start):
+    """Refuse when an input of the tree is another file than before the
+    configure that began at start: CMake may have read either. build.ninja
+    gets an old date, so that the next run configures again."""
+    changed = [p for p, sig in ninja_inputs(root, build_dir).items()
+               if not _under(build_dir, p)
+               and (sig != before[p] if p in before else sig is None or max(sig[3:]) > start)]
+    if changed:
+        os.utime(os.path.join(build_dir, "build.ninja"), (1, 1))
+        raise Refusal("STALE-DB: %s changed during the configure of %s. Run it again."
+                      % (", ".join(os.path.relpath(p, root) for p in changed[:5]), preset))
 
 
 def linux_db(root, fence, build=True):
@@ -588,18 +740,27 @@ def mingw_db(root, fence, env_var, configure=True):
     exist), else build/windows-mingw/compile_commands.json. Missing and
     configure: the preset is configured and openpete_generated_headers (the
     headers a build rule generates, which tracked sources include) is built
-    there, both under nice -n 10. Missing and not configure: None."""
+    there, both under nice -n 10. Missing and not configure: None. The build
+    of linux-release configures its own database when a CMake file changed;
+    this one is read by the fences alone, so with configure it is refreshed
+    here (refresh_db), with the generated headers."""
     path = os.environ.get(env_var) or os.path.join(root, MINGW_DB)
     if os.path.isfile(path):
+        if configure and refresh_db(root, fence, "windows-mingw", path):
+            _build_mingw_headers(root, path)
         return path
     if os.environ.get(env_var):
         raise Refusal("%s=%s does not exist" % (env_var, path))
     if not configure:
         return None
     configure_db(root, fence, "windows-mingw", path)
+    _build_mingw_headers(root, path)
+    return path
+
+
+def _build_mingw_headers(root, path):
     _cmake(["cmake", "--build", os.path.dirname(path), "--target", HEADER_TARGET],
            root, "building the windows-mingw generated headers")
-    return path
 
 
 def jobs(env_var, default=None, cap=16):

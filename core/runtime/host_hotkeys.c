@@ -323,8 +323,12 @@ static void menu_open_input(void)
         if (openpete_key_pressed(OPK_MENU_UP))    openpete_menu_nav(-1);
         if (openpete_key_pressed(OPK_MENU_DOWN))  openpete_menu_nav(+1);
         if (openpete_key_pressed(OPK_MENU_LEFT))  openpete_menu_adjust(-1);
-        if (openpete_key_pressed(OPK_MENU_RIGHT)) openpete_menu_adjust(+1);
-        if (openpete_key_pressed(OPK_MENU_SELECT)) openpete_menu_activate();
+        /* Cross is both; a value that waits for a press takes it and does
+         * not step. */
+        const bool select = openpete_key_pressed(OPK_MENU_SELECT), right = openpete_key_pressed(OPK_MENU_RIGHT);
+        const bool taken = select && openpete_menu_confirm();
+        if (right && !taken)  openpete_menu_adjust(+1);
+        if (select && !taken) openpete_menu_activate();
         /* Pointer: hover, click, wheel, the X glyph. After the
          * keys so a key and a click in one iteration apply in
          * a fixed order. */
@@ -380,7 +384,7 @@ void host_ui_poll(void)
 }
 
 /* Documented at the declaration in host_hotkeys.h. */
-void host_hotkeys_toggles(bool split)
+void host_hotkeys_toggles(bool split) OP_REQUIRES(sim)
 {
     /* Player screenshot. The key edge only raises the request: the
      * capture is a blocking readback of the native renderer's
@@ -400,7 +404,7 @@ void host_hotkeys_toggles(bool split)
                             openpete_interp_toggle_on() ? "ON" : "OFF");
     }
 
-    /* Live toggle of sector LOD original <-> extended (the settings
+    /* Live toggle of sector LOD classic <-> extended (the settings
      * menu's LOD row / --lod flag). Goes through openpete_no_lod_set
      * so openpete_fog_scale follows the mode - a raw openpete_no_lod
      * poke would leave the terrain fog latched. The setter logs the
@@ -413,7 +417,7 @@ void host_hotkeys_toggles(bool split)
         /* Same key the O menu's LOD row uses, so a player who toggles
          * both ways sees one toast repaint rather than two stack. */
         openpete_osd_notify("host", "menu.lod", 0, "LOD: %s",
-                            on ? "EXTENDED" : "ORIGINAL");
+                            on ? "EXTENDED" : "CLASSIC");
     }
 
     /* Alt+Enter (either Alt), the `fullscreen` binding, or a window
@@ -428,6 +432,7 @@ void host_hotkeys_toggles(bool split)
      * has no chord vocabulary; `fullscreen` is the rebindable single
      * key for it and ships unbound so nothing changes by default. */
     s_hotkey_latch.prev_alt_enter = host_fullscreen_poll(split, s_hotkey_latch.prev_alt_enter);
+    host_resize_poll(split);
 }
 
 /* Documented at the declaration in host_hotkeys.h. */

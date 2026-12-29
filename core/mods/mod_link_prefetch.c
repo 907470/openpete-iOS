@@ -79,9 +79,10 @@ static int pf_ends_with(const char* s, const char* suffix) {
     return n >= k && memcmp(s + n - k, suffix, k) == 0;
 }
 
-/** @brief Return whether a path names a one-member link cache file: a `.link.hash` stamp or a `.link.spv` module. */
+/** @brief Return whether a path names a one-member link cache file: a stamp or a module of a name that ends in `.link` (mod_shader_stamp.h). */
 static int pf_is_link_file(const char* path) {
-    return pf_ends_with(path, ".link.hash") || pf_ends_with(path, ".link.spv");
+    const char* const slash = strrchr(path, '/');
+    return strstr(slash ? slash : path, ".link.") && (pf_ends_with(path, ".hash") || pf_ends_with(path, ".spv"));
 }
 
 /** @brief Return a path's entry index in a table, or -1. */

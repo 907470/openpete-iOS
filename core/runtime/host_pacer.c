@@ -135,36 +135,41 @@ void host_pacer_init(host_pacer_t* P, const openpete_options_t* opts, int refres
     pacer_capture_clock(P, opts);
 }
 
-/** @brief Enable interpolation capture above the sim rate, at two or more capture presents per tick, or deterministically headless.
+/** @brief Return whether the live render rate leaves presents between ticks: more than 1 % above the tick rate.
  *
- * At parity there is nothing to interpolate between. Offline capture at 2
- * presents per tick puts the render period exactly on the VBL period, which
- * the rate test reads as parity; the game draws every other VBL, so one of
- * the two is a sub-tick present. Intermediate screenshot targets capture
- * the ring headless with deterministic stamps, one tick apart, so the
- * forced present lands alpha exactly at 0.5; the live sub-tick present
- * stays headless-blocked, so the canonical dump is unchanged. The headless
- * forced re-extract (OPENPETE_HEADLESS_REEXTRACT) takes the same ring.
+ * The game draws once per tick, so a rate above the tick rate has presents
+ * that no tick draws, whether or not it reaches the VBL rate. Below the
+ * margin such a present is rare (30 presents a second leave one every
+ * 11.5 s against 29.913 ticks), and interpolating for it would show every
+ * tick one tick late. Both periods carry the tick scale, so it changes
+ * nothing. An offline capture of two or more presents per tick divides the
+ * tick period and passes; one present per tick runs at render_fps 0.
+ * @param P The pacer.
+ * @return true when sub-tick presents are wanted. */
+static bool pacer_subtick_rate(const host_pacer_t* P)
+{
+    return P->render_fps > 0 &&
+           op_period_ns(P->render_period) * 100 < op_period_ns(P->tick_period) * 99;
+}
+
+/** @brief Enable interpolation capture at a render rate above the tick rate, or deterministically headless.
+ *
+ * Intermediate screenshot targets capture the ring headless with
+ * deterministic stamps, one tick apart, so the forced present lands alpha
+ * exactly at 0.5; the live sub-tick present stays headless-blocked, so the
+ * canonical dump is unchanged. The headless forced re-extract
+ * (OPENPETE_HEADLESS_REEXTRACT) takes the same ring.
  * @param P The pacer.
  * @param opts The parsed options. */
 static void pacer_interp_gate(const host_pacer_t* P, const openpete_options_t* opts)
 {
-    const op_time_t render_period_ns = op_period_ns(P->render_period);
     /* The cadence counters judge a display hole against this. */
-    openpete_pace_set_slot_ns((int64_t)render_period_ns);
-    const op_time_t sim_hz_x1000 = (OP_NS_PER_SEC * 1000) / P->sim_period_ns;
-    const op_time_t render_hz_x1000 = (render_period_ns > 0)
-        ? (OP_NS_PER_SEC * 1000) / render_period_ns
-        : 0;
-    if (P->render_fps > 0 && render_hz_x1000 > sim_hz_x1000) {
+    openpete_pace_set_slot_ns((int64_t)op_period_ns(P->render_period));
+    if (pacer_subtick_rate(P)) {
         openpete_interp_set_enabled(1);
-        OPL_INFO_F("interp", "capture enabled (render-fps=%d > sim ~30 Hz)",
+        OPL_INFO_F("interp", "capture enabled (%.2f present(s) per tick, render-fps=%d)",
+                   (double)op_period_ns(P->tick_period) / (double)op_period_ns(P->render_period),
                    P->render_fps);
-    }
-    if (P->capture_mult >= 2) {
-        openpete_interp_set_enabled(1);
-        OPL_INFO_F("interp", "capture enabled (offline capture, %d present(s) per tick)",
-                   P->capture_mult);
     }
     if (opts->screenshot_intermediate_count > 0 ||
         (opts->headless && host_headless_reextract_on())) {
@@ -232,8 +237,7 @@ void host_pacer_apply_live(host_pacer_t* P)
     }
     if (!P->render_fps_dirty) return;
     /* Re-anchor at now so a lower-to-higher switch fires no burst of
-     * catch-up presents; keep the interpolation gate in step with the
-     * startup rule (enabled only when the render rate exceeds the sim rate). */
+     * catch-up presents; the interpolation gate follows the startup rule. */
     P->render_fps_dirty = false;
     P->render_period = pacer_render_period(P->render_fps, P->tick_scale, P->sim_period);
     const op_time_t render_period_ns = op_period_ns(P->render_period);
@@ -242,10 +246,7 @@ void host_pacer_apply_live(host_pacer_t* P)
     op_deadline_anchor(&P->next_sim, anchor);
     op_deadline_anchor(&P->next_render, anchor);
     P->regrid_pending = true;
-    const op_time_t sim_hz_x1000  = (OP_NS_PER_SEC * 1000) / P->sim_period_ns;
-    const op_time_t rend_hz_x1000 = (render_period_ns > 0)
-        ? (OP_NS_PER_SEC * 1000) / render_period_ns : 0;
-    openpete_interp_set_enabled(P->render_fps > 0 && rend_hz_x1000 > sim_hz_x1000 ? 1 : 0);
+    openpete_interp_set_enabled(pacer_subtick_rate(P) ? 1 : 0);
     OPL_INFO_F("pacer", "render-fps -> %d (%.4f ms/present)",
                P->render_fps, (double)render_period_ns / 1e6);
 }
@@ -474,12 +475,14 @@ static void pacer_advance_dual(host_pacer_t* P, bool sim_due, bool ticked, bool 
 }
 
 void host_pacer_advance(host_pacer_t* P, bool unlock, bool sim_due, bool ticked,
-                        bool eager_active, bool shutdown)
+                        bool rewound, bool eager_active, bool shutdown)
 {
     /* Unlock (turbo, headless, a scheduled fast-forward): re-anchor at now
      * so the release does not stall. Shutdown skips the sleep too, so a
-     * misbehaving OS timer cannot hold the quit. */
-    if (unlock || shutdown) {
+     * misbehaving OS timer cannot hold the quit. A rewind step runs no tick
+     * and takes as long as its replay does: the deadlines follow it, or the
+     * first tick after the hold would count the whole hold as a stall. */
+    if (unlock || shutdown || rewound) {
         const op_time_t anchor = op_now();
         op_deadline_anchor(&P->next_sim, anchor);
         op_deadline_anchor(&P->next_render, anchor);

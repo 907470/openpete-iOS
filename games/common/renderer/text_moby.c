@@ -710,6 +710,7 @@ typedef struct {
     int   n;                   /* verts written so far                 */
     int   glyph_n;             /* of those, glyph faces (the rest is frame) */
     int   dropped;             /* triangles refused for want of capacity */
+    float gaps;                /* the width of gaps and spaces, 1 but in a string that is shrunk (emit_fitted) */
     glyph_light_t lt;          /* the font's light terms and the light   */
     /* per-glyph vertices in overlay space and face colours (glyph_pose). */
     float gx[TXT_MAX_GLYPH_V], gy[TXT_MAX_GLYPH_V], gz[TXT_MAX_GLYPH_V];
@@ -745,6 +746,7 @@ static void emit_ctx_init(emit_ctx_t* cx, openpete_hud_vert* out, int cap) {
     cx->n   = 0;
     cx->glyph_n = 0;
     cx->dropped = 0;
+    cx->gaps = 1.0f;
     glyph_light_init(&cx->lt, &FONT);
 }
 
@@ -940,32 +942,33 @@ static int emit_string(emit_ctx_t* cx, const char* str,
     const int n_before = cx->n;
     const float scale    = cap_h / FONT.model_h;
     const float center_y = origin_y + cap_h * 0.5f;
+    const float gap = TXT_GAP * cx->gaps, space = TXT_SPACE * cx->gaps;
     const int   period   = glyph_slot('.');
     float cursor = origin_x;
     int gi = 0;   /* non-space glyph index - drives the wobble ripple */
 
     for (int i = 0; str[i]; i++) {
         char c = str[i];
-        if (c == ' ') { cursor += TXT_SPACE; continue; }
+        if (c == ' ') { cursor += space; continue; }
         if (c == ':' && glyph_slot(':') < 0) {           /* faked colon: two dots */
             float w = emit_glyph(cx, period, cursor, center_y, scale * FONT.colon_scale,
                                  FONT.colon_recenter + FONT.colon_spread, wob_phase, gi, base_rgb);
-            if (w < 0.0f) { cursor += TXT_SPACE; continue; }
+            if (w < 0.0f) { cursor += space; continue; }
             emit_glyph(cx, period, cursor, center_y, scale * FONT.colon_scale,
                        FONT.colon_recenter - FONT.colon_spread, wob_phase, gi, base_rgb);
-            cursor += w + TXT_GAP; gi++;
+            cursor += w + gap; gi++;
             continue;
         }
         int slot = glyph_slot(c);
-        if (slot < 0) { cursor += TXT_SPACE; continue; }
+        if (slot < 0) { cursor += space; continue; }
         float adv, inset;
         glyph_metrics(slot, scale, &adv, &inset);
-        if (adv < 0.0f) { cursor += TXT_SPACE; continue; }  /* not cached -> skip */
+        if (adv < 0.0f) { cursor += space; continue; }  /* not cached -> skip */
         if (emit_glyph(cx, slot, cursor + inset, center_y, scale, 0.0f, wob_phase, gi,
                        base_rgb) < 0.0f) {
-            cursor += TXT_SPACE; continue;
+            cursor += space; continue;
         }
-        cursor += adv + TXT_GAP; gi++;
+        cursor += adv + gap; gi++;
     }
     return cx->n - n_before;   /* verts THIS string added */
 }
@@ -1396,8 +1399,9 @@ static float glyph_advance(char c, float scale) {
 /** @brief Returns a string's advance width at a cap height, in overlay units.
  *
  * The sum of glyph_advance over the string, left to right, so it mirrors
- * emit_string's cursor accumulation. The width is linear in cap_h and
- * includes the trailing gap. Used to right-align and centre menu, readout
+ * emit_string's cursor accumulation. The width includes the trailing gap, and
+ * grows with cap_h by the glyphs alone: gaps and spaces are as wide at every
+ * cap height. Used to right-align and centre menu, readout
  * and version text and to size OSD boxes.
  * @param str The string, or NULL.
  * @param cap_h The cap height, in overlay units.
@@ -1457,30 +1461,63 @@ static void menu_close_anchor(emit_ctx_t* cx, int v0,
 
 /** @brief Returns the largest cap height, at most cap, at which a string fits a width.
  *
- * measure_string is linear in the cap height, so one proportional shrink is
- * exact.
  * @param str The text.
  * @param cap The cap height ceiling, in overlay units.
- * @param avail The width available, in overlay units.
+ * @param avail The width available, in overlay units, more than the string's gaps take.
  * @return cap when the string fits or measures zero, else the shrunk cap. */
 static float fit_cap(const char* str, float cap, float avail) {
-    const float w = measure_string(str, cap);
-    return (w > avail && w > 0.0f) ? cap * (avail / w) : cap;
+    const float w = measure_string(str, cap), fixed = measure_string(str, 0.0f);
+    return w > avail && w > fixed ? cap * ((avail - fixed) / (w - fixed)) : cap;
 }
 
-/** @brief Emits a string centred on a point.
+/** @brief Emits a string at a point, and shrinks one that is wider than a width to it, its gaps and spaces with its glyphs.
  *
  * @param cx The emission context.
  * @param str The text; an empty string emits nothing.
+ * @param x The point's x, in overlay units.
+ * @param yc The string's centre y, in overlay units.
+ * @param align How much of the string lies left of the point: 0 for none, 0.5 to centre it.
+ * @param cap The cap height ceiling, in overlay units.
+ * @param avail The width available, in overlay units.
+ * @param wob The wobble phase, or below 0 for none. */
+static void emit_fitted(emit_ctx_t* cx, const char* str, float x, float yc, float align,
+                        float cap, float avail, int wob) {
+    const float w = measure_string(str, cap);
+    const float k = w > avail && w > 0.0f ? avail / w : 1.0f;
+    cx->gaps = k;
+    emit_string(cx, str, x - align * (w * k), yc - (cap * k) * 0.5f, cap * k, FONT.fixed_tint, wob);
+    cx->gaps = 1.0f;
+}
+
+/* The least a hint is shrunk to stay in one line; two lines are drawn at it, so
+ * that the room between the last row and EXIT holds them. */
+#define HINT_SHRINK_MIN 0.9f
+/* Centre of the hint line to that of either of two, in cap heights of theirs. */
+#define HINT_HALF_STEP  0.65f
+
+/** @brief Emits a hint centred on a point, in one line, or in two where one would be hard to read.
+ *
+ * It breaks behind its first sentence, or at the last space of its first half.
+ * @param cx The emission context.
+ * @param hint The text.
  * @param xc Centre x, in overlay units.
  * @param yc Centre y, in overlay units.
- * @param cap The cap height, in overlay units.
- * @param rgb The tint.
- * @param wob The wobble phase, or below 0 for none. */
-static void emit_centred(emit_ctx_t* cx, const char* str, float xc, float yc,
-                         float cap, unsigned rgb, int wob) {
-    const float w = measure_string(str, cap);
-    emit_string(cx, str, xc - 0.5f * w, yc - cap * 0.5f, cap, rgb, wob);
+ * @param cap The cap height ceiling, in overlay units.
+ * @param avail The width available, in overlay units. */
+static void emit_hint(emit_ctx_t* cx, const char* hint, float xc, float yc, float cap, float avail) {
+    char line[128];
+    const char* stop = strstr(hint, ". ");
+    size_t at = stop ? (size_t)(stop + 1 - hint) : strlen(hint) / 2;
+    while (at && hint[at] != ' ') at--;
+    if (!at || at >= sizeof line || measure_string(hint, cap) * HINT_SHRINK_MIN <= avail) {
+        emit_fitted(cx, hint, xc, yc, 0.5f, cap, avail, -1);
+        return;
+    }
+    memcpy(line, hint, at);
+    line[at] = '\0';
+    const float two = cap * HINT_SHRINK_MIN;
+    emit_fitted(cx, line, xc, yc - HINT_HALF_STEP * two, 0.5f, two, avail, -1);
+    emit_fitted(cx, hint + at + 1, xc, yc + HINT_HALF_STEP * two, 0.5f, two, avail, -1);
 }
 
 /* draw_menu_overlay (nr_overlays.c) draws the published text over the panel. */
@@ -1515,8 +1552,8 @@ void text_moby_native_menu(void) {
     /* Pause-menu alignment: title centred; labels RIGHT-aligned to L.label_x;
      * values LEFT-aligned at L.value_x (the two columns meet at a central split). */
     const float pcx = 0.5f * (L.panel_x0 + L.panel_x1);   /* panel centre x */
-    emit_centred(&cx, openpete_menu_title(), pcx, L.title_y, L.title_cap_h,
-                 FONT.fixed_tint, -1);
+    emit_fitted(&cx, openpete_menu_title(), pcx, L.title_y, 0.5f, L.title_cap_h,
+                L.panel_x1 - L.panel_x0, -1);
     /* Uniform row font: shrink EVERY row (labels + values; the SETTINGS title
      * keeps its own cap) to the size the widest value needs to fit its column
      * - "FULLSCREEN" - so no single row reads smaller than its neighbours.
@@ -1532,14 +1569,13 @@ void text_moby_native_menu(void) {
     openpete_menu_get_layout(&L);
     for (int r = 0; r < L.row_count; r++) {
         const int wob = (r == cursor) ? phase : -1;   /* only the selected row wobbles */
-        char vb[16];
+        char vb[OPENPETE_MENU_VALUE_MAX];
         const char* label = openpete_menu_row_label(r);
         /* Action rows (EXIT GAME) have no value: centre the label on the panel
          * so it reads as a button rather than a setting whose value went
          * missing. Shrunk if the armed text outgrows the panel width. */
         if (openpete_menu_row_centered(r)) {
-            emit_centred(&cx, label, pcx, L.row_y[r],
-                         fit_cap(label, row_cap, cavail), FONT.fixed_tint, wob);
+            emit_fitted(&cx, label, pcx, L.row_y[r], 0.5f, row_cap, cavail, wob);
             continue;
         }
         const float lw = measure_string(label, row_cap);
@@ -1548,15 +1584,13 @@ void text_moby_native_menu(void) {
         /* Safety net for any future value wider than the reference: shrink
          * that one value further so it still ends before the panel border. */
         const char* value = openpete_menu_row_value(r, vb, sizeof vb);
-        const float vcap = fit_cap(value, row_cap, vavail);
-        emit_string(&cx, value, L.value_x, L.row_y[r] - vcap * 0.5f, vcap,
-                    FONT.fixed_tint, wob);
+        emit_fitted(&cx, value, L.value_x, L.row_y[r], 0.0f, row_cap, vavail, wob);
     }
-    /* Hint line: what the cursor row changes, centred, shrunk to the panel
+    /* Hint line: what the cursor row changes, centred, fitted to the panel's
      * width, without the wobble so it reads as a caption of the row. */
-    const char* hint = openpete_menu_row_hint(cursor);
-    emit_centred(&cx, hint, pcx, L.hint_y, fit_cap(hint, L.hint_cap_h, cavail),
-                 FONT.fixed_tint, -1);
+    char hb[OPENPETE_MENU_HINT_MAX];
+    const char* hint = openpete_menu_row_hint(cursor, hb, sizeof hb);
+    emit_hint(&cx, hint, pcx, L.hint_y, L.hint_cap_h, cavail);
     /* Close glyph: not a row, so the keyboard cursor never reaches it; the
      * pointer resting on it wobbles it like the row under the cursor. */
     menu_close_anchor(&cx, cx.n, &L,
@@ -1604,6 +1638,14 @@ _Static_assert(OPENPETE_OSD_FRAME_VERTS == MENU_BORDER_VERTS,
                "the OSD budget's frame term is emit_lit_border's vertex count");
 
 static openpete_hud_vert s_osd_buf[OPENPETE_OSD_GLYPH_MAX];
+
+/** @brief Reports whether the font draws a character of a toast, a colon of two periods included.
+ *
+ * The descriptor may list a character whose model the font file lacks, so the
+ * cached glyph decides.
+ * @param c The character.
+ * @return 1 when it does, else 0. */
+static int osd_char_drawn(char c) { return c == ':' || glyph_natural_w(glyph_slot(c)) >= 0.0f; }
 
 /* One toast wrapped into lines: each line is a span of the text, the last
  * one optionally followed by OSD_ELLIPSIS. */
@@ -1825,7 +1867,8 @@ void text_moby_native_osd(void) {
     int row = 0;           /* the next free 1x row of the grid */
 
     for (int i = 0; i < n && i < OPENPETE_OSD_MAX; i++) {
-        const char* text = items[i].text;
+        char* text = items[i].text;
+        openpete_osd_fit_font(text, osd_char_drawn);
         osd_wrap_t w;
         osd_wrap(text, OSD_CAP_H, text_avail, &w);
 

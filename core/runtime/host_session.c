@@ -13,6 +13,7 @@
 #include "host_hotkeys.h"
 #include "run_internal.h"
 #include "host_input_tick.h"
+#include "soak_stop.h"
 #include "runahead.h"
 #include "eager.h"
 
@@ -611,6 +612,7 @@ static void close_subsystem_reports(void) OP_REQUIRES(sim)
     host_trace_close_step(HT_S_SAVESTATE_REPORT);
     state_ops_report();
     if (psyq_vbl_delivery_report) psyq_vbl_delivery_report();
+    soak_level_rows_end();
     host_trace_close_step(HT_S_VBL_DELIVERY);
     if (openpete_osd_enabled()) {
         OPL_INFO_F("osd", "census: %u toast(s) composited, %llu glyph vert(s) clamped",
@@ -722,6 +724,7 @@ void host_session_press_reports(void) OP_REQUIRES(sim)
     openpete_rewind_report();
     state_ops_report();
     if (psyq_vbl_delivery_report) psyq_vbl_delivery_report();
+    soak_level_rows_end();
     if (openpete_osd_enabled())
         OPL_INFO_F("osd", "census: %u toast(s) composited, %llu glyph vert(s) clamped",
                    openpete_native_osd_composited(), openpete_native_osd_clamped());
@@ -761,6 +764,9 @@ int host_session_close(host_session_t* S, int rc) OP_REQUIRES(sim)
     if (S->loop_entered) close_subsystem_reports();
     close_shutdown(S);
 
+    unsigned long errors, warnings;
+    openpete_log_counts(&errors, &warnings);
+    OPL_INFO_F("log", "said %lu error(s) and %lu warning(s)", errors, warnings);
     openpete_log_stdoutf(
             "openpete-exit: reason=%s frames=%u key=%u key_kind=%s ms=%llu code=%d\n",
             S->exit_reason, openpete_frame, openpete_feed_key_now(), feed_key_kind_name(),

@@ -32,6 +32,39 @@
 #                created; the run then exits 3, as without a Vulkan device.
 #                An object it forgets is an error at vkDestroyDevice. No level
 #                is loaded and no picture is written.
+#   --leg=live   a window on a private Xvfb display, one present per VBL on the
+#                host loop, along Spyro 1's exit-level movie: the scene into the
+#                window's image with a SCENE filter and two COMPOSITE filters
+#                (live_present_mods.sh ab-filter-taps) and the dev overlay over
+#                them, a pause whose frozen backdrop is made again when the
+#                window is resized under it, the load of a second level, and
+#                there the supersampled target, resized as well
+#                (OPENPETE_RESIZE_AT_VBL).
+#   --leg=eager  composed ahead of the present by the present thread, which
+#                ends each picture in a stage image: direct, then supersampled.
+#   --leg=record --resolution, then the supersampled target of one, under
+#                --record, which reads each picture back and keeps composing
+#                ahead off. A recording pins the extent of the window's image,
+#                so a resize makes the image again at the size it had.
+#
+# The windowed legs (live, eager, record) add the layer's synchronization
+# validation: a barrier that names the right layouts and a wrong stage or
+# access is an error there and silent without it. They judge the use of the
+# API and no pixel: a pass that clears a picture it should keep is valid and
+# leaves them green, and the image rows of check_live_present_ab.sh refuse it.
+# No windowed leg draws a mod's HUD text, and no filter in them reads the last
+# present, though each keeps its copy of it. The layer reported nothing
+# for an empty source scope in the barrier directly after a render pass, so no
+# leg vouches for the source stage of such a barrier. What each leg does see is proven
+# by faults that tests/harness/live_present_faults.py plants, one leg each:
+#   barrier_missing: The window image is sampled by a filter without the transition to the sampled layout.
+#   barrier_layout: The pass that resumes the window image names the sampled layout as the one it leaves.
+#   barrier_stage: The transition a filter samples the window image after waits in the vertex stage, not the fragment stage that samples.
+#   barrier_source: The barrier after a filter's picture is blitted into the window image waits for nothing, not for the blit.
+#   resize_set_kept: After a resize a filter's input set still names the view of the window image that is gone.
+#   resize_backdrop_busy: The backdrop a resize displaced is destroyed while the present before may still draw it.
+#   stage_layout (eager): A stage image is left as the blit wrote it, not in the layout the present step reads it in.
+#   record_layout (record): A recording copies the window image as if it lay in the sampled layout.
 #
 # Layer: VK_LAYER_PATH when the caller set it, else the pinned layer
 # scripts/setup_vk_validation.sh installs, else the system's. The verdict line
@@ -46,7 +79,21 @@
 #             loaded into the instance and its messages reach the log. Without
 #             it every run reads zero errors and every build passes.
 #   the screenshot exists, so the native render path ran to a present
-#             (every leg but bringup).
+#             (the headless legs but bringup).
+#   sync=on   (windowed legs) the layer's own status message lists
+#             synchronization validation among its enables.
+#   arms      (windowed legs) presents through both compose arms the leg
+#             names, off the `compose arms:` exit line.
+#   recreates>=2 (windowed legs) the `swapchain census:` exit line, so
+#             each resize made the window's image again.
+#   the filters of ab-filter-taps armed, and the run reached its --frame-limit
+#             (windowed legs).
+#   backdrops>1 and levels>1 (live leg) the `[freeze-bd]` exit line and the
+#             level overlays the game loaded.
+#   staged>0  (eager leg) presents that ended in a stage image.
+#   recorded>0 (record leg) the frames of the recording's `finalized` line.
+#             An error the layer reported is a FAIL whether or not the leg
+#             engaged in all of these.
 #   the `RHI setup failed` line (bringup leg), so the bring-up created its
 #             objects and took the failure branch.
 #   bakes>0   (cache and filter legs) the `tercache: bakes=` exit line, so the cache baked
@@ -54,7 +101,7 @@
 #   filt_terrain>0 and filt_scene>0
 #             (filter leg) the `pipe-create` lines whose fragment stage is a
 #             terrain or a psx_scene stage with a nonzero texel filter
-#             (specialization constant 10).
+#             (specialization constant 31).
 # libs= counts the pipeline-library parts created; it is reported, not
 # required, since a driver without the extension creates every pipeline whole.
 # msgs= counts the layer's messages of every severity, warnings included, and
@@ -95,13 +142,16 @@
 #                   layer_version=<v> layer_from=pinned|system|env msgs=<n>
 #                   errors=<n> stale=<n> unconsumed=<n> paired=<n>
 #                   findings=<n> [bakes=<n> libs=<n>]
-#                   [filt_terrain=<n> filt_scene=<n>] verdict=PASS|FAIL|VACUOUS
+#                   [filt_terrain=<n> filt_scene=<n>]
+#                   [sync=on|off arms=<arm>:<n>,<arm>:<n> recreates=<n>
+#                   staged=<n> recorded=<n> backdrops=<n> levels=<n>] verdict=PASS|FAIL|VACUOUS
 #
 # Usage: tests/harness/check_vk_validation.sh [--game SLUG]
-#                        [--leg=boot|cache|filter|bringup]
+#                        [--leg=boot|cache|filter|bringup|live|eager|record]
 #                        [--build-dir=DIR]
-# Exit 0 PASS, 1 FAIL, 3 VACUOUS, 64 SKIP (binary, disc, or for the cache
-# and filter legs a layer that knows pipeline libraries, missing).
+# Exit 0 PASS, 1 FAIL, 3 VACUOUS, 64 SKIP (binary or disc missing, for the
+# cache and filter legs a layer that knows pipeline libraries, for the windowed
+# legs xvfb-run, or a game without the live leg's movie).
 set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
@@ -109,17 +159,18 @@ source scripts/lib/game.sh
 # shellcheck source=scripts/lib/tools_dir.sh
 source scripts/lib/tools_dir.sh
 
-LEG=boot CACHED=0
+LEG=boot CACHED=0 LIVE=0
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
-        --leg=boot|--leg=cache|--leg=filter|--leg=bringup) LEG="${a#--leg=}";;
-        --leg*) echo "vk-validation: unknown leg '$a' (--leg=boot, --leg=cache, --leg=filter or --leg=bringup)" >&2; exit 2;;
+        --leg=boot|--leg=cache|--leg=filter|--leg=bringup|--leg=live|--leg=eager|--leg=record) LEG="${a#--leg=}";;
+        --leg*) echo "vk-validation: unknown leg '$a' (--leg=boot, cache, filter, bringup, live, eager or record)" >&2; exit 2;;
     esac
 done
 
 # The filter leg is the cache leg with a filter chosen.
 [[ "$LEG" == cache || "$LEG" == filter ]] && CACHED=1
+case "$LEG" in live|eager|record) LIVE=1;; esac
 
 GAME="$(pg_parse_game "$@")" || exit 64
 pg_resolve "$GAME"
@@ -214,19 +265,75 @@ PG_CAPTURE_ENV=(OPENPETE_VK_VALIDATION=1 VK_LAYER_DUPLICATE_MESSAGE_LIMIT=214748
 ((CACHED)) && PG_CAPTURE_ENV+=(OPENPETE_TERRAIN_CACHE_FORCE=1)
 FILTER=()
 [[ "$LEG" == filter ]] && FILTER=(--texture-filter bilinear)
-# The bringup leg boots to no level, and no picture is owed: the screenshot
-# request only arms the native bring-up of a headless run.
-SKIP_TO=(--skip-to-level "$LEVEL") OWED="$SHOT"
-if [[ "$LEG" == bringup ]]; then
-    PG_CAPTURE_ENV+=(OPENPETE_VK_FAULT=vram-image)
-    SKIP_TO=() OWED=""
-fi
 rc=0
-pg_capture "$LOG" "$OWED" -- \
-    --renderer vk --mute 1 --aspect 4:3 --lod original ${FILTER[@]+"${FILTER[@]}"} \
-    ${SKIP_TO[@]+"${SKIP_TO[@]}"} --screenshot-native-only \
-    --screenshot-on-frame "$VBL" --screenshot-output "$OUT/boot__{n}.png" \
-    --frame-limit $((VBL + 10)) </dev/null || rc=$?
+if ((LIVE)); then
+    # shellcheck source=scripts/lib/xvfb.sh
+    source scripts/lib/xvfb.sh
+    # shellcheck source=scripts/lib/sandbox.sh
+    source scripts/lib/sandbox.sh
+    # shellcheck source=scripts/lib/live_leg.sh
+    source scripts/lib/live_leg.sh
+    # shellcheck source=tests/harness/live_present_mods.sh
+    source tests/harness/live_present_mods.sh
+    op_xvfb_prefix vk-validation 1600x1200
+    # shellcheck source=scripts/lib/build_lock.sh
+    source scripts/lib/build_lock.sh
+    op_build_read_lock "$PG_BIN" vk-validation || exit 1
+    LOG="$OUT/leg/run.log"
+    # The layer's messages of severity info, where its status message lists
+    # what it validates, reach only a log of its own.
+    LAYER_LOG="$OUT/layer.log"
+    rm -f "${LAYER_LOG:?}"
+    rm -rf "${OUT:?}/mods"; mkdir -p "$OUT/mods"
+    lp_write_mod ab-filter-taps "$OUT/mods" || exit 1
+    ARMS=(direct ssaa) LIMIT=$((VBL + 140))
+    SWITCHES="$((VBL + 60)):ssaa=1" RESIZES="$((VBL + 20)):800x600,$((VBL + 80)):640x448"
+    case "$LEG" in
+        live)
+            # The movie pauses at VBL 1631 and leaves the level at 1689.
+            MOVIE="games/$GAME/bk2/exit-level.bk2"
+            [[ -f "$MOVIE" ]] || { echo "vk-validation: SKIP ($GAME has no $MOVIE)"; exit 64; }
+            # The backdrop's size follows the widen, so the window gets wider.
+            LEG_ARGS=(--render-fps 0 --bk2 "$MOVIE") LIMIT=2380
+            SWITCHES="2300:ssaa=1" RESIZES="1644:960x540,2330:640x448";;
+        eager)
+            # A tenth of the tick rate, once the level is loaded, leaves a
+            # software rasteriser under the layer the time in which scenes are
+            # composed ahead of their present.
+            LEG_ARGS=(--render-fps 120 --vsync 0) SWITCHES+=",$((VBL - 5)):tick_scale=0.1";;
+        record)
+            ARMS=(base base-ssaa)
+            LEG_ARGS=(--render-fps 0 --resolution 480x224 --record "$OUT/leg/clip.mkv");;
+    esac
+    # The layer's switch for synchronization validation has two names, by version.
+    # What a shader reads through its descriptors counts only under a switch of
+    # its own: without it a wrong wait stage before a filter's read passes.
+    LIVE_ENV=()
+    for e in "${PG_CAPTURE_ENV[@]}" VK_LAYER_VALIDATE_SYNC=1 VK_LAYER_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1 \
+             VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
+             VK_LAYER_DEBUG_ACTION=VK_DBG_LAYER_ACTION_LOG_MSG VK_LAYER_REPORT_FLAGS=info \
+             "VK_LAYER_LOG_FILENAME=$LAYER_LOG" OPENPETE_DEVUI_OPEN=1 \
+             "OPENPETE_LIVE_SWITCH=$SWITCHES" "OPENPETE_RESIZE_AT_VBL=$RESIZES"; do
+        LIVE_ENV+=(--env "$e")
+    done
+    op_leg "$OUT/leg" live "${LIVE_ENV[@]}" -- \
+        --renderer vk --lod original --no-card --window 640x448 --skip-to-level "$LEVEL" \
+        --mods-dir "$OUT/mods" --mods ab-filter-taps --frame-limit "$LIMIT" "${LEG_ARGS[@]}" || rc=$?
+    rc="$(cat "$OUT/leg/rc" 2>/dev/null || echo "$rc")"
+else
+    # The bringup leg boots to no level, and no picture is owed: the screenshot
+    # request only arms the native bring-up of a headless run.
+    SKIP_TO=(--skip-to-level "$LEVEL") OWED="$SHOT"
+    if [[ "$LEG" == bringup ]]; then
+        PG_CAPTURE_ENV+=(OPENPETE_VK_FAULT=vram-image)
+        SKIP_TO=() OWED=""
+    fi
+    pg_capture "$LOG" "$OWED" -- \
+        --renderer vk --mute 1 --aspect 4:3 --lod original ${FILTER[@]+"${FILTER[@]}"} \
+        ${SKIP_TO[@]+"${SKIP_TO[@]}"} --screenshot-native-only \
+        --screenshot-on-frame "$VBL" --screenshot-output "$OUT/boot__{n}.png" \
+        --frame-limit $((VBL + 10)) </dev/null || rc=$?
+fi
 
 if [[ ! -s "$LOG" ]]; then
     echo "[vk-validation] game=$GAME leg=$LEG level=$LEVEL vbl=$VBL verdict=VACUOUS: the run wrote no log (rc=$rc)"
@@ -340,10 +447,13 @@ read -r unconsumed paired < <(awk -v pairs="$OUTPUT_PAIRS" -v find="$FIND_LINES"
         print m, p
     }' "$LOG")
 findings=$(wc -l <"$FIND_LINES")
-# Per-id counts: the MessageID number where the text carries one, else the name.
-ids="$(grep '^\[rhi/vk\] validation: ' "$LOG" |
+# Print "<count>x<id> ..." of the messages on stdin: the MessageID number
+# where the text carries one, else the name.
+id_counts() {
     sed -E 's/.*MessageID = (0x[0-9a-f]+).*/\1/; s/^\[rhi\/vk\] validation: [a-z]+ \[([^]]*)\].*/\1/' |
-    sort | uniq -c | sort -rn | awk '{ printf "%s%sx%s", (NR > 1 ? " " : ""), $1, $2 }')"
+        sort | uniq -c | sort -rn | awk '{ printf "%s%sx%s", (NR > 1 ? " " : ""), $1, $2 }'
+}
+ids="$(grep '^\[rhi/vk\] validation: ' "$LOG" | id_counts)"
 
 bakes=""
 ((CACHED)) && bakes="$(sed -nE 's/^tercache: bakes=([0-9]+).*/\1/p' "$LOG" | tail -1)"
@@ -354,10 +464,24 @@ if ((CACHED)); then
 fi
 filt_terrain=0 filt_scene=0
 if [[ "$LEG" == filter ]]; then
-    # The filter is specialization constant 10 of the fragment stage.
-    filt_terrain=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=terrain[^ ]* fs\.spec=([0-9:,]*,)?10:[1-9]')
-    filt_scene=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=psx_scene[^ ]* fs\.spec=([0-9:,]*,)?10:[1-9]')
+    # The filter is specialization constant 31 of the fragment stage.
+    filt_terrain=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=terrain[^ ]* fs\.spec=([0-9:,]*,)?31:[1-9]')
+    filt_scene=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=psx_scene[^ ]* fs\.spec=([0-9:,]*,)?31:[1-9]')
     head+=" filt_terrain=$filt_terrain filt_scene=$filt_scene"
+fi
+
+if ((LIVE)); then
+    sync=off
+    grep -aq 'Current Enables:.*SYNCHRONIZATION_VALIDATION' "$LAYER_LOG" 2>/dev/null && sync=on
+    arm_line="$(grep -a 'compose arms: ' "$LOG" | tail -1)"
+    arm_n=()
+    for arm in "${ARMS[@]}"; do arm_n+=("$(sed -nE "s/.* $arm=([0-9]+).*/\1/p" <<<"$arm_line")"); done
+    staged="$(sed -nE 's/.*ends: stage=([0-9]+).*/\1/p' <<<"$arm_line")"
+    recreates="$(sed -nE 's/^\[rhi\/vk\] swapchain census: ([0-9]+) recreates.*/\1/p' "$LOG" | tail -1)"
+    recorded="$(sed -nE 's/.* finalized .*: ([0-9]+) frame\(s\) captured.*/\1/p' "$LOG" | tail -1)"
+    backdrops="$(sed -nE 's/^\[freeze-bd\] rendered=([0-9]+).*/\1/p' "$LOG" | tail -1)"
+    levels="$(grep -aoE 'active overlay: .* -> level_[0-9]+' "$LOG" | sed 's/.*-> //' | sort -u | wc -l)"
+    head+=" sync=$sync arms=${ARMS[0]}:${arm_n[0]:-none},${ARMS[1]}:${arm_n[1]:-none} recreates=${recreates:-none} staged=${staged:-none} recorded=${recorded:-none} backdrops=${backdrops:-none} levels=$levels"
 fi
 
 if [[ "$layer" != on ]]; then
@@ -370,7 +494,26 @@ if [[ "$LEG" == bringup ]]; then
         echo "$head verdict=VACUOUS: the injected fault did not fail the bring-up (rc=$rc); see $LOG"
         exit 3
     fi
-elif [[ ! -f "$SHOT" ]]; then
+elif ((LIVE && !(errors + findings))); then
+    why=""
+    [[ "$sync" == on ]] || why="the layer did not report synchronization validation enabled"
+    ((${arm_n[0]:-0} && ${arm_n[1]:-0})) || why="no present through one of the arms ${ARMS[*]}"
+    ((${recreates:-0} >= 2)) || why="the resizes made the window's image again ${recreates:-0} time(s), not twice"
+    grep -q 'ab-filter-taps: 3 passes armed' "$LOG" || why="the filters of ab-filter-taps did not arm"
+    [[ "$LEG" != live ]] || ((${backdrops:-0} > 1 && levels > 1)) || why="the frozen backdrop was not made again by the resize, or no second level was loaded"
+    [[ "$LEG" != eager ]] || ((${staged:-0})) || why="no present ended in a stage image"
+    [[ "$LEG" != record ]] || ((${recorded:-0})) || why="no present was recorded"
+    grep -q '^openpete-exit: reason=frame-limit ' "$LOG" || why="the run ended before its frame limit"
+    # A time limit stops the run with 124 or 137, which says nothing of the build.
+    if ((rc)) && [[ "$rc" != 124 && "$rc" != 137 ]]; then
+        echo "$head verdict=FAIL: the run exited $rc; see $LOG"
+        exit 1
+    fi
+    if [[ -n "$why" ]]; then
+        echo "$head verdict=VACUOUS: $why (rc=$rc); see $LOG"
+        exit 3
+    fi
+elif ((!LIVE)) && [[ ! -f "$SHOT" ]]; then
     echo "$head verdict=VACUOUS: no screenshot at VBL $VBL, so the native render path did not run (rc=$rc); see $LOG"
     exit 3
 fi
@@ -386,6 +529,7 @@ fi
 echo "$head verdict=$( ((errors + findings)) && echo FAIL || echo PASS)"
 echo "[vk-validation]   ids: ${ids:-none}"
 ((stale)) && echo "[vk-validation]   stale=$stale: the installed layer predates an extension the renderer chains (unknown VkStructureType)"
+((errors)) && echo "[vk-validation]   error ids: $(id_counts <"$ERR_LINES")"
 ((errors)) && head -3 "$ERR_LINES" | cut -c1-600 | sed 's/^/[vk-validation]   /'
 ((findings)) && head -3 "$FIND_LINES" | cut -c1-600 | sed 's/^/[vk-validation]   finding: /'
 if ((errors + findings)); then

@@ -141,6 +141,11 @@ ensure_attract() {
 
 bless() {
     local t0=$SECONDS
+    # A stored capture is kept: its reference build may be gone for good.
+    if [[ -e "$D/trace.bin" ]]; then
+        echo "[soak-oracle] REFUSED: $TAG holds a capture ($D/trace.bin); move that directory away to record anew" >&2
+        return 64
+    fi
     rm -rf "${D:?}"
     mkdir -p "$D"
     # 1. The fixture.

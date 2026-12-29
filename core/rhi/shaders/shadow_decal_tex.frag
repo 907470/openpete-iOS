@@ -85,7 +85,42 @@ uint sample_word(int u, int v)
 #define OP_SF_CLUT ivec2(clut_x(), clut_y())
 #define OP_SF_BPP bpp_of()
 #include "psx_filter_scene.glsl"
+#ifdef OP_FILTER_FORM
+/* The texture filter of a mod in the bilinear one's place. A shadow has no fade
+ * words and no fog band. */
+#include "psx_hq_fog.glsl"
+#define OP_FS_RGB vColor.rgb
+#define OP_FS_ALPHA 1.0
+#define OP_FS_FOG_A 0u
+#define OP_FS_FOG_B 0u
+#define OP_FS_RAMP vec2(0.0)
+#define OP_FS_VZ 1.0
+#define OP_FS_CLUT_X clut_x()
+#define OP_FS_CLUT_Y clut_y()
+#include "psx_tap_form_stage.glsl"
+#else
+#undef OP_SF_LIT
+#define OP_SF_LIT(rgb, sf, col) rgb     /* no fog band */
 #endif
+bool sprite_filt;          /* whether the sprite is filtered, and its filtered texel */
+OpSceneTexel sprite_sf;
+#endif
+
+/* The sprite's texel at this fragment, alpha 0 where nothing is drawn: the one
+ * place the stage reads the sprite. */
+vec4 sprite_texel()
+{
+#ifdef OP_SCENE_FILT
+    sprite_filt = op_sf_on(false);
+#ifdef OP_SCENE_CENSUS
+    if (sprite_filt) discard;   /* the hole census draws no blended face */
+#endif
+    if (sprite_filt) sprite_sf = OP_SF_TEXEL(vUV, ivec2(vUV), 1.0);
+    return sprite_filt ? sprite_sf.c : op_decode555(sample_word(int(vUV.x), int(vUV.y)));
+#else
+    return op_decode555(sample_word(int(vUV.x), int(vUV.y)));
+#endif
+}
 
 /* ---- world reconstruction (shadow_decal.frag) ----------------------------- */
 /* Scene depth convention of the FAN's own gl_FragCoord.z (RHI spec constant
@@ -159,20 +194,13 @@ void main()
                       pc.fay * gl_FragCoord.y + pc.fby);
     float fanViewZ = viewz_from_scene_depth(gl_FragCoord.z);                     /* the fan */
     bool  camBelow = camera_below_fan(sOwn, fanViewZ);
+#ifdef OP_SCENE_FILT
+    OP_SF_QUAD(vUV);
+#endif
 
     /* Sprite texel: gates the soft fan shape (transparent sentinel -> discard)
      * and carries the grey the subtract blend removes from the ground. */
-#ifdef OP_SCENE_FILT
-    const bool filt = op_sf_on(false);
-#ifdef OP_SCENE_CENSUS
-    if (filt) discard;   /* the hole census draws no blended face */
-#endif
-    OpSceneTexel sf;
-    if (filt) sf = op_sf_shade(vUV, ivec2(vUV), 1.0);
-    vec4 c = filt ? sf.c : op_decode555(sample_word(int(vUV.x), int(vUV.y)));
-#else
-    vec4 c = op_decode555(sample_word(int(vUV.x), int(vUV.y)));
-#endif
+    vec4 c = sprite_texel();
     if (c.a == 0.0) discard;
 
     /* Depth-aware occlusion - mirror shadow_decal.frag. */
@@ -241,6 +269,11 @@ void main()
     vec3 rgb = clamp(c.rgb * vColor.rgb * (255.0 / 128.0), 0.0, 1.0);
     outColor = vec4(rgb, c.a);
 #ifdef OP_SCENE_FILT
-    if (filt) outColor = OP_SCENE_FILTER == OP_SF_PAINT ? op_sf_paint(vUV, ivec2(vUV), 1.0) : op_sf_out(rgb, sf);
+    if (sprite_filt) outColor = OP_SCENE_FILTER == OP_SF_PAINT ? op_sf_paint(vUV, ivec2(vUV), 1.0)
+                                                               : op_sf_out(OP_SF_LIT(rgb, sprite_sf, vColor), sprite_sf);
 #endif
 }
+
+#ifdef OP_FILTER_FORM
+#include "psx_tap_form_text.glsl"
+#endif

@@ -98,10 +98,13 @@ static int ratchet_parse_class(const toml_table_t* root, int cls) {
 
 /** @brief Keep a list's name: the file's name without its folder and `.toml`.
  *
+ * A Windows program is given a path with either separator.
  * @param file The file's path. */
 static void ratchet_set_name(const char* file) {
-    const char* base = strrchr(file, '/');
-    snprintf(s_rt.name, sizeof(s_rt.name), "%s", base ? base + 1 : file);
+    const char* base = file;
+    for (const char* p = file; *p; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    snprintf(s_rt.name, sizeof(s_rt.name), "%s", base);
     char* dot = strrchr(s_rt.name, '.');
     if (dot) *dot = 0;
 }

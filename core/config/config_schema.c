@@ -1,6 +1,9 @@
 /* core/config/config_schema.c - see config_schema.h for what this is for. */
 
 #include "config_schema.h"
+#include "openpete_texture_filter.h"   /* the values of texture_filter beside the built-ins */
+
+#include "openpete_value_words.h"
 
 #include <string.h>
 
@@ -11,11 +14,11 @@ static const char *const v_anchor[]   = { "top-left", "top-center", "top-right",
 static const char *const v_vprec[]    = { "subpixel", "integer", NULL };
 static const char *const v_texmap[]   = { "perspective", "affine", NULL };
 static const char *const v_texfilter[] = { "nearest", "bilinear", NULL };
-static const char *const v_lod[]      = { "original", "extended", NULL };
+static const char *const v_lod[]      = { "classic", "extended", NULL };
 static const char *const v_tervis[]   = { "game", "frustum", "filled", "auto", NULL };
 static const char *const v_cadence[]  = { "even", "fill", NULL };
 static const char *const v_disccache[] = { "0", "1", "auto", NULL };
-static const char *const v_fog[]      = { "original", "per-pixel", "off", NULL };
+static const char *const v_fog[]      = { "classic", "per-pixel", "off", NULL };
 static const char *const v_renderer[] = { "psycross", "vk", NULL };
 static const char *const v_logfmt[]   = { "plain", "json", NULL };
 static const char *const v_stick[]    = { "linear", "console", NULL };
@@ -197,6 +200,15 @@ int cfg_schema_find_env(const char *var) {
     return -1;
 }
 
+int cfg_schema_vocab_index(const char *id, const char *word) {
+    const int row = cfg_schema_find_id(id);
+    const char *const *vocab = row >= 0 ? g_schema[row].vocab : NULL;
+    const char *now = openpete_value_word(id, word);
+    for (int i = 0; vocab && now && vocab[i]; i++)
+        if (!strcmp(vocab[i], now)) return i;
+    return -1;
+}
+
 const char *const *cfg_schema_mutex_group(const char *flag) {
     if (!flag) return NULL;
     for (int g = 0; g_mutex_groups[g]; g++)
@@ -260,4 +272,21 @@ const char *const *cfg_schema_device_spellings(size_t *count) {
         for (size_t i = 0; i < n; i++) list[i] = g_device[i].spelling;
     if (count) *count = n;
     return list;
+}
+
+/* The enum knobs with values beside their vocabulary. */
+static const struct { const char *id; int (*takes)(const char *v); const char *name; } k_beside[] = {
+    { "texture_filter", openpete_texture_filter_valid, OPENPETE_TEXTURE_FILTER_MOD "ID" },
+};
+
+int cfg_enum_beside(const cfg_knob_t *k, const char *v) {
+    for (size_t i = 0; i < sizeof k_beside / sizeof k_beside[0]; i++)
+        if (!strcmp(k_beside[i].id, k->id)) return k_beside[i].takes(v);
+    return 0;
+}
+
+const char *cfg_enum_beside_name(const cfg_knob_t *k) {
+    for (size_t i = 0; i < sizeof k_beside / sizeof k_beside[0]; i++)
+        if (!strcmp(k_beside[i].id, k->id)) return k_beside[i].name;
+    return NULL;
 }

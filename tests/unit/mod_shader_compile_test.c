@@ -14,10 +14,13 @@
  * (--target-env vulkan1.0) when a validator path is given.
  *
  * A walked or decal profile compiled without the filter's define names no
- * part of the filter (specialization constant 10, the bound's varying at
+ * part of the filter (its specialization constant, the bound's varying at
  * location 11), and one compiled with it names both, so a run that looks at
  * the wrong decorations fails too. The terrain profile holds its filter behind
  * the constant.
+ *
+ * A material or decal shader without constants of its own must declare, in
+ * each profile, the constant ids the engine hands a mod's stage in that form.
  *
  * Usage: mod_shader_compile_test <mods-dir> <sdk-dir> [<spirv-val> [--expect-moved]]
  * Exit 0 when every profile compiles, every rewritten module validates,
@@ -29,6 +32,7 @@
 #include "mod_glsl.h"
 #include "mod_spv_cdata.h"
 #include "mod_twin.h"
+#include "rhi.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -47,6 +51,7 @@ static shader_ref_t s_found[MAX_SHADERS];
 static int s_n_found;
 static const char* s_spirv_val;   /* validator path, NULL = no validation */
 static int s_moved_modules;       /* rewritten modules */
+static int s_ids_modules;         /* modules whose constant ids were compared */
 
 static int is_dir(const char* p) {
     struct stat st;
@@ -124,7 +129,7 @@ static int move_one(const shader_ref_t* r, const char* profile, const uint32_t* 
     return bad;
 }
 
-/** @brief Return whether a fragment module names the texture filter: bit 0 its specialization constant (id 10), bit 1 an input or output at location 11, the texel bound's.
+/** @brief Return whether a fragment module names the texture filter: bit 0 its specialization constant (RHI_SPEC_TEX_FILTER), bit 1 an input or output at location 11, the texel bound's.
  *
  * @param w The module.
  * @param n Its word count. */
@@ -133,7 +138,7 @@ static int filter_parts(const uint32_t* w, size_t n) {
     int parts = 0;
     for (size_t i = 5; i < n && (w[i] >> 16) != 0; i += w[i] >> 16) {
         if ((w[i] & 0xFFFFu) != OP_DECORATE || (w[i] >> 16) < 4 || i + 3 >= n) continue;
-        if (w[i + 2] == DEC_SPEC_ID && w[i + 3] == 10u) parts |= 1;
+        if (w[i + 2] == DEC_SPEC_ID && w[i + 3] == RHI_SPEC_TEX_FILTER) parts |= 1;
         if (w[i + 2] == DEC_LOCATION && w[i + 3] == 11u) parts |= 2;
     }
     return parts;
@@ -158,15 +163,57 @@ static int filter_one(const shader_ref_t* r, const char* src, const char* profil
     return 1;
 }
 
+/** @brief Return the specialization constant ids below 32 a module declares, as bits.
+ *
+ * @param w The module.
+ * @param n Its word count. */
+static uint32_t spec_ids(const uint32_t* w, size_t n) {
+    enum { OP_DECORATE = 71, DEC_SPEC_ID = 1 };
+    uint32_t ids = 0;
+    for (size_t i = 5; i + 3 < n && (w[i] >> 16) != 0; i += w[i] >> 16)
+        if ((w[i] & 0xFFFFu) == OP_DECORATE && w[i + 2] == DEC_SPEC_ID && w[i + 3] < 32u) ids |= 1u << w[i + 3];
+    return ids;
+}
+
+/** @brief Fail a material or decal profile whose contract declares another set of constant ids than the engine hands a mod's stage in that form.
+ *
+ * Read from a shader that declares none of its own.
+ * @param r The shader.
+ * @param src Its source.
+ * @param profile The profile's name.
+ * @param w The module.
+ * @param n Its word count.
+ * @return 0, or 1 when it fails. */
+static int ids_one(const shader_ref_t* r, const char* src, const char* profile, const uint32_t* w, size_t n) {
+    const int decal = strstr(src, "openpete_psx_decal.glsl") != NULL;
+    if ((!decal && !strstr(src, "openpete_psx_material.glsl")) || strstr(src, "constant_id")) return 0;
+    const uint32_t have = spec_ids(w, n);
+    const uint32_t want = strcmp(profile, "terrain") == 0 ? RHI_SPEC_MOD_TERRAIN
+                          : strstr(profile, "filt")       ? RHI_SPEC_MOD_TWIN
+                                                          : RHI_SPEC_MOD_CONTRACT;
+    s_ids_modules++;
+    /* The decal contract has a part of the ids: no moby scope, slot rule or source tint. */
+    if (decal ? (have & ~want) == 0 && have != 0 : have == want) return 0;
+    printf("FAIL %s %s [%s] the contract declares constant ids %#x, a mod's stage is handed %#x (RHI_SPEC_MOD_* in rhi.h)\n",
+           r->mod, r->path, profile, (unsigned)have, (unsigned)want);
+    return 1;
+}
+
+/** @brief Print how many modules' constant ids were compared.
+ *
+ * @return 0, or 1 when none was. */
+static int ids_report(void) {
+    printf("%s constant ids compared on %d module(s)\n", s_ids_modules ? "mod_shader_compile:" : "FAIL: VACUOUS -", s_ids_modules);
+    return s_ids_modules == 0;
+}
+
 /* One profile; prints the verdict line, and the glslang log on failure. */
-static int compile_one(const shader_ref_t* r, const char* src, int stage,
-                       const openpete_mod_glsl_include_t* inc,
-                       const char* profile, const char* preamble,
-                       const char* log_path) {
+static int compile_one(const shader_ref_t* r, const openpete_mod_glsl_input_t* in,
+                       const char* profile, const char* log_path) {
+    const int stage = in->stage;
     uint32_t* words = NULL;
     remove(log_path);
-    size_t n = openpete_mod_glsl_compile(src, stage, inc, preamble, log_path,
-                                         &words);
+    size_t n = openpete_mod_glsl_compile(in, NULL, log_path, &words);
     if (n == 0) {
         printf("FAIL %s %s [%s]\n", r->mod, r->path, profile);
         print_file(log_path);
@@ -174,7 +221,8 @@ static int compile_one(const shader_ref_t* r, const char* src, int stage,
     }
     printf("ok   %s %s [%s] %zu words\n", r->mod, r->path, profile, n);
     const int bad = stage == OPENPETE_MOD_GLSL_STAGE_FRAG &&
-                    (move_one(r, profile, words, n) | filter_one(r, src, profile, preamble, words, n));
+                    (move_one(r, profile, words, n) | filter_one(r, in->src, profile, in->preamble, words, n) |
+                     ids_one(r, in->src, profile, words, n));
     free(words);
     return bad;
 }
@@ -206,19 +254,19 @@ static unsigned shader_contract(const char* src, int stage) {
 /** @brief Compile and check every profile a shader's contract has.
  *
  * @param r The shader.
- * @param src Its source.
- * @param stage Its stage.
+ * @param stock Its compile input, without a preamble.
  * @param contract Its contract bit.
- * @param inc The include resolver, set to the shader's directory.
  * @param log_path The compile log.
  * @param profiles Increased by the number compiled.
  * @return The number that failed. */
-static int compile_profiles(const shader_ref_t* r, const char* src, int stage, unsigned contract,
-                            const openpete_mod_glsl_include_t* inc, const char* log_path, int* profiles) {
+static int compile_profiles(const shader_ref_t* r, const openpete_mod_glsl_input_t* stock, unsigned contract,
+                            const char* log_path, int* profiles) {
     int failed = 0;
     for (size_t i = 0; i < sizeof k_profiles / sizeof k_profiles[0]; i++) {
         if (!(k_profiles[i].contracts & contract)) continue;
-        failed += compile_one(r, src, stage, inc, k_profiles[i].name, k_profiles[i].preamble, log_path);
+        openpete_mod_glsl_input_t in = *stock;
+        in.preamble = k_profiles[i].preamble;
+        failed += compile_one(r, &in, k_profiles[i].name, log_path);
         ++*profiles;
     }
     return failed;
@@ -263,10 +311,10 @@ int main(int argc, char** argv) {
         char* src = openpete_mod_glsl_read_file(r->path, NULL);
         if (!src) { printf("FAIL %s %s: unreadable\n", r->mod, r->path); failed++; continue; }
         int stage = openpete_mod_glsl_stage_from_path(r->path);
-        openpete_mod_glsl_include_t inc;
-        openpete_mod_glsl_include_init(&inc, r->path, sdk_dir);
+        openpete_mod_glsl_input_t in;
+        openpete_mod_glsl_input_init(&in, src, stage, NULL, r->path, sdk_dir);
         const unsigned contract = shader_contract(src, stage);
-        failed += compile_profiles(r, src, stage, contract, &inc, log_path, &profiles);
+        failed += compile_profiles(r, &in, contract, log_path, &profiles);
         if (contract & CONTRACT_MATERIAL) {
             materials++;
             if (!strstr(material_mods, r->mod)) {
@@ -285,6 +333,7 @@ int main(int argc, char** argv) {
            material_mods[0] ? material_mods : " (none)");
     printf("mod_shader_compile: %d module(s) had constant tables moved%s\n", s_moved_modules,
            s_spirv_val ? " (each validated)" : " (no validator)");
+    failed += ids_report();
     if (materials == 0) {
         printf("FAIL: VACUOUS - no material fragment found under %s\n", mods_dir);
         return 1;

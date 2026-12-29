@@ -249,16 +249,17 @@ def state(host=None):
 
 def _against_plan(info):
     """`, 62 of 45 planned min: OVER PLAN` for a holder that named a length, else empty."""
-    if not info.get("plan_min"):
+    if not info.get("plan_min") or "mono" not in info:
         return ""
-    held = (datetime.datetime.now().astimezone() - datetime.datetime.fromisoformat(info["start"])).total_seconds() / 60
+    held = (time.monotonic() - info["mono"]) / 60       # the wall clock may be set back while the window is held
     return ", %.0f of %g planned min%s" % (held, info["plan_min"], ": OVER PLAN" if held > OVER * info["plan_min"] else "")
 
 
 def describe(st):
-    """One line naming who holds the window, or `free`."""
+    """One line naming who holds the window, or `free`, with the launches that keep a timing job out all the same."""
     if not st["held"]:
-        return "free"
+        rows = st["launches"]
+        return "free" + (" of timing jobs, held shut by %d launch(es): %s" % (len(rows), describe_launches(rows)) if rows else "")
     if st["lock"]:
         i = st["lock"]
         return "held by %s (pid %s, owner %s, host %s, since %s%s)" % (
@@ -378,7 +379,7 @@ def try_acquire(purpose, host=None, ttl_s=None, owner=None, _want_fd=None):
     info = {"token": token, "pid": os.getpid(), "purpose": purpose,
             "owner": owner or os.environ.get("OPENPETE_TIMING_OWNER") or
             os.environ.get("USER", "?"), "host": host or "local",
-            "start": _now(), "ttl_s": ttl_s}
+            "start": _now(), "mono": time.monotonic(), "ttl_s": ttl_s}
     os.ftruncate(fd, 0)
     os.pwrite(fd, (json.dumps(info) + "\n").encode(), 0)
     if local and not _publish_indicator(purpose, info["start"], token):
@@ -854,6 +855,8 @@ def cmd_release(a):
 
 def cmd_status(a):
     st = state(a.host)
+    if not st["held"]:
+        st["launches"] = launches(a.host)
     print("timing window (%s): %s" % (a.host or "local", describe(st)))
     return 1 if st["held"] and not st["mine"] else 0
 

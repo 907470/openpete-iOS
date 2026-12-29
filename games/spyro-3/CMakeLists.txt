@@ -83,6 +83,7 @@ openpete_add_game(spyro-3
         # entry its converged manifest names, decrypted and restored as the
         # manifest records, then recompile, compile, link.
         ${CMAKE_SOURCE_DIR}/games/common/recomp_build.cpp
+        ${CMAKE_SOURCE_DIR}/games/common/codegen_stamp.cpp
         ${CMAKE_SOURCE_DIR}/games/common/recomp_extract_wad_entry.cpp
     FIRST_BOOT_EXTRACT openpete_extract_wad_entry_inputs)
 

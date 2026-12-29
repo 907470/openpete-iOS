@@ -27,7 +27,7 @@ extern "C" {
  * The ladder is 30, 60, every multiple of 60 below the refresh, the refresh
  * itself when above 60, then UNLIMITED, capped at 16 entries. The FPS row
  * seeds from the live pacer target (30 when it reads 0 or less); WOBBLE,
- * PIXELATION, TEXTURES and FOG from the values the renderer and no_lod
+ * PIXELATION, TEX MAPPING and FOG from the values the renderer and no_lod
  * already resolved; ASPECT, FOV, VSYNC, SHOW FPS, SSAA, DITHER and LOD from
  * @p opts, a numeric value to its nearest ladder entry. Resets the cursor to
  * the first row. Applies nothing. Called once before the host loop.
@@ -38,8 +38,8 @@ void openpete_menu_init(const openpete_options_t* opts, int refresh_hz);
 /** @brief Open the menu when closed, close it when open.
  *
  * Opening re-syncs the rows a hotkey or the dev overlay can change while the
- * menu is closed (SHOW FPS, LOD, FOG, FREECAM, WOBBLE, PIXELATION, TEXTURES,
- * DITHER) from their live state, disarms EXIT, and snaps the mouse markers
+ * menu is closed (SHOW FPS, LOD, FOG, FREECAM, WOBBLE, PIXELATION,
+ * TEX MAPPING, DITHER) from their live state, disarms EXIT, and snaps the mouse markers
  * so a press made before the open is never a click. Closing writes the
  * settings writer's pending changes (openpete_settings_save_flush), so
  * called on the host loop only. Both edges are logged.
@@ -140,6 +140,10 @@ typedef struct {
 int openpete_menu_surface_row(int i, openpete_menu_surface_t* out);
 
 /* Text + wobble phase for the game-side glyph builder (text_moby_native). */
+/* Sizes that hold every value and every hint: a mod's id and its name. */
+#define OPENPETE_MENU_VALUE_MAX 72
+#define OPENPETE_MENU_HINT_MAX  192
+
 /** @brief Name the menu's title text.
  *
  * @return The constant string "SETTINGS". */
@@ -153,10 +157,14 @@ const char* openpete_menu_row_label(int row);
 
 /** @brief Name what a row changes, for the hint line under the rows.
  *
- * The text is the row's surface hint, written in the menu glyph set.
+ * The text is the row's surface hint, written in the menu glyph set, or what
+ * there is to say of the row's value: why a mod's texture filter is not
+ * drawn and what to press where it waits for that, or which mod set the row.
  * @param row The row index.
- * @return A static string; the empty string for a row outside the menu. */
-const char* openpete_menu_row_hint(int row);
+ * @param buf Scratch space for a text that is not the row's own.
+ * @param buflen Size of @p buf in bytes.
+ * @return A static string or @p buf; the empty string for a row outside the menu. */
+const char* openpete_menu_row_hint(int row, char* buf, int buflen);
 
 /** @brief Spell a row's current value.
  *
@@ -224,6 +232,13 @@ void openpete_menu_mouse_poll(void);
  * @param dx Positive steps to the next entry; zero or negative to the
  *        previous. */
 void openpete_menu_adjust(int dx);
+
+/** @brief Press the row under the cursor when its value waits for a press: a mod's texture filter that stopped an earlier run draws from then on.
+ *
+ * The caller presses nothing else with the same input, which also steps the
+ * value on a controller.
+ * @return 1 when the row took the press, else 0. */
+int openpete_menu_confirm(void);
 
 /** @brief Press the EXIT GAME row when the cursor is on it.
  *

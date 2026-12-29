@@ -21,10 +21,13 @@
 // process environment, and an inherited value reads as one the user
 // exported, which outranks every config file.
 #include "launcher_relaunch_env.h"
+#include "openpete_crash.h"
+#include "openpete_mods.h"
 #include "openpete_launcher.h"
 #include "openpete_log.h"
 #include "openpete_native_render.h"
 #include "openpete_paths.h"
+#include "openpete_thread_roles.h"
 
 #include <algorithm>
 #include <atomic>
@@ -39,6 +42,8 @@
 #include <SDL3/SDL_process.h>
 #include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_thread.h>
+#include <SDL3/SDL_timer.h>
 
 #ifndef _WIN32
 #include <csignal>
@@ -340,7 +345,7 @@ bool start_relaunch_process(const std::vector<std::string>& args, const std::vec
 }
 #endif
 
-/** @brief atexit handler: start the launcher again when a return is pending; registered first, so it runs after every other handler.
+/** @brief Start the launcher again when a return is pending.
  *
  * POSIX replaces the process image (execve of the executable): the process
  * id, the parent's wait and inherited descriptors stay; every other thread
@@ -349,7 +354,7 @@ bool start_relaunch_process(const std::vector<std::string>& args, const std::vec
  * same working directory, and this one exits. Both hand the new image the
  * environment of relaunch_env: the entry's, with OPENPETE_LAUNCHER_RETURN
  * set. A failure is logged and the process exits as it would have. */
-void relaunch_at_exit() {
+void relaunch_when_asked() {
     if (!s_pending.load()) {
         if (s_requested.load())
             std::fprintf(stderr, "openpete: return to the launcher withdrawn: the process ends\n");
@@ -365,7 +370,8 @@ void relaunch_at_exit() {
     const std::vector<std::string> vars = relaunch_env(std::string(kReturnEnv) + "=" + v);
     std::fprintf(stderr, "openpete: returning to the launcher (%s=%s) at steady %llu ms: %s\n", kReturnEnv,
                  v.c_str(), steady_ms(), exe);
-    std::fflush(nullptr);
+    /* A thread of a prepare step may hold the lock of a stream of its own for good. */
+    std::fflush(openpete_mods_prepare_abandoned() ? stdout : nullptr);
 #ifdef _WIN32
     std::vector<std::string> wargs = args;
     wargs[0] = exe;
@@ -385,6 +391,47 @@ void relaunch_at_exit() {
     execve(exe, av.data(), ev.data());
     std::fprintf(stderr, "openpete: return to the launcher failed: execve %s\n", exe);
 #endif
+}
+
+/* The session's exit status (openpete_launcher_return_settle); 1 for an exit that never settled. */
+std::atomic<int> s_status{1};
+
+/* Set by whichever of the two enders below comes first. */
+std::atomic<int> s_ending{0};
+
+/** @brief Start the launcher again when that is pending, then end the process beside a prepare step that still runs.
+ *
+ * Only stdout is flushed, since the step's thread may hold the lock of
+ * another stream. */
+[[noreturn]] void end_beside_step() {
+    relaunch_when_asked();
+    openpete_log_stdoutf("openpete: a mod's prepare step did not stop: the process ends without waiting for it\n");
+    openpete_crash_terminate_now(s_status.load());
+    std::abort();   /* not reached */
+}
+
+/** @brief atexit handler, registered first and so run last: start the launcher again when that is pending, then end the process at once when a mod's prepare step still runs.
+ *
+ * An ordinary exit from here ends that thread where it stands and then runs
+ * every DLL's static destructors, some of which wait for it. */
+void relaunch_at_exit() {
+    if (s_ending.exchange(1)) return;
+    if (openpete_mods_prepare_abandoned()) end_beside_step();
+    relaunch_when_asked();
+}
+
+/* How long the exit handlers may take beside a prepare step that still runs. */
+constexpr Uint32 kExitBesideStepMs = 5000;
+
+/** @brief Thread: end the process when its exit handlers do not come to an end.
+ *
+ * The object of the step can have registered handlers and static destructors
+ * that wait for the thread that does not stop; they run before relaunch_at_exit. */
+int SDLCALL exit_deadline_main(void*) {
+    OP_ROLE_BIND(launcher);
+    SDL_Delay(kExitBesideStepMs);
+    if (!s_ending.exchange(1)) end_beside_step();
+    return 0;
 }
 
 }  // namespace
@@ -418,6 +465,9 @@ void openpete_launcher_return_cancel(void) {
 }
 
 void openpete_launcher_return_settle(int rc) {
+    s_status.store(rc);
+    if (openpete_mods_prepare_abandoned())
+        SDL_DetachThread(SDL_CreateThread(exit_deadline_main, "openpete-exit", nullptr));
     if (rc == 0 || !s_pending.load()) return;
     s_pending.store(0);
     OPL_WARN_F("launcher", "return: withdrawn: the session ended with status %d", rc);

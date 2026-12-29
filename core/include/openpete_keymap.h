@@ -210,8 +210,9 @@ typedef enum {
         "pad:start,pad:east", "settings menu: close (on release)")             \
   /* Activates ACTION rows (EXIT GAME), which ignore left/right entirely -
    * cycling a value must never be able to fire a button. Cross doubles as
-   * "increase value" on the ordinary rows; the two never contend, because a
-   * row is either a value or an action, never both. */                        \
+   * "increase value" on the ordinary rows; a row takes one of the
+   * two: a value waits for no press, but for a mod's texture filter that
+   * stopped the game, which takes the press and does not step. */                        \
   X(MENU_SELECT, "menu_select", KM_DIGITAL, KM_CTX_MENU, 0, NULL, KM_OP_UI_NAV, \
         "Return,pad:south",   "settings menu: activate the selected action")   \
   /* --- capture ------------------------------------------------------ */     \
@@ -285,7 +286,7 @@ typedef enum {
   X(INTERP_TOGGLE, "interp_toggle", KM_DIGITAL, KM_CTX_ALWAYS, 0, "interp", KM_OP_TOGGLE, \
         "I",              "toggle frame interpolation")                        \
   X(LOD_TOGGLE, "lod_toggle", KM_DIGITAL, KM_CTX_ALWAYS, 0, "lod", KM_OP_TOGGLE, \
-        "L",              "toggle sector LOD original/extended")               \
+        "L",              "toggle sector LOD classic/extended")                \
   /* --- development instruments (KM_DEV: unbound unless configured) --- */    \
   X(FILLPICK, "fillpick", KM_DIGITAL, KM_CTX_ALWAYS, KM_DEV, "fillpick", KM_OP_TOGGLE, \
         "P",              "toggle the LP fill-tag inspector")                  \
@@ -576,6 +577,12 @@ int   openpete_keymap_action_bound(openpete_action_t a);
  * openpete_keymap_set_pad_label. Call before openpete_keymap_init, which
  * parses every registry default through the name lookup. */
 void openpete_keymap_install_sdl(void);
+
+/** @brief Return the label SDL gives a face button on a type of gamepad.
+ * @param type The SDL_GamepadType.
+ * @param button The SDL_GamepadButton.
+ * @return "A", "Cross" and so on; NULL for a button that is no face button. */
+const char* openpete_keymap_pad_face_label(int type, int button);
 
 /* ---- boot ------------------------------------------------------------ */
 

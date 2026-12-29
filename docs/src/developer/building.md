@@ -633,6 +633,16 @@ portable install, the per-user data directory otherwise), never beside a
 read-only executable; a module staged beside the executable, as a build
 tree has, loads first.
 
+The codegen stamp hashes the recompiler, the game's `recomp/manifest/<game>/`,
+the source kit `recomp/src/` and the compiler's version, so an update reuses
+the module of every game whose inputs it left alone. What one game's replaced
+call sites call is declared in `psx_runtime_sites.h`, staged with that game's
+manifest; what the engine alone uses is in `psx_runtime_host.h`, outside the
+kit. `PSXRecomp.exe` holds no link time and no release version
+(`cmake/psxrecomp_windows.cmake`), or every Windows update would recompile
+every game. Savestates do not depend on the stamp
+(`core/record/state_ident.h`).
+
 ```bash
 scripts/setup_linux_clang.sh          # -> .tools/clang (bundled compiler)
 scripts/setup_appimagetool.sh         # pinned appimagetool, for --appimage

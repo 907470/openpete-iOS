@@ -134,19 +134,22 @@ wait_any() {  # file...: until one exists, at most 60 s
     return 1
 }
 unset CJ_CLAIM_WAIT_S
-run_of_one() {  # name: a corpus run of one 600 MiB leg, which runs until end.NAME
+# name [limit]: a corpus run of one 600 MiB leg, which runs until end.NAME. The
+# limit is its CJ_CLAIM_WAIT_S from its first wait on: the clock of that limit
+# counts whole seconds, so one set from the start can be over at the first look.
+run_of_one() {
     CORPUS_JOBS=3 CJ_MEMAVAIL_KIB=$(( (1000 + CJ_RESERVE_MIB) * 1024 )) \
         bash -c '
             source scripts/lib/corpus_jobs_default.sh
             CJ_BUDGET_MIB="$(cj_shared_budget_mib)"
-            d="$1" me="$2"
-            op_timing_gate() { touch "$d/blocked.$me"; }
+            d="$1" me="$2" limit="$3"
+            op_timing_gate() { touch "$d/blocked.$me"; [[ -z "$limit" ]] || CJ_CLAIM_WAIT_S=$limit; }
             touch "$d/ready.$me"
             until [[ -e "$d/queue.$me" ]]; do sleep 0.02; done
             cj_admit 600
             { touch "$d/started.$me"; until [[ -e "$d/end.$me" ]]; do sleep 0.02; done; } &
             cj_admitted
-            wait' corpus-run "$dir" "$1" 2>"$dir/err.$1" &
+            wait' corpus-run "$dir" "$1" "${2:-}" 2>"$dir/err.$1" &
 }
 run_of_one A
 run_of_one B
@@ -162,7 +165,7 @@ expect "it says what it waits for" 1 "$(grep -c '600 MiB waits for memory: 600 o
 expect "budget beside a running leg" 1000 "$(CJ_MEMAVAIL_KIB=$(( (500 + CJ_RESERVE_MIB) * 1024 )) cj_shared_budget_mib)"
 expect "budget after other growth" 700 "$(CJ_MEMAVAIL_KIB=$(( (100 + CJ_RESERVE_MIB) * 1024 )) cj_shared_budget_mib)"
 touch "$dir/queue.C"
-CJ_CLAIM_WAIT_S=1 run_of_one C
+run_of_one C 1
 wait_any "$dir/started.C" && echo "  ok   a run with no leg starts one after CJ_CLAIM_WAIT_S"
 expect "it waited first" 1 "$([[ -e "$dir/blocked.C" ]] && echo 1 || echo 0)"
 touch "$dir/end.C" "$dir/end.A"

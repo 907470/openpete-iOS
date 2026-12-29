@@ -178,8 +178,9 @@ void rhi_pc_keyset_free(rhi_pc_keyset *s);
  * class and over every class.
  * @param site The base's site class.
  * @param v Its variants.
- * @param nv Their count (at most 8). */
-void rhi_pc_add_base(rhi_pipe_site site, const rhi_pc_variant *v, int nv);
+ * @param nv Their count.
+ * @return The base's raw count; 0 for one not counted (no variant, or a site out of range). */
+unsigned rhi_pc_add_base(rhi_pipe_site site, const rhi_pc_variant *v, int nv);
 
 /** @brief Count one pipeline create in the tally, the per-kind tally and, in the first-use and rebuild phases, in the hitch metric.
  *

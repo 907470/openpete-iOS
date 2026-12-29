@@ -5,7 +5,7 @@
 
 A scene stage (psx_scene*.spv) draws every textured model face, and the drop
 shadow's stage (shadow_decal_tex*.spv) its sprite, while no texel filter is
-on, so each holds no part of the filter: it declares no constant 10
+on, so each holds no part of the filter: it declares no constant 31
 (OP_SCENE_FILTER) and no variable at the texel bound's locations (8, the
 vertex input the attached words feed, and 11, the varying). Its filtered twin
 <stem>_filt (core/rhi/CMakeLists.txt rhi_scene_filt) declares the varying
@@ -29,7 +29,7 @@ import re
 import struct
 import sys
 
-FILTER_CONSTANT = 10
+FILTER_CONSTANT = 31
 BOUND_INPUT, BOUND_VARYING = 8, 11
 OP_VARIABLE, OP_DECORATE = 59, 71
 DEC_SPEC_ID, DEC_LOCATION = 1, 30
@@ -61,7 +61,7 @@ def declarations(data):
 def filter_parts(data, vertex):
     """Return the names of the filter's parts a stage's bytes declare."""
     spec, io = declarations(data)
-    want = {"constant 10": FILTER_CONSTANT in spec,
+    want = {"constant 31": FILTER_CONSTANT in spec,
             "the bound's varying": (("output" if vertex else "input"), BOUND_VARYING) in io,
             "the bound's vertex input": vertex and ("input", BOUND_INPUT) in io}
     return [name for name, found in want.items() if found]
@@ -100,7 +100,7 @@ def check(modules):
         twins.add((stem, vertex))
         if re.sub(r"(_census(ctl)?)?_filt\.", ".", name) not in modules:
             bad.append(f"{name} has no plain stage")
-        need = {"the bound's varying", "the bound's vertex input"} if vertex else {"the bound's varying", "constant 10"}
+        need = {"the bound's varying", "the bound's vertex input"} if vertex else {"the bound's varying", "constant 31"}
         bad += [f"{name} does not declare {p}" for p in sorted(need - set(parts))]
     if not plain or any((f + "_filt", True) not in twins or not any(s.startswith(f) and not v for s, v in twins)
                         for f in FAMILIES):

@@ -90,6 +90,8 @@ Cases:
             written), runs with equal descriptor counts, thread counts within 2 and no descriptor in a
             module directory, and the three returns' timings are reported (teardown, exec, first
             present), exit 0.
+  exit-return-step  EXIT GAME in a session whose mod's prepare step was skipped, never ends and holds the lock
+            of a stream: the launcher comes back all the same
   exit-return-env  EXIT GAME from Spyro 1, then from Spyro 2, with a config file whose [game.spyro-1.env] sets
             OPENPETE_NOTEX and OPENPETE_TEXPACK_DIR and whose [game.spyro-2.env] sets OPENPETE_TEXPACK_DIR
             to another value: no page's image is given either variable (/proc/<pid>/environ), neither
@@ -2197,6 +2199,31 @@ def case_exit_return(a):
                    f"provisioned {len(prov)} loaded {len(loaded)}, (teardown, exec, first present) ms {gaps}")
 
 
+def case_exit_return_step(a):
+    """EXIT GAME returns to the launcher beside a skipped prepare step that never ends and holds a stream's lock."""
+    d = cl.case_dir(a.out, "exit-return-step")
+    warm_library(a, d, [("spyro-1", 1)])
+    card, mods = os.path.join(d, "cards"), os.path.join(d, "mods")
+    os.makedirs(card)
+    probe = os.path.join(mods, "prepare-probe")
+    shutil.copytree(os.path.join(ROOT, "mods", "prepare-probe"), probe, ignore=shutil.ignore_patterns(".build"))
+    with open(os.path.join(mods, "enabled.txt"), "w") as f:
+        f.write("prepare-probe\n")
+    with open(os.path.join(probe, "config.toml"), "w") as f:
+        f.write('[gen]\nmode = "lock"\n')
+    env = {"OPENPETE_LAUNCHER_SELECT_GAME": "spyro-1", "OPENPETE_LAUNCHER_PICK_DELAY_MS": "1500",
+           "OPENPETE_LAUNCHER_QUIT_AT": "prepare+500:skip", "OPENPETE_MOUSE_INJECT": exit_script(d, "exit"),
+           "OPENPETE_LAUNCHER_INPUT": "back+0:quit"}
+    args = ["--launcher-window", "1280x800", "--max-runtime-seconds", "300", "--mods-dir", mods]
+    rc, log, bad = cl.gated_launch(a.binary, d, "exit-return-step", args, env,
+                                   [cl.Gate("back", IMAGE_START.pattern)], timeout=400, card=card)
+    bad = list(bad) + ordered(log, r"its prepare step did not stop within", r"returning to the launcher \(",
+                              IMAGE_START.pattern, r"command: quit")
+    if rc != 0:
+        bad.append(f"exit {rc}")
+    return verdict("exit-return-step", bad, "the launcher came back and quit")
+
+
 # The first image's actions: its windowed state before the pick (resize=1000x700 keeps it, so a centred window
 # of the size the game exits with lands elsewhere). The relaunched image's (OPENPETE_LAUNCHER_INPUT_RETURN): its
 # state, Alt+Enter, its state after leaving fullscreen, quit. Each geometry reading waits for the window system
@@ -3341,7 +3368,7 @@ CASES = {"startup": case_startup, "resolution": case_resolution, "multi-install"
          "quit-copy": case_quit_copy, "quit-translate": case_quit_translate, "quit-build": case_quit_build,
          "quit-assets": case_quit_assets, "quit-mods": case_quit_mods, "quit-east-once": case_quit_east_once,
          "quit-east-twice": case_quit_east_twice, "quit-escape": case_quit_escape, "quit-close": case_quit_close,
-         "exit-return": case_exit_return, "exit-return-env": case_exit_return_env, "exit-direct": case_exit_direct, "exit-close": case_exit_close,
+         "exit-return": case_exit_return, "exit-return-env": case_exit_return_env, "exit-return-step": case_exit_return_step, "exit-direct": case_exit_direct, "exit-close": case_exit_close,
          "exit-fullscreen": case_exit_fullscreen,
          "mods-chip": case_mods_chip, "unsupported-mark": case_unsupported_mark,
          "quit-page-sigterm": case_quit_page_sigterm, "error-refuse": case_error_refuse,

@@ -119,7 +119,7 @@ changes none of them.
 | `devui_menu` | {{ key_pad("key:host.devui_menu") }}<!-- id: key:host.devui_menu --> | dev overlay: change a value with the d-pad; hold to switch windows |
 | `devui_slower` / `devui_faster` | `pad:leftshoulder` / `pad:rightshoulder`<!-- id: key:host.devui_slower --> | dev overlay: smaller or larger steps; previous or next window |
 | `menu_up` `menu_down` `menu_left` `menu_right` | arrow keys, d-pad, left stick<!-- id: key:host.menu_up --> | move in the settings menu; `menu_right` is also `pad:south` |
-| `menu_select` | ++enter++, `pad:south`<!-- id: key:host.menu_select --> | activate the selected row |
+| `menu_select` | ++enter++, `pad:south`<!-- id: key:host.menu_select --> | activate the selected row, or try a [mod's texture filter](../graphics/quality.md#texture-filter) that stopped the game |
 | `menu_close` | `pad:start`, `pad:east`<!-- id: key:host.menu_close --> | close the settings menu |
 | `quit` | {{ key("key:host.quit") }}<!-- id: key:host.quit --> | quit the game |
 | `fullscreen` | {{ key("key:host.fullscreen") }}<!-- id: key:host.fullscreen --> | toggle fullscreen |

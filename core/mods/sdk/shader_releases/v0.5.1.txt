@@ -1,0 +1,50 @@
+# The shader interfaces of v0.5.0 and v0.5.1, which staged the same files.
+# Their one hash for every shader covered the mod API version and all bytes of all of them.
+sidecar post-process e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7
+sidecar material e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7
+sidecar decal e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7
+post-process layout ( set = 0 , binding = 0 ) uniform sampler2D op_prev_pass ;
+post-process layout ( set = 1 , binding = 0 ) uniform sampler2D op_scene_depth ;
+post-process layout ( set = 2 , binding = 0 ) uniform sampler2D op_prev_frame ;
+post-process layout ( set = 3 , binding = 0 , std140 ) uniform op_engine_ubo { float op_time ; float op_alpha ; uint op_tick ; uint op_present ; uint op_canonical ; float op_aspect ; vec2 op_resolution ; vec2 op_window ; vec4 op_scene_rect ; vec4 op_scene_grid ; } ;
+post-process layout ( location = 0 ) in vec2 op_uv ;
+post-process layout ( location = 0 ) out vec4 op_color ;
+material layout ( constant_id = 6 ) const int OP_SRC_TINT = 0 ;
+material layout ( constant_id = 7 ) const int OP_KEY_TIER_ORDER = 1 ;
+material layout ( constant_id = 8 ) const int OP_KEY_BLEND_CENSUS = 0 ;
+material layout ( set = 0 , binding = 0 ) uniform usampler2D op_vram ;
+material layout ( set = 1 , binding = 0 ) uniform sampler2D op_pack_tex ;
+material layout ( set = 2 , binding = 0 ) uniform sampler2D op_key_terrain ;
+material layout ( set = 2 , binding = 1 ) uniform usampler2D op_drain_records ;
+material layout ( set = 2 , binding = 2 ) uniform sampler2D op_key_terrain_attr ;
+material layout ( set = 4 , binding = 0 ) uniform sampler2D op_key_moby ;
+material layout ( set = 5 , binding = 0 ) uniform sampler2D op_key_actor ;
+material layout ( set = 5 , binding = 1 ) uniform sampler2D op_key_actor_owner ;
+material layout ( set = 5 , binding = 2 ) uniform sampler2D op_key_actor_px ;
+material layout ( set = 5 , binding = 3 ) uniform sampler2D op_key_actor_px_owner ;
+material layout ( set = 6 , binding = 0 ) uniform sampler2D op_moby_rank ;
+material layout ( constant_id = 0 ) const bool OP_DEPTH_REVERSED = false ;
+material layout ( constant_id = 3 ) const bool OP_MOBY_TRUESCOPE = true ;
+material layout ( constant_id = 4 ) const bool OP_SLOT_CONTEST = false ;
+material layout ( push_constant ) uniform op_psx_material { int tpage_x , tpage_y ; int clut_x , clut_y ; int bpp ; int hd ; vec2 hd_org ; vec2 hd_size ; vec4 hd_fog_a ; vec4 hd_fog_b ; vec4 fade ; vec2 fade_ramp ; uint hq_a , hq_b ; vec2 lad ; } op_pc ;
+material layout ( location = 0 ) in vec2 vUV ;
+material layout ( location = 1 ) in vec4 vColor ;
+material layout ( location = 2 ) in float vQ ;
+material layout ( location = 3 ) flat in float vKoff ;
+material layout ( location = 4 ) flat in vec2 vRank ;
+material layout ( location = 5 ) flat in float vAkc ;
+material layout ( location = 10 ) flat in float vSrcWalk ;
+material layout ( location = 0 ) out vec4 op_out_color ;
+material layout ( set = 3 , binding = 0 , std140 ) uniform op_engine_ubo { float op_time ; float op_alpha ; uint op_tick ; uint op_present ; uint op_canonical ; float op_aspect ; vec2 op_resolution ; vec2 op_window ; vec4 op_scene_rect ; vec4 op_scene_grid ; } ;
+decal layout ( constant_id = 7 ) const int OP_KEY_TIER_ORDER = 1 ;
+decal layout ( constant_id = 8 ) const int OP_KEY_BLEND_CENSUS = 0 ;
+decal layout ( set = 0 , binding = 0 ) uniform sampler2D op_opaque_depth ;
+decal layout ( constant_id = 0 ) const bool OP_DEPTH_REVERSED = false ;
+decal layout ( set = 1 , binding = 0 ) uniform usampler2D op_vram ;
+decal layout ( set = 1 , binding = 1 ) uniform sampler2D op_terrain_key ;
+decal layout ( push_constant ) uniform OP_DECAL_PC { float col0x , col0y , col0z ; float col1x , col1y , col1z ; float col2x , col2y , col2z ; float cam_pos_up ; float ofx , ofy , h ; float wall_height ; float steep_nup ; float mode ; float band ; float plat_eps ; float plat_slack ; float uax , ubx , vay , vby ; float pvw , pvh ; float fax , fbx , fay , fby ; int tpage ; int clut ; float key_contest ; } op_pc ;
+decal layout ( location = 0 ) in vec2 vUV ;
+decal layout ( location = 1 ) in vec4 vColor ;
+decal layout ( location = 2 ) flat in float op_vkoff ;
+decal layout ( location = 0 ) out vec4 op_out_color ;
+decal layout ( set = 3 , binding = 0 , std140 ) uniform op_engine_ubo { float op_time ; float op_alpha ; uint op_tick ; uint op_present ; uint op_canonical ; float op_aspect ; vec2 op_resolution ; vec2 op_window ; vec4 op_scene_rect ; vec4 op_scene_grid ; } ;

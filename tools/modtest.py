@@ -354,6 +354,9 @@ def run_one(mod_dir: Path, game, verbose: bool, emit,
             wrong = oracle_mismatch(mode, r.returncode, result)
             if wrong:
                 emit(f"[modtest] {mid}: FAIL - {wrong}")
+                said = subprocess.run([REPO / "scripts/lib/oracle_call.sh", "--findings"], input=out, capture_output=True, text=True).stdout
+                for line in said.splitlines():
+                    emit(f"[modtest] {mid}: {line}")
                 ok = False
         missing = [n for n in expect_log if n not in out]
         for needle in missing:

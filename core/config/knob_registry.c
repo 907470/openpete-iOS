@@ -23,6 +23,7 @@
 #include "config_schema.h"
 #include "openpete_log.h"
 #include "openpete_native_render.h"
+#include "openpete_texture_filter.h"
 #include "openpete_camlock.h"
 #include "openpete_fillpick.h"
 #include "openpete_freecam.h"
@@ -371,26 +372,35 @@ static double texfilter_index(const knob_desc_t *k) {
     KNOB_LIVE_OR_STORED(k);
     return openpete_native_get_texture_filter();
 }
-/** @brief Write the chosen texel filter's name.
+/** @brief Write the chosen texel filter: "mod:" and the id of a mod, whether or not it is drawn, else the built-in's name.
  * @param k The row.
- * @param buf Receives the name.
+ * @param buf Receives the text.
  * @param cap The capacity of buf. */
 static void texfilter_get_str(const knob_desc_t *k, char *buf, size_t cap) {
-    snprintf(buf, cap, "%s", k_texfilter_names[texfilter_index(k) != 0.0]);
+    openpete_texture_filter_chosen(buf, cap);
+    if (!openpete_texture_filter_mod_of(buf)) snprintf(buf, cap, "%s", k_texfilter_names[texfilter_index(k) != 0.0]);
 }
-/** @brief Queue the texel filter a name stands for; a number is no name.
+/** @brief Choose the texel filter a text stands for; a number is no such text.
  *
- * The renderer applies it with a pipeline rebuild at a later present. The row
- * stores the filter, which texfilter_index reads until the native renderer is up.
+ * The renderer applies a built-in with a pipeline rebuild at a later present,
+ * and a mod's choice is resolved at the next tick boundary. The row stores the
+ * built-in, which texfilter_index reads until the native renderer is up.
  * @param k The row.
- * @param v The name.
- * @return 0, or -1 for a text that names no filter. */
+ * @param v The text.
+ * @return 0, or -1 for a text that is no choice. */
 static int texfilter_set_str(knob_desc_t *k, const char *v) {
-    const int i = knob_token_index(k, v);
-    if (i < 0) return -1;
-    openpete_native_set_texture_filter(i);
-    k->stored_num = i;
+    if (openpete_texture_filter_choose(v) != 0) return -1;
+    k->stored_num = !strcmp(v, "bilinear");
     return 0;
+}
+/** @brief Copy one of the choices of the texel filter and its label (knob_desc_t.choice_at). */
+static int texfilter_choice_at(const knob_desc_t *k, int i, char *value, size_t vcap, char *caption, size_t ccap) {
+    openpete_texture_filter_offer_t o;
+    (void)k;
+    if (!openpete_texture_filter_offer(i, &o)) return 0;
+    snprintf(value, vcap, "%s", o.choice);
+    snprintf(caption, ccap, "%s", i < (int)(sizeof k_texfilter_names / sizeof k_texfilter_names[0]) ? o.choice : o.label);
+    return 1;
 }
 
 /** @brief The raster-quantize multiplier, 0 when off.
@@ -524,7 +534,7 @@ static int hide_hud_set(knob_desc_t *k, double v) {
     return 0;
 }
 
-static const char *const k_lod_names[] = { "original", "extended" };
+static const char *const k_lod_names[] = { "classic", "extended" };
 static const char *const k_tervis_names[] = { "game", "frustum", "filled", "auto" };
 /** @brief The sector visibility mode as its k_tervis_names index (openpete_sector_visibility_t).
  * @param k The row.
@@ -555,7 +565,7 @@ static int drainskip_set(knob_desc_t *k, double v) {
 }
 /** @brief 1 when the extended level-of-detail mode is chosen (openpete_no_lod_wanted), else 0. */
 static double lod_get(const knob_desc_t *k) { (void)k; return openpete_no_lod_wanted() ? 1.0 : 0.0; }
-/** @brief Switch level-of-detail mode: nonzero is extended, zero original.
+/** @brief Switch level-of-detail mode: nonzero is extended, zero classic.
  *
  * Passes no fog scale, so the fog scale follows the mode unless fog was set
  * explicitly. */
@@ -569,19 +579,18 @@ static int lod_set(knob_desc_t *k, double v) {
  * it resolves to (fog_get rewrites it), 1..3 pin openpete_fog_mode_t 0..2.
  * The config vocabulary is k_fog_cfg_names; index 0 has none, since an
  * unset key is what follows the LOD mode. */
-static char s_fog_auto_label[40] = "follow LOD (original)";
-static const char *const k_fog_names[] = { s_fog_auto_label, "original", "per-pixel", "off" };
-static const char *const k_fog_cfg_names[] = { NULL, "original", "per-pixel", "off" };
+static char s_fog_auto_label[40] = "follow LOD (classic)";
+static const char *const k_fog_names[] = { s_fog_auto_label, "classic", "per-pixel", "off" };
+static const char *const k_fog_cfg_names[] = { NULL, "classic", "per-pixel", "off" };
 /* The tokens of the fog entries: --fog's words, and "follow" for the entry that follows the LOD mode. */
-static const char *const k_fog_tokens[] = { "follow", "original", "per-pixel", "off" };
+static const char *const k_fog_tokens[] = { "follow", "classic", "per-pixel", "off" };
 /** @brief The fog row's entry: 0 while the fog form follows the LOD mode, else the pinned mode + 1.
  *
  * Rewrites entry 0's label with the mode the LOD mode resolves to. */
 static double fog_get(const knob_desc_t *k) {
     (void)k;
-    static const char *const names[] = { "original", "per-pixel", "off" };
     snprintf(s_fog_auto_label, sizeof s_fog_auto_label, "follow LOD (%s)",
-             names[openpete_no_lod_wanted() ? OPENPETE_FOG_PER_PIXEL : OPENPETE_FOG_ORIGINAL]);
+             k_fog_cfg_names[1 + (openpete_no_lod_wanted() ? OPENPETE_FOG_PER_PIXEL : OPENPETE_FOG_ORIGINAL)]);
     return (double)(openpete_fog_mode_pinned() + 1);
 }
 /** @brief Pin the fog form to entry `v` - 1, or return it to following the LOD mode for entry 0. */
@@ -737,8 +746,8 @@ static int tickscale_set(knob_desc_t *k, double v) {
     return 0;
 }
 
-/** @brief The applied runahead depth, which is 0 while the mod-capability gate forces it off. */
-static double runahead_get(const knob_desc_t *k) { (void)k; return (double)openpete_runahead_get(); }
+/** @brief The requested runahead depth, which stands while a mod holds runahead off, so a save never writes the mod's 0. */
+static double runahead_get(const knob_desc_t *k) { (void)k; return (double)openpete_runahead_requested(); }
 /** @brief Request runahead depth `v`, truncated to int.
  *
  * Returns -1, changing nothing, when `v` is negative. Otherwise the request is
@@ -1415,7 +1424,7 @@ static const knob_desc_t g_builtin[] = {
       KNOB_FLOAT, KNOB_LIVE, NULL, 0, 30, 120,
       fov_get, fov_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
-      .zero_label = "Original",
+      .zero_label = "Classic",
       .def_str = "0",
       .help_arg = "DEG", .help_order = 80,
       .help_text = "vertical FOV of the visible band, native renderer (default 55°,\n"
@@ -1739,27 +1748,31 @@ static const knob_desc_t g_builtin[] = {
     { "texture_filter", "Texture filter", "Display", "--texture-filter", NULL,
       "nearest = the texel under each pixel, sharp as on the PSX; bilinear = "
       "a blend of the four texels around it on the level, Spyro and the other "
-      "characters; menus, text and pictures stay sharp. "
+      "characters; menus, text and pictures stay sharp. A mod that brings "
+      "texture filters is one more choice while it is on, and decides every "
+      "surface by itself. "
       "Costs most on integrated graphics. Applying rebuilds the pipelines "
       "while the old picture keeps drawing.",
       KNOB_STRING, KNOB_LIVE, ENUM_ROW(k_texfilter_names), 0, 0,
       NULL, NULL, texfilter_get_str, texfilter_set_str, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .opt_num = texfilter_opt, .flags = KNOB_FLAG_ONE_TOKEN,
+      .choice_at = texfilter_choice_at, .takes = openpete_texture_filter_valid, .note = openpete_texture_filter_hint, .confirm = openpete_texture_filter_try,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
       .def_str = "nearest",
       .help_arg = "MODE", .help_order = 325,
       .help_text = "texture filter: {def} (default = sharp texels, as on the PSX) |\n"
           "bilinear (blend the four texels around each pixel of the level and\n"
-          "its characters; 2D stays sharp). Native renderer only." },
+          "its characters; 2D stays sharp) | mod:ID (the filters of a mod\n"
+          "that is on). Native renderer only." },
 
     { "lod", "LOD", "Display", "--lod", NULL,
-      "original = authentic PSX detail bands; extended = full detail at any "
+      "classic = authentic PSX detail bands; extended = full detail at any "
       "distance (triangle-bound in dense vistas). Fog follows the mode "
       "unless explicitly set.",
       KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_lod_names), 0, 0,
       lod_get, lod_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
-      .def_str = "original",
+      .def_str = "classic",
       .help_arg = "MODE", .help_order = 240,
       .help_text = "sector level-of-detail: {def} (default = authentic PSX LOD band) |\n"
           "extended (draw every visible sector at high-poly, out to the cull\n"
@@ -1769,7 +1782,7 @@ static const knob_desc_t g_builtin[] = {
       "Under extended LOD, draw the moby faces the game makes see-through "
       "only up close (gems, the crystals on poles) see-through at every "
       "distance, so they no longer switch form as the camera nears them. "
-      "No effect under original LOD.",
+      "No effect under classic LOD.",
       KNOB_BOOL, KNOB_LIVE, NULL, 0, 0, 0,
       lod_trans_far_get, lod_trans_far_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
@@ -1780,20 +1793,20 @@ static const knob_desc_t g_builtin[] = {
           "every distance. {def} = off (default). Native renderer only." },
 
     { "fog", "Fog", "Display", "--fog", NULL,
-      "How distance fog is drawn: original = the game's per-corner fade and "
+      "How distance fog is drawn: classic = the game's per-corner fade and "
       "per-face palette steps; per-pixel = the same curve evaluated at every "
-      "pixel; off = no distance fog. Follow LOD picks original under original "
+      "pixel; off = no distance fog. Follow LOD picks classic under classic "
       "LOD and per-pixel under extended, and keeps following LOD switches; "
       "any other entry stays as chosen.",
       KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_fog_names), 0, 0,
       fog_get, fog_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .enum_tokens = k_fog_tokens,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
-      .default_note = "follows --lod: original under original, per-pixel under extended",
+      .default_note = "follows --lod: classic under classic, per-pixel under extended",
       .help_arg = "MODE", .help_order = 245,
-      .help_text = "distance fog: original (the game's per-corner fade and per-face\n"
+      .help_text = "distance fog: classic (the game's per-corner fade and per-face\n"
           "palette steps) | per-pixel (the same curve at every pixel) | off.\n"
-          "Default: follows --lod (original under original, per-pixel under\n"
+          "Default: follows --lod (classic under classic, per-pixel under\n"
           "extended). Native renderer only." },
 
     { "fog_scale", "Fog scale", "Display", "--fog-scale", NULL,
@@ -2025,8 +2038,9 @@ static const knob_desc_t g_builtin[] = {
 
     { "runahead", "Runahead", "Pacing", "--runahead", NULL,
       "Present-timeline lead of N sim ticks (latency cut, ~N extra ticks of "
-      "CPU). Applies next host iteration; the mod-capability gate can "
-      "refuse (row falls back to 0). Presents snap for one tick on change.",
+      "CPU). Applies next host iteration; a mod that declares no runahead "
+      "posture holds it off while enabled, and the row keeps its value. "
+      "Presents snap for one tick on change.",
       KNOB_INT, KNOB_LIVE, NULL, 0, 0, 3,
       runahead_get, runahead_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_HOST, .effect = KNOB_EFFECT_PACE,
@@ -3229,6 +3243,8 @@ static const knob_desc_t g_builtin_debug[] = {
         "Raised-occluder clause epsilon (default 150; 1e5 disables)."),
     ENVROW_LIVE("SHADOW_PLAT_SLACK", "Debug", "48",
         "Platform-clause slack (default 48)."),
+    ENVROW_LIVE("SHADOW_QUALITY", "Debug", "classic",
+        "Player shadow: classic, or high = a smooth ellipse on the ground."),
     ENVROW_LIVE("SHADOW_FOOTPRINT", "Debug", "1",
         "Player-shadow footprint term: the terrain under the ring below the caster "
         "(default 1); 0 leaves the fan's own surface under the depth rule."),
@@ -3311,7 +3327,7 @@ static const knob_desc_t g_builtin_debug[] = {
     ENVROW_LIVE("TERRAIN_LP_ADMIT", "Debug", "1",
         "Spyro 1 authored per-face LP admission (.s exact; 0 = legacy); Spyro 2/3 ignore it."),
     ENVROW_LIVE("TERRAIN_LP_FARCULL", "Debug", "1",
-        "LP far cull at m_CullingDistance (.s exact; original LOD only)."),
+        "LP far cull at m_CullingDistance (.s exact; classic LOD only)."),
     ENVROW_LIVE("TERRAIN_HP_DROP", "Debug", "1",
         "HP LOD drop at m_LodDistance (.s exact; 0 = fog-corner legacy)."),
     ENVROW_LIVE("TERRAIN_OT_BIAS", "Debug", "1",
@@ -3321,7 +3337,7 @@ static const knob_desc_t g_builtin_debug[] = {
     ENVROW_LATCHED("TERRAIN_ARTFIX", "Debug", "1",
         "Recolour known unpainted level-data faces (0 = authentic)."),
     ENVROW_LATCHED("TERRAIN_LOD_FAITHFUL", "Debug", "1",
-        "Faithful .s sector binning (original LOD; 0 = admission-only)."),
+        "Faithful .s sector binning (classic LOD; 0 = admission-only)."),
     ENVROW_LATCHED("TERRAIN_FOGSCALE", "Debug", "1.0",
         "Debug force-override of the fog curve (wins over --fog-scale)."),
     ENVROW_LATCHED("TERRAIN_FOGDPCS", "Debug", "1",
@@ -4321,7 +4337,7 @@ void knob_registry_late_stamp(void) {
             !strcmp(ks[i].id, "tick_scale") ||
             !strcmp(ks[i].id, "runahead")) {
             /* The pacer seeds its live state (resolved render-fps target,
-             * tick scale, gated runahead depth) and the session the cadence
+             * tick scale, requested runahead depth) and the session the cadence
              * policy and the vrr declaration at host-loop start, after
              * knob_registry_init ran; adopt the settled value as the boot
              * value so the row doesn't read as "edited" on first open. */

@@ -40,7 +40,7 @@ def needs_a_database(root, paths):
     paths. The warning ratchet's scope holds the scopes of the others, but
     for the headers the documentation ratchet finds elsewhere, and it alone
     measures for a baseline staged by itself."""
-    return any(wr.in_scope(p) or p in tr.FENCE_FILES or p == roles.FENCE_SCRIPT or p.startswith(wr.TSV_DIR + "/")
+    return any(wr.in_scope(p) or p in tr.FENCE_FILES or p in roles.FENCE_SCRIPTS or p.startswith(wr.TSV_DIR + "/")
                or (wr.CMAKE_FILE.search(p) and not p.startswith("third_party/"))
                for p in paths) or bool(dr.candidate_headers(root, paths))
 

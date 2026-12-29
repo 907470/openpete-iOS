@@ -417,6 +417,59 @@ static void test_chain(void)
         }
 }
 
+/** @brief Count the instants of CHAIN_SPANS free spans one tick apart under a render rate, and the least and largest gap between them.
+ * @param fps The render rate.
+ * @param rate_spacing Nonzero to space by op_eager_rate_spacing, 0 for op_eager_ladder_fill alone.
+ * @param gap_lo Receives the least gap in nanoseconds.
+ * @param gap_hi Receives the largest gap in nanoseconds.
+ * @return The number of instants. */
+static int free_rate_run(int fps, int rate_spacing, int64_t *gap_lo, int64_t *gap_hi)
+{
+    const int64_t tick = 33430222, cap = 1000000000 / fps, base = 1000 * MS;
+    int64_t last = 0;
+    int total = 0;
+    *gap_lo = INT64_MAX; *gap_hi = 0;
+    for (int n = 0; n < CHAIN_SPANS; n++) {
+        const int64_t now = base + n * tick, end = now + tick + CHAIN_LAG;
+        int64_t first = ((now + cap - 1) / cap) * cap, prev = 0;
+        if (last && last + cap > first) first = op_eager_span_continue_in(last, first, end, cap, &prev);
+        const int64_t start = prev ? prev : first;
+        int k;
+        int64_t p = op_eager_ladder_fill(end - start, 8, cap, prev != 0, &k);
+        if (rate_spacing) p = op_eager_rate_spacing(p, end - start, k, cap, cap, tick, prev != 0);
+        if (prev) first = prev + p;
+        for (int q = 0; q < k; q++) {
+            const int64_t at = first + p * q, gap = at - last;
+            if (last && gap < *gap_lo) *gap_lo = gap;
+            if (last && gap > *gap_hi) *gap_hi = gap;
+            last = at;
+        }
+        total += k;
+    }
+    return total;
+}
+
+/** @brief Check that free spans hold the render rate's instants evenly spaced below two per tick, where the even division gives one per tick, and are unchanged at two per tick and above. */
+static void test_free_rate(void)
+{
+    static const int below[] = { 31, 40, 48, 50, 59 }, above[] = { 60, 90, 120, 480 };
+    char what[192];
+    for (size_t i = 0; i < sizeof below / sizeof below[0]; i++) {
+        int64_t lo, hi, olo, ohi;
+        const int got = free_rate_run(below[i], 1, &lo, &hi), old = free_rate_run(below[i], 0, &olo, &ohi);
+        const double want = CHAIN_SPANS * 33.430222 * below[i] / 1000.0;
+        snprintf(what, sizeof what, "free span at %d/s: %d instants, %.1f asked, gaps %.3f to %.3f ms (the even division: %d)",
+                 below[i], got, want, (double)lo / MS, (double)hi / MS, old);
+        check(got >= want - 1 && got <= want + 3 && lo == hi && old < CHAIN_SPANS + 3, what);
+    }
+    for (size_t i = 0; i < sizeof above / sizeof above[0]; i++) {
+        int64_t lo, hi, olo, ohi;
+        const int got = free_rate_run(above[i], 1, &lo, &hi), old = free_rate_run(above[i], 0, &olo, &ohi);
+        snprintf(what, sizeof what, "free span at %d/s: %d instants, unchanged from %d", above[i], got, old);
+        check(got == old && lo == olo && hi == ohi, what);
+    }
+}
+
 /* The retarget chain: a 480 Hz display-grid period under the tick, the lag
  * of a 4.5 ms tick tail, spans T apart with up to 2 ms of start jitter. */
 #define RETARGET_P   2083333LL
@@ -2212,6 +2265,7 @@ int main(int argc, char **argv)
     test_display_period();
     test_free(argc > 1 && !strcmp(argv[1], "replay"));
     test_chain();
+    test_free_rate();
     test_retarget();
     test_count_steps();
     test_count(argc > 1 && !strcmp(argv[1], "replay"));

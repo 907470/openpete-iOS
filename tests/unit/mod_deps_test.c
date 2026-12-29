@@ -1,6 +1,6 @@
 /* mod_deps_test - the dependency list of a mod's compile
  * (core/mods/mod_deps.c): make rules as GCC and clang print them, and the
- * build key's fold over a list.
+ * build key's fold over a list and over src/.
  *
  * Usage: mod_deps_test <scratch dir>
  * Exit 0 when every check passes, 1 otherwise. */
@@ -10,6 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 
 static int s_fail;
 static char s_dir[1024];
@@ -50,6 +54,16 @@ static void put(const char* name, const char* text) {
     }
     FILE* f = fopen(path, "wb");
     if (!f || fputs(text, f) < 0 || fclose(f) != 0) { perror(path); exit(1); }
+}
+
+/** @brief Create a directory; one that exists is kept.
+ * @param path The directory. */
+static void make_dir(const char* path) {
+#ifdef _WIN32
+    (void)_mkdir(path);
+#else
+    (void)mkdir(path, 0755);
+#endif
 }
 
 /** @brief Compute the key of the scratch list.
@@ -112,11 +126,71 @@ static void check_hash(void) {
     check(key(b) == 2 && !strcmp(a, b), "both undone, the key is back");
 }
 
+/** @brief Compute the key of the scratch directory's src/.
+ * @param hex Receives the key. */
+static void src_key(char hex[65]) {
+    uint8_t digest[32];
+    openpete_sha256_ctx hc;
+    openpete_sha256_init(&hc);
+    openpete_mod_src_hash(s_dir, &hc);
+    openpete_sha256_final(&hc, digest);
+    openpete_sha256_hex(digest, hex);
+}
+
+/** @brief Change one file of src/, compare the key with the one before, and undo the change.
+ * @param name The file.
+ * @param was Its text before, or NULL when it is absent.
+ * @param now Its text after, or NULL to remove it.
+ * @param moves 1 when the key must change.
+ * @param what What is checked. */
+static void src_change(const char* name, const char* was, const char* now, int moves, const char* what) {
+    char a[65], b[65];
+    put(name, was);
+    src_key(a);
+    put(name, now);
+    src_key(b);
+    check((strcmp(a, b) != 0) == moves, what);
+    put(name, was);
+    src_key(b);
+    check(!strcmp(a, b), "  undone, the key is back");
+}
+
+/** @brief The key moves with every file under src/ but an editor's own. */
+static void check_src(void) {
+    char dir[1200], a[65], b[65];
+    src_key(a);
+    snprintf(dir, sizeof dir, "%s/src", s_dir);
+    make_dir(dir);
+    src_key(b);
+    check(!strcmp(a, b), "an empty src/ adds nothing");
+    snprintf(dir, sizeof dir, "%s/src/sub", s_dir);
+    make_dir(dir);
+    put("src/a.c", "int a;");
+    put("src/z.h", "z");
+    src_change("src/a.c", "int a;", "int b;", 1, "a source edited");
+    src_change("src/table.bin", "1", "2", 1, "a file no source includes edited");
+    src_change("src/opt.h", NULL, "", 1, "an empty header added");
+    src_change("src/sub/part.c", "1", "2", 1, "a file of a subdirectory edited");
+    src_change("src/.a.c.swp", NULL, "x", 0, "a swap file added");
+    src_change("src/a.c~", NULL, "x", 0, "a backup file added");
+    src_change("src/.b.c", NULL, "x", 1, "a source that starts with a dot added");
+    src_key(a);
+    put("src/z.h", NULL);
+    put("src/y.h", "z");
+    src_key(b);
+    check(strcmp(a, b) != 0, "a file renamed");
+    put("src/y.h", NULL);
+    put("src/a.c", NULL);
+    put("src/table.bin", NULL);
+    put("src/sub/part.c", NULL);
+}
+
 /** @brief Entry point; see the file comment. */
 int main(int argc, char** argv) {
     if (argc != 2) return 1;
     snprintf(s_dir, sizeof s_dir, "%s", argv[1]);
     check_parse();
     check_hash();
+    check_src();
     return s_fail;
 }

@@ -34,6 +34,13 @@ void shadow_pose_anchor(const shadow_pose_pair* p, uint32_t off, double pos[3]) 
     for (int i = 0; i < 3; i++) pos[i] = (double)a[i] + ((double)b[i] - (double)a[i]) * p->alpha;
 }
 
+void shadow_pose_heights(const shadow_pose_pair* p, uint32_t off, double up[2]) {
+    int32_t a, b;
+    memcpy(&b, p->curr_sh + off + 8u, sizeof b);
+    memcpy(&a, (p->pos_on ? p->prev_sh : p->curr_sh) + off + 8u, sizeof a);
+    up[0] = (double)a; up[1] = (double)b;
+}
+
 /** @brief Turns one ring point by the shadow's angles, in the GTE's input axes.
  *
  * The product Y * X * Z of the rotations the shadow routines fold into the

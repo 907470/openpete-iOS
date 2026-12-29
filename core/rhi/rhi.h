@@ -102,6 +102,15 @@ void rhi_set_knob_source(const char *(*fn)(const char *name));
  * @param fn Returns a variable's value or NULL when unset; NULL restores getenv. */
 void rhi_set_env_source(const char *(*fn)(const char *name));
 
+/** @brief Install the function the RHI hands its warnings to.
+ *
+ * The program installs one that writes to openpete's log, which counts them.
+ * Without a sink a warning goes to stderr. Process-global; call at boot,
+ * before any thread and before rhi_create.
+ * @param fn Takes a warning's text, without a newline, on the thread that
+ *           meets it; NULL restores stderr. */
+void rhi_set_warn_sink(void (*fn)(const char *text));
+
 /** @brief Read an OPENPETE_* variable through the installed source, else the process environment.
  *
  * @param name The variable.
@@ -1208,17 +1217,19 @@ typedef struct rhi_pipeline_desc {
                                  * the pipeline of the plain stages under
                                  * every other filter and in the views
                                  * without texture. A fragment stage given
-                                 * SPIR-V words has the twin
-                                 * frag_twin_words names and none without;
-                                 * a vertex stage given words has none. Not
-                                 * in the desc's hash: the stages' hashes
-                                 * tell the two apart.                       */
-    const uint32_t *frag_twin_words; /* the filtered twin of a fragment stage
-                                 * given SPIR-V words, or NULL
-                                 * (filter_twin); copied, not in the desc's
-                                 * hash. rhi_pipeline_twin_set gives it to a
-                                 * pipeline that exists                      */
-    size_t         frag_twin_n; /* its word count                            */
+                                 * SPIR-V words has the twins the device
+                                 * holds for frag_stage, and draws plain
+                                 * under a filter it has none for; a vertex
+                                 * stage given words has none. Not in the
+                                 * desc's hash: the stages' hashes tell the
+                                 * two apart.                                */
+    uint64_t       frag_stage;  /* the id of a fragment stage given SPIR-V
+                                 * words, under which rhi_stage_twin_put
+                                 * files its filtered twins (filter_twin); 0
+                                 * for a stage without. One given by name has
+                                 * the id of the name (rhi_stage_of_spv),
+                                 * whatever stands here. Not in the desc's
+                                 * hash                                      */
     bool           uses_vram;   /* layout includes a sampler at set 0          */
     bool           uses_vram2;  /* second sampler at set 1 (e.g. the diff pass:
                                  * set 0 = native render, set 1 = reference)   */
@@ -1653,32 +1664,139 @@ void          rhi_set_wireframe(int on);
  *           painter. */
 void          rhi_set_moby_truescope(int on);
 
-/** @brief Select the texel filter (specialization constant 10, OP_TEX_FILTER) for pipelines created after this call.
+/* Texel filters of the 3D colour stages, the value of the specialization
+ * constant RHI_SPEC_TEX_FILTER (OP_TEX_FILTER, psx_filter.glsl). */
+enum {
+    RHI_TEX_FILTER_NEAREST = 0,             /* the one texel the truncated coordinate selects */
+    RHI_TEX_FILTER_BILINEAR_HALF_DRAWN = 1, /* bilinear, half-integer centres, the drawn texels */
+    RHI_TEX_FILTER_BILINEAR_HALF_ART = 2,   /* bilinear, half-integer centres, the tile's art, filtered coverage on blended terrain */
+    RHI_TEX_FILTER_BILINEAR_INT = 3,        /* bilinear, integer centres, unbounded */
+    RHI_TEX_FILTER_BILINEAR_INT_ART = 4,    /* bilinear, integer centres, the tile's art */
+    RHI_TEX_FILTER_BILINEAR_HALF_FREE = 5,  /* bilinear, half-integer centres, unbounded */
+    RHI_TEX_FILTER_BILINEAR_HALF_ART_CUT = 6, /* HALF_ART with nearest coverage on blended faces */
+    /* From here on the terrain stages draw HALF_ART and the scene stages
+     * filter the faces that carry a texel bound (psx_filter_scene.glsl);
+     * under the values above a scene stage draws nearest. */
+    RHI_TEX_FILTER_SCENE_BOUND = 7,         /* bounded taps */
+    RHI_TEX_FILTER_SCENE_FREE = 8,          /* no bound */
+    RHI_TEX_FILTER_SCENE_CLEAR = 9,         /* control: every edge closed */
+    RHI_TEX_FILTER_SCENE_DIAG = 10,         /* control: a quad's shared edge always open */
+    RHI_TEX_FILTER_SCENE_PAINT = 11,        /* census: the filtered fragments painted */
+    RHI_TEX_FILTER_SCENE_REACH = 12,        /* control: taps past the end of an open edge kept */
+    RHI_TEX_FILTER_SCENE_UNCOVERED = 13,    /* control: nearest coverage on blended faces but terrain */
+    RHI_TEX_FILTER_SCENE_BEHIND = 14,       /* census: blended faces but terrain left out */
+    RHI_TEX_FILTERS
+};
+/** @brief Return how far a texel filter reads on model faces past the texel nearest picks, in texels: the reach their bounds have to be built for.
+ *
+ * | filter | reach |
+ * |---|---|
+ * | nearest | 0 |
+ * | a BILINEAR_* one, which filters the terrain alone | 0 |
+ * | a SCENE_* one: two texels by two | 1 |
+ *
+ * A filter that takes four by four or five by five texels has a reach of 2.
+ * @param filter An RHI_TEX_FILTER_* value.
+ * @return The reach; 0 for one that draws model faces nearest or is out of range. */
+static inline int rhi_tex_filter_models_reach(int filter)
+{
+    switch (filter) {
+    case RHI_TEX_FILTER_SCENE_BOUND:
+    case RHI_TEX_FILTER_SCENE_FREE:
+    case RHI_TEX_FILTER_SCENE_CLEAR:
+    case RHI_TEX_FILTER_SCENE_DIAG:
+    case RHI_TEX_FILTER_SCENE_PAINT:
+    case RHI_TEX_FILTER_SCENE_REACH:
+    case RHI_TEX_FILTER_SCENE_UNCOVERED:
+    case RHI_TEX_FILTER_SCENE_BEHIND: return 1;
+    default: return 0;
+    }
+}
+/** @brief Return whether a texel filter covers model faces, so that a filtered scene stage reads texel bounds.
+ * @param filter An RHI_TEX_FILTER_* value.
+ * @return Nonzero when it reads past the nearest texel on them. */
+static inline int rhi_tex_filter_on_models(int filter) { return rhi_tex_filter_models_reach(filter) > 0; }
+
+/* Specialization constant id of the texel filter, the constant_id
+ * psx_filter.glsl, psx_filter_scene.glsl and terrain.vert declare. Ids 0-5
+ * are the other per-view constants, 6-9 the process-wide ones. The engine
+ * compiles the filter into one module with a mod's source, where an id both
+ * declare is an error, so it stands apart from the low ids a mod is likely to
+ * pick; 31 is the highest a set of ids (rhi_pc_spec_ids) holds. */
+#define RHI_SPEC_TEX_FILTER 31
+/* A scene stage's filter constant holds the RHI_TEX_FILTER_* value in bits
+ * 0-7 and from here up the class of its pipeline's blend: 0 opaque, 1 a blend
+ * that reads the source's alpha, 2 one whose source factor is constant. */
+#define RHI_SPEC_TEX_FILTER_BLEND_SHIFT 8
+
+/* The texel filters pipelines are built for at one time. A pipeline holds a
+ * built object for each of its forms, form f drawing filter[f]; forms whose
+ * create info is the same share one. Form 0 is the plain form, nearest, when
+ * it is in use. A pipeline draws every form: one that is not in use draws as
+ * form 0 when that is in use, else as the lowest form in use, so with one
+ * filter for everything the pipelines are those of that filter alone. */
+enum { RHI_PIPE_FORMS = 8 };
+typedef struct {
+    uint8_t used;                    /* bit f: form f is in use; 0 reads as form 0 alone */
+    uint8_t filter[RHI_PIPE_FORMS];  /* RHI_TEX_FILTER_* of each form in use, 0 of the others */
+    uint64_t own[RHI_PIPE_FORMS];    /* whose module draws the form's filter: 0 the engine's, else the id of a filter that brings its own (rhi_stage_twin_put) */
+    uint8_t terrain;                 /* the form of the retained terrain; its pipelines are built for it alone, so that a bind of any form draws it */
+} rhi_tex_forms;
+/** @brief Return the forms of one filter for everything: form 0 at nearest, else form 1 alone.
+ * @param filter An RHI_TEX_FILTER_* value.
+ * @return The forms. */
+static inline rhi_tex_forms rhi_tex_forms_one(int filter)
+{
+    const int f = filter != RHI_TEX_FILTER_NEAREST;
+    rhi_tex_forms t = { .used = (uint8_t)(1u << f), .filter = { 0 }, .own = { 0 }, .terrain = (uint8_t)f };
+    t.filter[f] = (uint8_t)filter;
+    return t;
+}
+/** @brief Return whether two sets of forms build the same pipelines form by form.
+ * @param a Forms.
+ * @param b Forms.
+ * @return true when the same forms are in use with the same filters of the same owners, the terrain's the same. */
+static inline bool rhi_tex_forms_same(rhi_tex_forms a, rhi_tex_forms b)
+{
+    bool same = (a.used ? a.used : 1u) == (b.used ? b.used : 1u) && a.terrain == b.terrain;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) same = same && a.filter[f] == b.filter[f] && a.own[f] == b.own[f];
+    return same;
+}
+
+/** @brief Select the texel filters (RHI_SPEC_TEX_FILTER, OP_TEX_FILTER) that pipelines created after this call are built for.
  *
  * Reaches only the pipelines whose fragment stage declares the constant (the
  * terrain colour stages and the filtered twins of the scene stages,
  * rhi_pipeline_desc.filter_twin), and their vertex stage with it; the
  * untextured and wireframe views receive nearest. A live change goes through
  * rhi_rebuild_request. Global.
- * @param filter An RHI_TEX_FILTER_* value; RHI_TEX_FILTER_NEAREST is the
- *               default, and a value out of range selects it. */
-void          rhi_set_tex_filter(int filter);
-/** @brief Return the texel filter rhi_set_tex_filter or the last variant swap selected.
- * @return An RHI_TEX_FILTER_* value. */
+ * @param tex The forms; a filter out of range counts as nearest. */
+void          rhi_set_tex_forms(rhi_tex_forms tex);
+/** @brief Return the texel filter drawn: that of the lowest form in use whose filter is not nearest (rhi_set_tex_forms, or the last variant swap).
+ *
+ * Any thread.
+ * @return An RHI_TEX_FILTER_* value, RHI_TEX_FILTER_NEAREST when every form is plain. */
 int           rhi_tex_filter(void);
-/** @brief Name the texel filter a live change will ask for, before its rebuild request.
+/** @brief Name the texel filters a live change will ask for, before its rebuild request.
  *
  * Any thread; no pipeline changes. Producers of the filtered stages' data
- * start at once (rhi_tex_filter_models_wanted), so a rebuild that finishes
- * inside one tick finds it.
- * @param filter An RHI_TEX_FILTER_* value; one out of range selects nearest. */
-void          rhi_announce_tex_filter(int filter);
-/** @brief Return whether the texel filter pipelines draw with now, or the one last announced or requested, covers model faces.
+ * start at once (rhi_tex_filter_models_wanted,
+ * rhi_tex_filter_terrain_wanted), so a rebuild that finishes inside one tick
+ * finds it.
+ * @param tex The forms; a filter out of range counts as nearest. */
+void          rhi_announce_tex_forms(rhi_tex_forms tex);
+/** @brief Return the reach the texel bounds of model faces are wanted for: the widest among the forms drawn now and those last announced or requested.
  *
- * Any thread. A producer builds what the filtered stages read while this
- * holds, so the present that installs the filtered pipelines has it.
- * @return Nonzero when it does. */
+ * Any thread. A producer builds the bounds for this many texels, so the
+ * present that installs the filtered pipelines has them; those built for fewer
+ * are built again when it rises.
+ * @return The reach in texels (rhi_tex_filter_models_reach), 0 when no filter covers model faces. */
 int           rhi_tex_filter_models_wanted(void);
+/** @brief Return whether the retained terrain is filtered, or will be by the forms last announced or requested.
+ *
+ * Any thread. The terrain's neighbour table is built while this holds.
+ * @return Nonzero when it is. */
+int           rhi_tex_filter_terrain_wanted(void);
 /** @brief Return the hole census of the textured scene stages the harness variable OPENPETE_SCENE_HOLECENSUS selects.
  *
  * Under it the filtered fragment twins are their census forms
@@ -2052,52 +2170,58 @@ unsigned       rhi_precompile_ahead_returned(const rhi_device *dev);
  * registry; a result never installed is destroyed by
  * rhi_compile_job_discard on the thread holding it. */
 
-/* Texel filters of the 3D colour stages, the value of specialization
- * constant 10 (OP_TEX_FILTER, psx_filter.glsl). */
-enum {
-    RHI_TEX_FILTER_NEAREST = 0,             /* the one texel the truncated coordinate selects */
-    RHI_TEX_FILTER_BILINEAR_HALF_DRAWN = 1, /* bilinear, half-integer centres, the drawn texels */
-    RHI_TEX_FILTER_BILINEAR_HALF_ART = 2,   /* bilinear, half-integer centres, the tile's art, filtered coverage on blended terrain */
-    RHI_TEX_FILTER_BILINEAR_INT = 3,        /* bilinear, integer centres, unbounded */
-    RHI_TEX_FILTER_BILINEAR_INT_ART = 4,    /* bilinear, integer centres, the tile's art */
-    RHI_TEX_FILTER_BILINEAR_HALF_FREE = 5,  /* bilinear, half-integer centres, unbounded */
-    RHI_TEX_FILTER_BILINEAR_HALF_ART_CUT = 6, /* HALF_ART with nearest coverage on blended faces */
-    /* From here on the terrain stages draw HALF_ART and the scene stages
-     * filter the faces that carry a texel bound (psx_filter_scene.glsl);
-     * under the values above a scene stage draws nearest. */
-    RHI_TEX_FILTER_SCENE_BOUND = 7,         /* bounded taps */
-    RHI_TEX_FILTER_SCENE_FREE = 8,          /* no bound */
-    RHI_TEX_FILTER_SCENE_CLEAR = 9,         /* control: every edge closed */
-    RHI_TEX_FILTER_SCENE_DIAG = 10,         /* control: a quad's shared edge always open */
-    RHI_TEX_FILTER_SCENE_PAINT = 11,        /* census: the filtered fragments painted */
-    RHI_TEX_FILTER_SCENE_REACH = 12,        /* control: taps past the end of an open edge kept */
-    RHI_TEX_FILTER_SCENE_UNCOVERED = 13,    /* control: nearest coverage on blended faces but terrain */
-    RHI_TEX_FILTER_SCENE_BEHIND = 14,       /* census: blended faces but terrain left out */
-    RHI_TEX_FILTERS
-};
-/** @brief Return whether a texel filter covers model faces, so that a filtered scene stage reads texel bounds.
- * @param filter An RHI_TEX_FILTER_* value.
- * @return Nonzero from RHI_TEX_FILTER_SCENE_BOUND up. */
-static inline int rhi_tex_filter_on_models(int filter) { return filter >= RHI_TEX_FILTER_SCENE_BOUND; }
+/* The constant ids a mod's stage (one given as SPIR-V words) is handed, as
+ * bits; every other id is the mod's own and keeps its default. A fragment
+ * stage's are the ids its contract header declares, of the material or the
+ * shadow contract (openpete_psx_material.glsl, openpete_psx_decal.glsl); the
+ * post-process contract declares none. The forms the engine compiles from a
+ * mod's source add their own: the retained terrain's its NOTEX, its tint and
+ * the filter, a filtered twin the filter. A vertex stage has no contract
+ * header and is handed what the stock scene vertex stage declares.
+ * mod_shader_compile_test holds each fragment list to what the headers
+ * declare. */
+#define RHI_SPEC_MOD_CONTRACT (1u << 0 | 1u << 3 | 1u << 4 | 1u << 6 | 1u << 7 | 1u << 8)
+#define RHI_SPEC_MOD_TWIN     (RHI_SPEC_MOD_CONTRACT | 1u << RHI_SPEC_TEX_FILTER)
+#define RHI_SPEC_MOD_TERRAIN  ((RHI_SPEC_MOD_TWIN & ~(1u << 3)) | 1u << 2 | 1u << 9)
+#define RHI_SPEC_MOD_VERTEX   (1u << 0 | 1u << 1 | 1u << 6)
 
-/* Specialization constant id of the texel filter. Ids 0-5 are the other
- * per-view constants, 6-9 the process-wide ones. */
-#define RHI_SPEC_TEX_FILTER 10
-/* A scene stage's filter constant holds the RHI_TEX_FILTER_* value in bits
- * 0-7 and from here up the class of its pipeline's blend: 0 opaque, 1 a blend
- * that reads the source's alpha, 2 one whose source factor is constant. */
-#define RHI_SPEC_TEX_FILTER_BLEND_SHIFT 8
+/** @brief Return the filter of the lowest form in use that is not nearest.
+ * @param t The forms.
+ * @return An RHI_TEX_FILTER_* value, RHI_TEX_FILTER_NEAREST when every form is plain. */
+static inline int rhi_tex_forms_first(rhi_tex_forms t)
+{
+    int f = 0;
+    while (f < RHI_PIPE_FORMS - 1 && !t.filter[f]) f++;
+    return t.filter[f];
+}
+/** @brief Return the widest reach on model faces among a set of forms (rhi_tex_filter_models_reach).
+ * @param t The forms.
+ * @return The reach in texels, 0 when none covers model faces. */
+static inline int rhi_tex_forms_models_reach(rhi_tex_forms t)
+{
+    int widest = 0;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        const int reach = rhi_tex_filter_models_reach(t.filter[f]);
+        if (reach > widest) widest = reach;
+    }
+    return widest;
+}
+/** @brief Return whether a form in use covers model faces.
+ * @param t The forms.
+ * @return true when one does. */
+static inline bool rhi_tex_forms_on_models(rhi_tex_forms t) { return rhi_tex_forms_models_reach(t) > 0; }
 
-/* Variant inputs of one compile, the creation-time state the variant
- * setters (rhi_set_affine_uv, rhi_set_notex, rhi_set_wireframe,
- * rhi_set_moby_truescope) and a rebuild request select for every pipeline
- * created after them. */
+/* What a session selects for every pipeline: the creation-time state the
+ * variant setters (rhi_set_affine_uv, rhi_set_notex, rhi_set_wireframe,
+ * rhi_set_moby_truescope, rhi_set_tex_forms) and a rebuild request choose
+ * for the pipelines created after them. One create info is a variant and a
+ * form of it. */
 typedef struct {
     bool affine;      /* AFFINE_UV: PSX-affine texture mapping */
     bool notex;       /* NOTEX: the untextured view */
     bool wireframe;   /* the wireframe view */
     bool truescope;   /* MOBY_TRUESCOPE */
-    uint8_t filter;   /* OP_TEX_FILTER: an RHI_TEX_FILTER_* value */
+    rhi_tex_forms tex; /* OP_TEX_FILTER: the filter of each form */
 } rhi_pipe_variant;
 
 typedef struct rhi_compile_job rhi_compile_job;
@@ -2164,14 +2288,17 @@ void          rhi_compile_job_set_slot_contest(rhi_compile_job *job, int on);
 
 /** @brief Compile a job's pipeline and layout through the device's pipeline cache.
  *
- * Any thread; the device must outlive the call. A job that already holds a
- * result keeps it and returns 0. The create is counted by the pipeline
- * census, the creation-feedback tally and the first-use hitch metric, and
- * runs on the calling thread.
+ * Any thread; the device must outlive the call. A run compiles the create
+ * infos among the variant's forms that the job holds no result of, so one
+ * after a probe makes what the probe missed. Each create is counted by the
+ * pipeline census, the creation-feedback tally and the first-use hitch
+ * metric, and runs on the calling thread. At a pipeline's first create a
+ * filtered twin that does not compile gives way to the plain stage, and the
+ * install owes a rebuild (rhi_stage_twins_owed).
  * @param dev Device the job was made for.
  * @param job The job.
  * @param flags RHI_COMPILE_* bits.
- * @return 0 on success, 1 when a probe found the create info uncached, -1 on failure. */
+ * @return 0 when the job holds a result, for some of its forms at least (rhi_pipeline_forms_failed names the others once it is installed), 1 when a probe found one of its create infos uncached, -1 on failure. */
 int           rhi_compile_job_run(rhi_device *dev, rhi_compile_job *job, unsigned flags);
 
 /** @brief Return the slot generation a job was made with.
@@ -2186,13 +2313,14 @@ uint32_t      rhi_compile_job_generation(const rhi_compile_job *job);
  * @return The epoch. */
 uint32_t      rhi_compile_job_epoch(const rhi_compile_job *job);
 
-/** @brief Return whether a variant switch since a job was made changed its create info.
+/** @brief Return whether a variant switch since a job was made asks for a create info the job did not build.
  *
- * Display owner only. The job is stale when its create info under the
- * variant drawn now (rhi_pipe_variant_current, which a rebuild's swap
- * changes without an epoch bump) differs from the one it was compiled for;
- * a switch that leaves its create info alone (its stages declare none of
- * the switched constants) does not make it stale.
+ * Display owner only. The job is stale when it holds no result for a create
+ * info of the variant drawn now (rhi_pipe_variant_current, which a rebuild's
+ * swap changes without an epoch bump): the switch changed it, or its compile
+ * failed. A switch that leaves the create infos it built alone (its stages
+ * declare none of the switched constants) does not make it stale, and
+ * without a switch a job whose compile failed is not stale either.
  * @param dev Device the job was made for.
  * @param job The job.
  * @return true when the result must not be installed. */
@@ -2224,6 +2352,22 @@ rhi_pipeline *rhi_compile_job_install(rhi_device *dev, rhi_compile_job *job);
  * @param job The job, consumed, or NULL (ignored). */
 void          rhi_compile_job_discard(rhi_device *dev, rhi_compile_job *job);
 
+/** @brief Return the forms of a pipeline whose build failed at its making or at the last rebuild: they are in use and draw another form's object or their old one (rhi_bind_pipeline_form).
+ *
+ * Display owner only. Form f's filter is rhi_pipe_variant_current().tex.filter[f].
+ * A pipeline that could not be built in any form is NULL where it was made.
+ * @param pipe The pipeline, or NULL.
+ * @return Bit f for each failed form. */
+unsigned      rhi_pipeline_forms_failed(const rhi_pipeline *pipe);
+
+/** @brief Return how many objects the registered pipelines hold, one for each distinct create info of each pipeline's forms.
+ *
+ * Display owner only.
+ * @param dev Device, or NULL.
+ * @param pipes Receives the count of registered pipelines, or NULL.
+ * @return The count of objects. */
+unsigned      rhi_pipeline_objects(const rhi_device *dev, unsigned *pipes);
+
 /** @brief Retire a registered pipeline: unlink it, free it, and destroy its Vulkan objects once the frames that may have bound them retire.
  *
  * Display owner only. The pipeline and layout join the list the live
@@ -2234,18 +2378,43 @@ void          rhi_compile_job_discard(rhi_device *dev, rhi_compile_job *job);
  * @param dev Device that created the pipeline.
  * @param pipe The pipeline, or NULL (ignored). */
 void          rhi_retire_pipeline(rhi_device *dev, rhi_pipeline *pipe);
-/** @brief Give a filter_twin pipeline whose fragment stage was given SPIR-V words the filtered twin of that stage.
+/** @brief Return the id that stands for a fragment stage of the engine, for the twins mods' filters have of it (rhi_stage_twin_put).
  *
- * The installed objects stay: the next variant change to a texel filter that
- * covers model faces builds the pipeline from its twins. Does nothing on a
- * pipeline that has them, or whose vertex stage was given words. Display
- * owner only.
- * @param dev Device the pipeline lives on.
- * @param pipe The pipeline.
- * @param words The twin's words, copied.
+ * @param name The .spv a description names, or NULL.
+ * @return The id, its highest bit set, which no id given to words has; 0 for NULL. */
+uint64_t      rhi_stage_of_spv(const char *name);
+/** @brief Hand the device the filtered twin of a fragment stage.
+ *
+ * Every pipeline whose description names the stage (rhi_pipeline_desc.frag_stage)
+ * draws with it in the forms that show this filter, those that exist and
+ * those to come: a rebuild request finds what is new to them. A pipeline of
+ * the ground keeps its vertex stage and has twins of mods' filters alone. The words are
+ * held once, whatever the number of pipelines. Put it right ahead of the
+ * request or the pipeline that needs it: a swap and a retired pipeline let go
+ * of the twins no pipeline names and of filters neither shown nor requested.
+ * Display owner only.
+ * @param dev Device.
+ * @param stage The stage's id, not 0; an id stands for one plain module and is never used again.
+ * @param own The filter's id (rhi_tex_forms.own), 0 for the engine's.
+ * @param words The twin's words, copied. A second twin of the same stage and filter is ignored.
  * @param n Their count.
- * @return true when the pipeline has twins. */
-bool          rhi_pipeline_twin_set(rhi_device *dev, rhi_pipeline *pipe, const uint32_t *words, size_t n);
+ * @param ids The specialization constants the engine hands it, as bits (RHI_SPEC_MOD_TWIN or RHI_SPEC_MOD_TERRAIN for a mod's stage, all for one of the engine); the others keep their defaults.
+ * @return false on no words, stage 0 or an allocation failure. */
+bool          rhi_stage_twin_put(rhi_device *dev, uint64_t stage, uint64_t own, const uint32_t *words, size_t n, uint32_t ids);
+/** @brief Return whether a registered pipeline draws a plain stage for which a filtered twin has come since the last rebuild request.
+ *
+ * It keeps what it draws until the variant is requested again: a request of
+ * the variant that is shown, or under way, builds what is new and no more.
+ * Display owner only.
+ * @param dev Device, or NULL.
+ * @return true when one does. */
+bool          rhi_stage_twins_owed(const rhi_device *dev);
+/** @brief Return how many filtered twins the device holds (rhi_stage_twin_put).
+ *
+ * Display owner only.
+ * @param dev Device, or NULL.
+ * @return The count. */
+unsigned      rhi_stage_twins(const rhi_device *dev);
 
 /* What the debounced first-use cache save did (rhi_pcache_autosave_stats). */
 typedef struct {
@@ -2481,8 +2650,11 @@ int           rhi_create_pipeline_slot(rhi_device *dev, const rhi_pipeline_desc 
  * (rhi_rebuild_poll). */
 typedef struct {
     rhi_pipe_variant shown;   /* the variant the swap installed                    */
-    unsigned rebuilt;         /* pipelines given new objects                        */
-    unsigned failed;          /* pipelines whose compile failed: old objects kept   */
+    unsigned rebuilt;         /* pipelines given every object they lacked           */
+    unsigned built;           /* compiles begun for them, one a create info; a failed one counts */
+    unsigned held;            /* objects all registered pipelines hold after the swap */
+    unsigned failed;          /* pipelines with a failed form, which keeps its old object */
+    unsigned forms_failed;    /* bit f: form f of shown.tex failed in one of them (rhi_pipeline_forms_failed) */
     unsigned unchanged;       /* pipelines whose create info the switch left alone  */
     unsigned late;            /* pipelines registered after the request that joined the set */
     unsigned stale;           /* results discarded: superseded, or their member retired */
@@ -3602,7 +3774,7 @@ void rhi_destroy_texture_deferred(rhi_device *dev, rhi_texture *tex);
  * @param h Receives the height; may be NULL. */
 void rhi_texture_extent(const rhi_texture *tex, int *w, int *h);
 
-/** @brief Bind a graphics pipeline in the current frame's command buffer.
+/** @brief Bind a graphics pipeline in the current frame's command buffer, in form 0 (rhi_bind_pipeline_form).
  *
  * Recorded inside a frame, before the draws of the offscreen pass or a
  * render-target pass. Stores the pipeline's layout and push-constant stages,
@@ -3613,6 +3785,33 @@ void rhi_texture_extent(const rhi_texture *tex, int *w, int *h);
  * @param dev Device whose current frame records the bind.
  * @param pipe Pipeline to bind. */
 void rhi_bind_pipeline(rhi_device *dev, rhi_pipeline *pipe);
+/** @brief Bind one form of a graphics pipeline (rhi_tex_forms), otherwise as rhi_bind_pipeline.
+ *
+ * Every form has an object: one that is not in use draws as form 0 or the
+ * lowest form in use, and one whose build failed as it drew before.
+ * @param dev Device whose current frame records the bind.
+ * @param pipe Pipeline to bind.
+ * @param form The form, 0 to RHI_PIPE_FORMS - 1. */
+void rhi_bind_pipeline_form(rhi_device *dev, rhi_pipeline *pipe, int form);
+/** @brief Return the texel filter of the object bound last, 0 for one that filters nothing.
+ *
+ * Read back from the bind, so that a count of draws names what drew them and
+ * not what was asked for.
+ * @param dev Device.
+ * @return An RHI_TEX_FILTER_* value. */
+int rhi_bound_tex_filter(const rhi_device *dev);
+/** @brief Return the graphics pipelines bound in the current frame so far.
+ * @param dev Device.
+ * @return The count of binds; repeated ones count. */
+uint32_t rhi_bind_calls(const rhi_device *dev);
+/** @brief Return whether two forms of a pipeline are one object, so that a bind of the one serves the other.
+ *
+ * Display owner only: a rebuild's swap changes it.
+ * @param pipe The pipeline.
+ * @param a A form.
+ * @param b A form.
+ * @return true when they are. */
+bool rhi_pipeline_forms_same(const rhi_pipeline *pipe, int a, int b);
 /** @brief Bind a vertex buffer at binding 0 of the current frame's command buffer.
  *
  * A ring buffer binds at the current frame's slot and generation; a

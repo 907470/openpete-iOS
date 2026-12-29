@@ -15,6 +15,8 @@
 #include "openpete_mods.h"
 #include "openpete_env_rows.h"
 #include "mod_glsl.h"
+#include "mod_glsl_tokens.h"
+#include "mod_spv_alpha.h"
 #include "mod_spv_reflect.h"
 #include "../host/sha256.h"
 
@@ -245,106 +247,6 @@ static void add_type_names(strset_t* set) {
 /* ------------------------------------------------------------------ */
 /* tokens                                                              */
 
-enum { TK_WS, TK_ID, TK_NUM, TK_PUNCT, TK_DIR };
-
-typedef struct { const char* s; uint32_t len; int kind; } tok_t;
-typedef struct { tok_t* v; int n, cap; } toks_t;
-
-/** @brief Return whether a character can start an identifier. */
-static int id_start(char c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
-/** @brief Return whether a character can continue an identifier. */
-static int id_char(char c) { return id_start(c) || (c >= '0' && c <= '9'); }
-
-/** @brief Return the length of the number token at a position.
- *
- * Digits, letters, `_` and `.`, and a sign right after an exponent letter
- * of a decimal number. */
-static uint32_t num_len(const char* p) {
-    const int hex = p[0] == '0' && (p[1] == 'x' || p[1] == 'X');
-    uint32_t k = 0;
-    for (;;) {
-        const char c = p[k];
-        if (id_char(c) || c == '.') { k++; continue; }
-        if ((c == '+' || c == '-') && k && !hex && (p[k - 1] == 'e' || p[k - 1] == 'E')) { k++; continue; }
-        return k;
-    }
-}
-
-/** @brief Return the length of the punctuator at a position: a three-, two- or one-character operator. */
-static uint32_t punct_len(const char* p) {
-    static const char* const k_ops3[] = { "<<=", ">>=" };
-    static const char* const k_ops2[] = { "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&",
-                                          "||", "^^", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=" };
-    for (size_t i = 0; i < 2; i++)
-        if (strncmp(p, k_ops3[i], 3) == 0) return 3;
-    for (size_t i = 0; i < sizeof k_ops2 / sizeof *k_ops2; i++)
-        if (strncmp(p, k_ops2[i], 2) == 0) return 2;
-    return 1;
-}
-
-/** @brief Return the kind and length of the token at a position.
- *
- * A `#` that starts a line (after blanks) begins a directive running to
- * the end of the line.
- * @param p The position.
- * @param line_start Whether only blanks precede it on its line.
- * @param len Receives the length. */
-static int tok_at(const char* p, int line_start, uint32_t* len) {
-    if (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
-        uint32_t k = 0;
-        while (p[k] == ' ' || p[k] == '\t' || p[k] == '\n' || p[k] == '\r') k++;
-        *len = k;
-        return TK_WS;
-    }
-    if (*p == '#' && line_start) {
-        uint32_t k = 0;
-        while (p[k] && p[k] != '\n') k++;
-        *len = k;
-        return TK_DIR;
-    }
-    if (id_start(*p)) {
-        uint32_t k = 0;
-        while (id_char(p[k])) k++;
-        *len = k;
-        return TK_ID;
-    }
-    if ((*p >= '0' && *p <= '9') || (*p == '.' && p[1] >= '0' && p[1] <= '9')) {
-        *len = num_len(p);
-        return TK_NUM;
-    }
-    *len = punct_len(p);
-    return TK_PUNCT;
-}
-
-/** @brief Split a text into tokens; whitespace and directives are tokens, so the tokens concatenate to the text.
- *
- * @return 0, or -1 on allocation failure. */
-static int tokenise(const char* text, toks_t* out) {
-    memset(out, 0, sizeof *out);
-    int line_start = 1;
-    for (const char* p = text; *p;) {
-        if (out->n == out->cap) {
-            const int cap = out->cap ? out->cap * 2 : 1024;
-            tok_t* v = (tok_t*)realloc(out->v, (size_t)cap * sizeof *v);
-            if (!v) return -1;
-            out->v = v;
-            out->cap = cap;
-        }
-        uint32_t len = 0;
-        const int kind = tok_at(p, line_start, &len);
-        out->v[out->n++] = (tok_t){ p, len, kind };
-        if (kind == TK_WS) line_start = line_start || memchr(p, '\n', len) != NULL;
-        else line_start = 0;
-        p += len;
-    }
-    return 0;
-}
-
-/** @brief Return whether a token is a given punctuator or identifier. */
-static int tok_is(const tok_t* t, const char* s) {
-    return t->len == strlen(s) && memcmp(t->s, s, t->len) == 0;
-}
-
 /** @brief Return the index of the next significant token (not whitespace or directive) at or after i, or n. */
 static int next_sig(const toks_t* tk, int i) {
     while (i < tk->n && (tk->v[i].kind == TK_WS || tk->v[i].kind == TK_DIR)) i++;
@@ -370,7 +272,6 @@ static int match_close(const toks_t* tk, int i, const char* open, const char* cl
 
 struct openpete_mod_link_ctx {
     char     sdk_shader_dir[OPENPETE_MOD_GLSL_PATH_MAX];
-    openpete_mod_glsl_include_t inc;   /* resolves in <sdk>/shaders */
     strset_t builtin;
     strset_t header[2][OPENPETE_MOD_LINK_PROFILES];
     int      header_state[2][OPENPETE_MOD_LINK_PROFILES];   /* 0 unread, 1 ready, 2 shared, -1 failed */
@@ -419,13 +320,25 @@ openpete_mod_link_ctx_t* openpete_mod_link_ctx_new(const char* sdk_dir) {
     openpete_mod_link_ctx_t* c = (openpete_mod_link_ctx_t*)calloc(1, sizeof *c);
     if (!c) return NULL;
     snprintf(c->sdk_shader_dir, sizeof c->sdk_shader_dir, "%s/shaders", sdk_dir);
-    char probe[OPENPETE_MOD_GLSL_PATH_MAX + 16];
-    snprintf(probe, sizeof probe, "%s/link.frag", c->sdk_shader_dir);
-    openpete_mod_glsl_include_init(&c->inc, probe, sdk_dir);
     set_add_words(&c->builtin, k_keywords);
     set_add_words(&c->builtin, k_builtin_fns);
     add_type_names(&c->builtin);
     return c;
+}
+
+/** @brief Fill the compile input of a fragment text whose includes resolve in the context's SDK shader directory, then in the directory of a path.
+ *
+ * @param in The input.
+ * @param ctx The context.
+ * @param text The text; must outlive the input.
+ * @param path The path; NULL for a text that is no file's, whose own directory is the SDK's.
+ * @param preamble The preamble, or NULL. */
+static void link_input(openpete_mod_glsl_input_t* in, const openpete_mod_link_ctx_t* ctx, const char* text,
+                       const char* path, const char* preamble) {
+    openpete_mod_glsl_input_init(in, text, OPENPETE_MOD_GLSL_STAGE_FRAG, path ? NULL : ctx->sdk_shader_dir,
+                                 path ? path : "link.frag", "");
+    snprintf(in->sdk_shader_dir, sizeof in->sdk_shader_dir, "%s", ctx->sdk_shader_dir);
+    in->preamble = preamble;
 }
 
 void openpete_mod_link_ctx_free(openpete_mod_link_ctx_t* ctx) {
@@ -530,9 +443,9 @@ static int header_build(openpete_mod_link_ctx_t* ctx, int contract, int profile,
     snprintf(src, sizeof src,
              "#version 450\n#extension GL_GOOGLE_include_directive : require\n#include \"%s\"\n",
              k_contract_header[contract]);
-    char* pre = openpete_mod_glsl_preprocess(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &ctx->inc,
-                                             openpete_mod_link_profile_preamble(contract, profile),
-                                             "/dev/null", NULL);
+    openpete_mod_glsl_input_t in;
+    link_input(&in, ctx, src, NULL, openpete_mod_link_profile_preamble(contract, profile));
+    char* pre = openpete_mod_glsl_preprocess(&in, "/dev/null", NULL);
     toks_t tk = { NULL, 0, 0 };
     int state = -1;
     if (pre && tokenise(pre, &tk) == 0) {
@@ -800,7 +713,8 @@ typedef struct {
     const strset_t* builtin;
     const strset_t* header;
     sbuf_t*         out;
-    int  k;                 /* the case index: the m<k>_ prefix and the block names */
+    const char*     prefix; /* what a prefixed identifier begins with         */
+    int  k;                 /* the case index in the block names              */
     int  brace, paren, bracket;
     int  layout_paren;      /* paren depth of an open layout( ... ), 0 none   */
     int  attr_bracket;      /* bracket depth of an open [[ ... ]] attribute, 0 none */
@@ -820,7 +734,7 @@ static void emit_general(walk_t* w, const tok_t* t) {
     const int keep = !tok_is(t, "op_material") &&
                      (set_has(w->builtin, t->s, t->len) || set_has(w->header, t->s, t->len) ||
                       (t->len > 3 && memcmp(t->s, "gl_", 3) == 0));
-    if (!keep) sb_fmt(w->out, "m%d_", w->k, 0);
+    if (!keep) sb_str(w->out, w->prefix);
     sb_put(w->out, t->s, t->len);
 }
 
@@ -936,6 +850,8 @@ static int emit_member(openpete_mod_link_ctx_t* ctx, const openpete_mod_link_mem
     if (tokenise(m->text, &tk) != 0) { free(tk.v); return -1; }
     scan_t sc;
     scan_member(&tk, &sc);
+    char prefix[16];
+    snprintf(prefix, sizeof prefix, "m%d_", k);
     walk_t w;
     memset(&w, 0, sizeof w);
     w.tk = &tk;
@@ -943,6 +859,7 @@ static int emit_member(openpete_mod_link_ctx_t* ctx, const openpete_mod_link_mem
     w.builtin = &ctx->builtin;
     w.header = header;
     w.out = out;
+    w.prefix = prefix;
     w.k = k;
     for (int i = 0; i < tk.n; i++) {
         if (i == sc.blk_start) {
@@ -955,6 +872,34 @@ static int emit_member(openpete_mod_link_ctx_t* ctx, const openpete_mod_link_mem
     set_free(&sc.fields);
     free(tk.v);
     return 0;
+}
+
+int openpete_mod_link_glsl_name(const openpete_mod_link_ctx_t* ctx, const char* s, size_t len) {
+    return set_has(&ctx->builtin, s, len);
+}
+
+char* openpete_mod_link_prefix(const openpete_mod_link_ctx_t* ctx, const char* text, const char* prefix,
+                               const char* keep) {
+    toks_t tk;
+    if (tokenise(text, &tk) != 0) { free(tk.v); return NULL; }
+    strset_t keep_set = { NULL, 0, 0 };
+    set_add_words(&keep_set, keep);
+    sbuf_t out = { NULL, 0, 0, 0 };
+    scan_t sc;
+    memset(&sc, 0, sizeof sc);
+    sc.blk_start = sc.blk_end = sc.blk_open = sc.blk_close = sc.inst = -1;
+    walk_t w;
+    memset(&w, 0, sizeof w);
+    w.tk = &tk;
+    w.sc = &sc;
+    w.builtin = &ctx->builtin;
+    w.header = &keep_set;
+    w.out = &out;
+    w.prefix = prefix;
+    for (int i = 0; i < tk.n; i++) emit_tok(&w, &tk.v[i]);
+    set_free(&keep_set);
+    free(tk.v);
+    return sb_take(&out);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1071,8 +1016,9 @@ static size_t module_compile(openpete_mod_link_ctx_t* ctx, const char* text, con
                              openpete_mod_link_compile_fn compile, void* user,
                              const char* log_path, uint32_t** words) {
     if (compile) return compile(user, text, preamble, log_path, words);
-    return openpete_mod_glsl_compile(text, OPENPETE_MOD_GLSL_STAGE_FRAG, &ctx->inc, preamble,
-                                     log_path, words);
+    openpete_mod_glsl_input_t in;
+    link_input(&in, ctx, text, NULL, preamble);
+    return openpete_mod_glsl_compile(&in, NULL, log_path, words);
 }
 
 /** @brief Run the constant-table move on a combined module unless OPENPETE_MOD_SPV_CDATA is 0; a module the rewrite rejects keeps its tables. */
@@ -1140,7 +1086,7 @@ int openpete_mod_link_build_compile(openpete_mod_link_ctx_t* ctx, int contract, 
     return rc;
 }
 
-/** @brief Refuse a compiled combined module that declares Float64 or whose op_material reaches a discard, else move its constant tables.
+/** @brief Refuse a compiled combined module that declares Float64 or whose op_material reaches a discard, else move its constant tables and read whether it keeps the alpha.
  *
  * @return 0, or -1 when refused. */
 static int build_compile_post(openpete_mod_link_module_t* out) {
@@ -1155,6 +1101,7 @@ static int build_compile_post(openpete_mod_link_module_t* out) {
         return -1;
     }
     module_move_tables(out);
+    out->alpha_kept = openpete_mod_spv_alpha_kept(out->spv, out->words, OPENPETE_MOD_SPV_MATERIAL_FN, NULL);
     return 0;
 }
 
@@ -1223,11 +1170,9 @@ static int member_text(openpete_mod_link_ctx_t* ctx, const char* src, const char
     char preamble[256];
     const char* prof = openpete_mod_link_profile_preamble(m->contract, m->profile);
     snprintf(preamble, sizeof preamble, "%s%s", k_contract_guard[m->contract], prof ? prof : "");
-    openpete_mod_glsl_include_t inc;
-    openpete_mod_glsl_include_init(&inc, src_path, "");
-    snprintf(inc.sdk_shader_dir, sizeof inc.sdk_shader_dir, "%s", ctx->sdk_shader_dir);
-    char* pre = openpete_mod_glsl_preprocess(src, OPENPETE_MOD_GLSL_STAGE_FRAG, &inc, preamble,
-                                             log_path, NULL);
+    openpete_mod_glsl_input_t in;
+    link_input(&in, ctx, src, src_path, preamble);
+    char* pre = openpete_mod_glsl_preprocess(&in, log_path, NULL);
     if (!pre) return -1;
     sbuf_t body = { NULL, 0, 0, 0 }, exts = { NULL, 0, 0, 0 };
     split_member(pre, &body, &exts);

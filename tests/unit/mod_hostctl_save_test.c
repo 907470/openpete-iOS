@@ -11,13 +11,15 @@
  * and a host key past the registry. Last, every row of the registry that can be
  * saved takes values below, on, between and above its bounds under a mod's
  * write. Each file is read by the option parser too, which must refuse nothing
- * in it. The registry's host and renderer setters are stubs
+ * in it. The level-of-detail and fog values are read by every reader under
+ * their present word and their former one, and written under the present one. The registry's host and renderer setters are stubs
  * (knob_registry_stubs.c). */
 #include "../../core/mods/mod_host_control.c"
 #include "openpete_config.h"
 #include "openpete_menu.h"
 #include "openpete_native_render.h"
 #include "openpete_settings_save.h"
+#include "openpete_texture_filter.h"
 #include "../../core/config/config_schema.h"
 
 /* ---- stubs: the mod records and the dispatch site ------------------------ */
@@ -79,15 +81,16 @@ static int  s_bad;
 /** @brief Report a step that failed and return 1. */
 static int fail(const char* what) { printf("  FAIL %s\n", what); return 1; }
 
+static openpete_options_t s_opts;   /* what the last restart read */
+
 /** @brief Parse the config file as the next start does, a refused value failing the parse, and return the parser's exit code. */
 static int restart_rc(void) {
-    static openpete_options_t opts;
     char* argv[4] = { (char*)"openpete", (char*)"--config", s_path, NULL };
     openpete_config_reset();
     openpete_config_set_game_id("spyro-1");
-    openpete_options_init(&opts);
+    openpete_options_init(&s_opts);
     openpete_options_set_strict(1);
-    return openpete_options_parse(&opts, 3, argv);
+    return openpete_options_parse(&s_opts, 3, argv);
 }
 
 /** @brief Read the config file as the next start does and return the number it gives an option, or -1 for none. */
@@ -502,6 +505,153 @@ static void case_typed(void) OP_REQUIRES(sim) {
     printf("  typed: %d rows, %d files\n", rows, files);
 }
 
+/** @brief Parse argv as a start does and return the parser's exit code, refusing instead of warning on a bad config value. */
+static int words_parse(openpete_options_t* o, int argc, char** argv) {
+    openpete_config_reset();
+    openpete_config_set_game_id("spyro-1");
+    openpete_options_init(o);
+    openpete_options_set_strict(1);
+    return openpete_options_parse(o, argc, argv);
+}
+
+/** @brief Write a config file, parse it and report whether both level-of-detail and fog mode came out as the game's own. */
+static int words_from_file(const char* body) {
+    FILE* f = fopen(s_path, "wb");
+    if (f) { fputs(body, f); fclose(f); }
+    openpete_options_t o;
+    char* argv[4] = { (char*)"openpete", (char*)"--config", s_path, NULL };
+    return words_parse(&o, 3, argv) == OPENPETE_EXIT_OK && o.lod == OPENPETE_LOD_ORIGINAL &&
+           o.fog_mode == OPENPETE_FOG_ORIGINAL;
+}
+
+/** @brief Count one check of case_words and report it when it failed. */
+static void words_check(const char* what, const char* word, int ok) {
+    if (ok) return;
+    s_bad++;
+    printf("  FAIL %s: %s\n", word, what);
+}
+
+/** @brief A mod's write of a row by @p word is taken, the row reads back "classic", and the mod is offered no other spelling. */
+static void words_mod(const char* row, const char* word) OP_REQUIRES(sim) {
+    const openpete_mod_hc_t h = openpete_mods_hc_find(&s_a, row);
+    words_check("a mod's write", word, openpete_mods_hc_set_str(&s_a, h, word) == 0);
+    (void)knob_queue_drain();
+    char got[32] = "";
+    (void)openpete_mods_hc_get_str(&s_a, h, got, sizeof got);
+    words_check("a mod's read", word, !strcmp(got, "classic"));
+    int offered = 0;
+    for (int i = 0; openpete_mods_hc_token(&s_a, h, i, got, sizeof got) >= 0; i++) {
+        offered += !strcmp(got, "classic");
+        words_check("the former word is offered", word, strcmp(got, "original") != 0);
+    }
+    words_check("the word is offered once", word, offered == 1);
+}
+
+/** @brief A zone saved with @p word is written back with "classic" by a save of another row, and the comment above it stays. */
+static void words_saved(const char* word) OP_REQUIRES(sim) {
+    char body[256];
+    snprintf(body, sizeof body, "# the original\n# >>> openpete managed settings - written by the in-game menus <<<\n"
+             "[saved]\nlod = \"%s\"\nfog = \"%s\"\n", word, word);
+    words_check("[saved] is read", word, words_from_file(body));
+    const char* held = openpete_config_saved_knob("fog");
+    words_check("the saved table", word, held && !strcmp(held, "classic"));
+    words_check("the save", word, openpete_config_save_knob("ssaa", "2") == 0 && openpete_config_save_flush() == 0);
+    char out[1024] = "";
+    FILE* f = fopen(s_path, "rb");
+    if (f) { out[fread(out, 1, sizeof out - 1, f)] = '\0'; fclose(f); }
+    words_check("the zone written back", word, strstr(out, "lod = \"classic\"") && strstr(out, "fog = \"classic\""));
+    words_check("the former word is written", word, !strstr(out, "\"original\""));
+    words_check("the line above the zone", word, !strncmp(out, "# the original\n", 15));
+}
+
+/** @brief Typed flags take @p word, and the args file of a recording made with them names the value "classic". */
+static void words_typed(const char* word) {
+    openpete_options_t o;
+    char movie[] = "words.bk2";
+    char* argv[] = { (char*)"openpete", (char*)"--no-config", (char*)"--lod", (char*)word, (char*)"--fog",
+                     (char*)word, (char*)"--bk2-record", movie, NULL };
+    words_check("typed", word, words_parse(&o, 8, argv) == OPENPETE_EXIT_OK && o.lod == OPENPETE_LOD_ORIGINAL &&
+                                   o.fog_mode == OPENPETE_FOG_ORIGINAL);
+    words_check("a recording's args file", word,
+                o.bk2_record_args && strstr(o.bk2_record_args, "--lod classic --fog classic"));
+}
+
+/** @brief Every reader of the LOD and fog values takes "classic" and its former spelling "original", and every writer writes "classic". */
+static void case_words(void) OP_REQUIRES(sim) {
+    static const char* const words[] = { "classic", "original" };
+    for (int i = 0; i < 2; i++) {
+        const char* w = words[i];
+        char body[256];
+        session_start();
+        words_typed(w);
+        snprintf(body, sizeof body, "lod = \"%s\"\nfog = \"%s\"\n", w, w);
+        words_check("a key", w, words_from_file(body));
+        snprintf(body, sizeof body, "[args]\n\"--lod\" = \"%s\"\n\"--fog\" = \"%s\"\n", w, w);
+        words_check("an [args] entry", w, words_from_file(body));
+        words_saved(w);
+        session_start();
+        words_mod("lod", w);
+        words_mod("fog", w);
+    }
+    char now[32] = "";
+    words_check("the row's default", "classic", !strcmp(knob_registry_find("lod")->def_str, "classic"));
+    (void)knob_config_value_str(knob_registry_find("lod"), now, sizeof now);
+    words_check("the row's saved spelling", "classic", !strcmp(now, "classic"));
+    openpete_mods_hc_on_disable(&s_a);
+    (void)knob_queue_drain();
+}
+
+/** @brief Check what the texture filter row reads, and what the next start reads from the file. */
+static void filter_expect(const char* what, const char* row, const char* file) {
+    char now[KNOB_STR_MAX];
+    const knob_desc_t* k = knob_registry_find("texture_filter");
+    k->get_str(k, now, sizeof now);
+    if (openpete_texture_filter_mod_of(now) ? strcmp(now, row) : strcmp(row, now)) {
+        s_bad++;
+        printf("  FAIL %s: the row reads %s, want %s\n", what, now, row);
+    }
+    openpete_settings_save_mark("texture_filter");
+    (void)openpete_settings_save_flush("test");
+    const int rc = restart_rc();
+    const char* got = s_opts.texture_filter_mod ? s_opts.texture_filter_mod
+                      : s_opts.texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR ? "bilinear" : "nearest";
+    if (rc == OPENPETE_EXIT_OK && strcmp(got, file) == 0) return;
+    s_bad++;
+    printf("  FAIL %s: the file gives %s (rc %d), want %s\n", what, got, rc, file);
+}
+
+/** @brief Queue a mod's write of the texture filter and drain it. */
+static void filter_write(openpete_mod_t* m, const char* v) OP_REQUIRES(sim) {
+    if (openpete_mods_hc_set_str(m, openpete_mods_hc_find(m, "texture_filter"), v) != 0) s_bad += fail("a mod's texture filter");
+    iteration();
+}
+
+/** @brief A player's texture filter is a mod whose id reads as a number, a list or a remark: the file keeps it, also under two mods' writes, and the row returns to it whichever mod goes first. */
+static void case_filter(void) OP_REQUIRES(sim) {
+    static const char* const k_ids[] = { "mod:01", "mod:(soft)", "mod:a,b", "mod:a#b", "mod:it's", "bilinear" };
+    knob_desc_t* k = knob_registry_find("texture_filter");
+    char mod[16], own[KNOB_STR_MAX];
+    for (size_t i = 0; i < 2 * sizeof k_ids / sizeof k_ids[0]; i++) {
+        const char* mine = k_ids[i / 2];
+        openpete_mod_t* first = i % 2 ? &s_a : &s_b;
+        openpete_mod_t* last = i % 2 ? &s_b : &s_a;
+        session_start();
+        if (openpete_mods_hc_set_by(k, mod, sizeof mod, own, sizeof own)) s_bad += fail("the row is a mod's before any wrote it");
+        if (knob_request_str(k, mine, knob_writer(KNOB_WRITER_MENU)) != 0) s_bad += fail("the player's texture filter");
+        iteration();
+        filter_expect("filter: the player's", mine, mine);
+        filter_write(&s_a, "mod:a");
+        filter_write(&s_b, "mod:b");
+        filter_expect("filter: under two mods'", "mod:b", mine);
+        if (!openpete_mods_hc_set_by(k, mod, sizeof mod, own, sizeof own) || strcmp(mod, "b") || strcmp(own, mine)) s_bad += fail("who set the row, and the player's own");
+        openpete_mods_hc_on_disable(first); iteration();
+        filter_expect("filter: one mod off", last == &s_a ? "mod:a" : "mod:b", mine);
+        openpete_mods_hc_on_disable(last); iteration();
+        filter_expect("filter: both off", mine, mine);
+        if (openpete_mods_hc_set_by(k, mod, sizeof mod, own, sizeof own)) s_bad += fail("the row is a mod's after both went off");
+    }
+}
+
 /** @brief Run every case on a thread that stands in for the host loop's, which drains the request queue. */
 static int cases_main(void* p) {
     (void)p;
@@ -519,6 +669,8 @@ static int cases_main(void* p) {
     case_back();
     case_key();
     case_registry();
+    case_words();
+    case_filter();
     return 0;
 }
 
@@ -530,6 +682,6 @@ int main(void) {
     if (!t) return fail("no thread for the cases");
     SDL_WaitThread(t, NULL);
     remove(s_path);
-    printf("mod_hostctl_save_test: %s, %d faults in 55 runs\n", s_bad ? "FAIL" : "PASS", s_bad);
+    printf("mod_hostctl_save_test: %s, %d faults in 56 runs\n", s_bad ? "FAIL" : "PASS", s_bad);
     return s_bad != 0;
 }

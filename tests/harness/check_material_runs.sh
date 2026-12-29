@@ -34,19 +34,32 @@
 #            the material is compiled; the filter goes on after that
 # and one ships the module include compiled, without its source, and only loads:
 #   prebuilt the log names it as a material the filter does not reach
+# Four at nearest on Spyro alone, of a material with specialization constants
+# whose ids its contract does not declare, though engine stages do:
+#   ids      magenta where one of them lost its default
+#   ids-pre  the same as a prebuilt module, without its source
+#   ids-none the same material without the constants
+#   ids-lost the control: magenta everywhere
+# Six more of it, bilinear: ids-on, ids-pre-on (a prebuilt stays unfiltered) and
+# none-on on Spyro; ids-ter, none-ter and lost-ter on the terrain of the cache.
+# The engine compiles the filter into one module with the material's source there,
+# where an id that both declare is an error.
 # Pass: hard bilinear equals hard nearest but for the last bit of a weighted
 # mean (at most MAXROUND pixels, by one level); global nearest equals inside
 # nearest; global bilinear equals exact bilinear; no pixel of nan bilinear is
 # brighter than its material can make it, but for those that nearest shows so
 # too, where no terrain lies, and no more of them are black than at nearest;
 # below marks no pixel; include's filtered module is refused, since it would hold
-# the edited text beside a nearest one of the text before (the log's warning).
+# the edited text beside a nearest one of the text before (the log's warning);
+# ids, ids-pre and ids-pre-on equal ids-none, ids-on equals none-on and ids-ter
+# none-ter.
 # Engagement: soft differs from hard nearest by more than
 # one level on at least MINEDGE pixels, so his faces are filtered; the stripes
 # cover at least a twentieth of the picture; nan at nearest
 # blackens at least 100 pixels texel shows; edge and texel0 mark at least
 # MINBELOW pixels each, so faces whose taps can lie below 0 are in view and a
-# marked run shows.
+# marked run shows; ids-lost differs from ids-none, none-on from
+# ids-none and lost-ter from none-ter on at least MINEDGE pixels.
 #
 # Usage: tests/harness/check_material_runs.sh [--game spyro-1] [--out DIR]
 # Exit: 0 pass, 1 failures, 64 skip (no binary, disc or PIL, or another game).
@@ -76,8 +89,25 @@ mkdir -p "$WORK"
 [ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"; op_sandbox_cleanup' EXIT
 fail=0
 
-# leg <tag> <shader> <params.x> <filter> [paths]: one capture at $WORK/<tag>-vk.png, its log beside it. The terrain's
+# module_of <mod dir> <shader>: the stock module in the mod's compile cache, 16 digits after the shader's name.
+module_of() {
+    local -a at=("$1/.build/shaders/shaders_$2.frag."????????????????.spv)
+    [ ${#at[@]} = 1 ] && [ -e "${at[0]}" ] || { echo "[matruns] ERROR: ${#at[@]} modules for $2 in $1" >&2; return 1; }
+    printf '%s\n' "${at[0]}"
+}
+# as_prebuilt <shaders dir> <shader>: its source replaced by the module the leg "ids" compiled, with prebuilt_leg's sidecar, which any material's
+# module takes.
+as_prebuilt() {
+    rm -f "${1:?}/$2.frag"
+    cp "$(module_of "$WORK/mods-ids/mat-fx-runs" "$2")" "$1/$2.frag.spv"
+    cp "$WORK/mods-prebuilt/mat-fx-runs/shaders/hard.frag.spv.ihash" "$1/$2.frag.spv.ihash"
+}
+# without_ids <shaders dir> <shader>: its specialization constants turned into plain ones.
+without_ids() { sed -i 's/^layout(constant_id = [0-9]*) //' "$1/$2.frag"; }
+
+# leg <tag> <shader> <params.x> <filter> [paths] [edit]: one capture at $WORK/<tag>-vk.png, its log beside it. The terrain's
 # material, or Spyro's for below.frag and when paths, the ones drawn, are named; under the filter his module is the filtered twin.
+# edit, a function above, changes the shader before the run.
 leg() {
     local tag="$1" md="$WORK/mods-$1" channel=terrain module=terrain
     local -a view=(--freecam-pose "pos=(84992, 45582, 9948) yaw=1024 pitch=160" --lod extended --render-paths terrain)
@@ -91,6 +121,7 @@ leg() {
     rm -rf "${md:?}/mat-fx-runs/.build"
     echo mat-fx-runs > "$md/enabled.txt"
     sed -i "s#^frag .*#frag    = \"shaders/$2.frag\"#; s#^channel .*#channel = \"$channel\"#; s#^params .*#params  = [$3.0, 0.0, 0.0, 0.0]#" "$md/mat-fx-runs/mod.toml"
+    [ "${6:-}" = "" ] || "$6" "$md/mat-fx-runs/shaders" "$2"
     rm -f "$WORK/$tag-vk.png" "$WORK/$tag.log"
     local -a PG_CAPTURE_ENV=(OPENPETE_TERRAIN_CACHE_FORCE=1 "OPENPETE_PIPELINE_LIBRARY=${OPENPETE_PIPELINE_LIBRARY:-0}")
     local PG_CAPTURE_TIMEOUT=900
@@ -99,7 +130,10 @@ leg() {
         --skip-to-level artisans "${view[@]}" --screenshot-native-only --screenshot-on-frame 1900 \
         --screenshot-output "$WORK/$tag.png" --frame-limit 1910 \
         || { echo "[matruns] FAIL: $tag: run failed (log $WORK/$tag.log)"; fail=1; return; }
-    if ! grep -q "mat-fx-runs: .*$2.frag${module:+.$module} compiled" "$WORK/$tag.log"; then
+    if [ "${6:-}" = as_prebuilt ]; then
+        grep -qa "$2.frag: prebuilt .spv accepted" "$WORK/$tag.log" \
+            || { echo "[matruns] FAIL: $tag: the prebuilt module was not accepted"; fail=1; }
+    elif ! grep -q "mat-fx-runs: .*$2.frag${module:+.$module} compiled" "$WORK/$tag.log"; then
         echo "[matruns] FAIL: $tag: the material's $module module did not compile"; fail=1
     fi
 }
@@ -132,7 +166,7 @@ include_leg() {
     rm -f "$log"
     # Beside the run: the edit follows the last of the four modules the material compiles.
     ( for _ in $(seq 6000); do
-          [ -e "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.actor.hash" ] && { echo "// edited" >> "$sh/body.glsl"; exit; }
+          compgen -G "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.actor.*.hash" >/dev/null && { echo "// edited" >> "$sh/body.glsl"; exit; }
           sleep 0.05
       done ) &
     pid=$!
@@ -155,27 +189,28 @@ include_leg() {
 }
 include_leg
 
-# prebuilt_leg: the plain module include compiled, as a mod ships one: beside a missing source, with the interface hash
-# (mod_shader_stamp.c openpete_mod_shader_interface_hash).
+# prebuilt_run <log> <mods dir>: a short run with the prebuilt module.
+prebuilt_run() {
+    rm -f "$1"
+    local PG_CAPTURE_TIMEOUT=300
+    pg_capture "$1" "" -- --mute 1 --vibration 0 --no-card --mods-dir "$2" --frame-limit 60 \
+        || { echo "[matruns] FAIL: prebuilt: run failed (log $1)"; fail=1; }
+}
+# prebuilt_leg: the plain module include compiled, as a mod ships one: beside a missing source, with the interface hash the
+# engine names when it refuses the module without one.
 prebuilt_leg() {
-    local log="$WORK/prebuilt.log" md="$WORK/mods-prebuilt" sh
+    local log="$WORK/prebuilt.log" bare="$WORK/prebuilt-bare.log" md="$WORK/mods-prebuilt" sh
     rm -rf "${md:?}"
     cp -r "$WORK/mods-include" "$md"
     sh="$md/mat-fx-runs/shaders"
-    mv "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.spv" "$sh/hard.frag.spv"
+    mv "$(module_of "$md/mat-fx-runs" hard)" "$sh/hard.frag.spv"
     rm -rf "${md:?}/mat-fx-runs/.build" "${sh:?}/hard.frag"
-    python3 - "$(dirname "$PG_BIN")/sdk/shaders" "$sh/hard.frag.spv.ihash" <<'PY'
-import hashlib, os, re, struct, sys
-api = int(re.search(r"define OPENPETE_MOD_API_VERSION (\d+)", open("core/include/openpete_mod_api.h").read())[1])
-h = hashlib.sha256(struct.pack("<I", api))
-for n in sorted(f for f in os.listdir(sys.argv[1]) if f.endswith(".glsl")):
-    h.update(n.encode() + b"\0" + open(f"{sys.argv[1]}/{n}", "rb").read())
-open(sys.argv[2], "w").write(h.hexdigest() + "\n")
-PY
-    rm -f "$log"
-    local PG_CAPTURE_TIMEOUT=300
-    pg_capture "$log" "" -- --mute 1 --vibration 0 --no-card --mods-dir "$md" --frame-limit 60 \
-        || { echo "[matruns] FAIL: prebuilt: run failed (log $log)"; fail=1; }
+    prebuilt_run "$bare" "$md"
+    if grep -qa 'hard.frag: prebuilt .spv accepted' "$bare"; then
+        echo "[matruns] FAIL: prebuilt: the module was accepted without a sidecar (log $bare)"; fail=1
+    fi
+    grep -aoE "shaders/hard.frag: no source .* hash for it is [0-9a-f]{64}" "$bare" | sed 's/.* //;q' >"$sh/hard.frag.spv.ihash"
+    prebuilt_run "$log" "$md"
     if ! grep -qa 'hard.frag: prebuilt .spv accepted' "$log"; then
         echo "[matruns] FAIL: VACUOUS: prebuilt: the module was not accepted (log $log)"; fail=1
     elif ! grep -qa 'material with prebuilt frag shaders/hard.frag: the texture filter does not reach it' "$log"; then
@@ -185,6 +220,16 @@ PY
     fi
 }
 prebuilt_leg
+leg ids        ids 0 nearest spyro
+leg ids-pre    ids 0 nearest spyro as_prebuilt
+leg ids-none   ids 0 nearest spyro without_ids
+leg ids-lost   ids 1 nearest spyro
+leg ids-on     ids 0 bilinear spyro
+leg ids-pre-on ids 0 bilinear spyro as_prebuilt
+leg none-on    ids 0 bilinear spyro without_ids
+leg ids-ter    ids 0 bilinear
+leg none-ter   ids 0 bilinear "" without_ids
+leg lost-ter   ids 1 bilinear
 [ "$fail" = 0 ] || { echo "[matruns] $GAME FAIL"; exit 1; }
 
 python3 - "$WORK" "$MINEDGE" "$MAXROUND" "$MINBELOW" <<'PY' || fail=1
@@ -208,6 +253,12 @@ def equal(a, b, what, most=0):
 equal("hard-on", "hard-off", "Spyro from the texel at op_uv_exact(), filter on against off", most)
 equal("global-off", "inside-off", "a global from op_uv() against op_uv(), filter off")
 equal("global-on", "exact-on", "a global from op_uv() against op_uv_exact(), filter on")
+for k, none in (("ids", "ids-none"), ("ids-pre", "ids-none"), ("ids-pre-on", "ids-none"), ("ids-on", "none-on"), ("ids-ter", "none-ter")):
+    equal(k, none, f"a material's own constants against none, {k}")
+lost = [int((d(a, b) > least).sum()) for a, b, least in (("ids-lost", "ids-none", 32), ("lost-ter", "none-ter", 32), ("none-on", "ids-none", 1))]
+print(f"[matruns]   controls, a constant that lost its default on Spyro and on the terrain, and the filter: {lost} px differ (engagement, at least {edge} each)")
+if min(lost) < edge:
+    print("[matruns] FAIL: VACUOUS: the material of the constants drew nothing"); bad = True
 d("nan-on", "nan-off"), d("inside-off", "texel-off")
 bright = {k: im[k].max(axis=2) > 0.6 * 255 + 1 for k in ("nan-on", "nan-off")}
 over, none = int((bright["nan-on"] & ~bright["nan-off"]).sum()), int(bright["nan-off"].sum())

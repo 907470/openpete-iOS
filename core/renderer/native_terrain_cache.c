@@ -2,6 +2,7 @@
  * core side. See openpete_terrain_cache.h for the contract. */
 
 #include "rhi.h"
+#include "openpete_log.h"
 #include "openpete_env_rows.h"
 #include "openpete_terrain_cache.h"
 #include "openpete_mods.h"   /* terrain material buckets + their pipelines */
@@ -11,6 +12,7 @@
 #include "openpete_time.h"            /* op_now: the growth event timings */
 #include "openpete_tile_census.h"     /* tc_tri_in_view: the near-cut census's view test */
 #include "openpete_profile.h"         /* OP_PROF_SCOPE: the device service's parts */
+#include "nr/nr_filter.h"             /* the terrain's texel filter */
 #include "shaders/terrain_variant.glsl" /* the variant select's terms, shared with terrain.vert */
 #include <SDL3/SDL.h>                 /* the neighbour table's publish lock */
 
@@ -444,6 +446,7 @@ static struct {
     uint64_t      cen_presents, cen_verts, cen_verts_whole, cen_draws;
     uint32_t      cen_nolist;         /* draws of a state with no range list  */
     int           draw_open;
+    int           colour;       /* the open pass shades texels: not a depth or key pass */
     int  sel_src;      /* 0 closed, 1 scene ring, 2 live, 3 staged */          /* frame_select verdict for this present */
     uint64_t      ubo_flush_serial;   /* rhi_frame_serial of the last UBO flush
                                        * for the CURRENT selection (0 = none).
@@ -938,8 +941,7 @@ static uint32_t tc_nbr_env(void)
 
 uint32_t openpete_tercache_nbr_mode(void)
 {
-    const int on = rhi_tex_filter() != RHI_TEX_FILTER_NEAREST || openpete_native_get_texture_filter() ||
-                   openpete_kept_world_draw();
+    const int on = rhi_tex_filter_terrain_wanted() || openpete_kept_world_draw();
     return on ? tc_nbr_env() : 0u;
 }
 
@@ -1844,8 +1846,7 @@ int openpete_tercache_init(rhi_device *dev, void (*batch)(int open))
         s_tc.bufs_max[a] = 1;
     }
     if (!ok) {
-        fprintf(stderr, "[ter-gpu] init failed (pipeline or arena alloc) - "
-                        "terrain cache disabled, CPU path stays\n");
+        OPL_WARN_F("ter-gpu", "init failed (pipeline or arena alloc): terrain cache disabled, CPU path stays");
         openpete_tercache_shutdown(dev);
         return 0;
     }
@@ -1861,8 +1862,7 @@ int openpete_tercache_init(rhi_device *dev, void (*batch)(int open))
     s_tc.ubo = rhi_create_ubo(dev, (uint32_t)TC_UBO_BLOCK, 2);
     if (!s_tc.ubo) return 0;
     if (tc_hd_make(dev, TC_HD_CAP0) != 0) {
-        fprintf(stderr, "[ter-gpu] init failed (fold table) - "
-                        "terrain cache disabled, CPU path stays\n");
+        OPL_WARN_F("ter-gpu", "init failed (fold table): terrain cache disabled, CPU path stays");
         openpete_tercache_shutdown(dev);
         return 0;
     }
@@ -1873,8 +1873,7 @@ int openpete_tercache_init(rhi_device *dev, void (*batch)(int open))
                                           sizeof(uint32_t));
     s_tc.shadow_cap = s_tc.prev_shadow ? s_tc.prev_cap : 0u;
     if (!st || !s_tc.prev_shadow || !s_tc.hd_dummy) {
-        fprintf(stderr, "[ter-gpu] init failed (record store or set-2 stand-in) - "
-                        "terrain cache disabled, CPU path stays\n");
+        OPL_WARN_F("ter-gpu", "init failed (record store or set-2 stand-in): terrain cache disabled, CPU path stays");
         openpete_tercache_shutdown(dev);
         return 0;
     }
@@ -2221,8 +2220,8 @@ static void tc_exhaust_warn(void)
     }
     if (!line[0]) return;
     s_tc.exhaust_warnings++;
-    fprintf(stderr, "[ter-gpu] warning: arena exhaustion at level %d:%s\n",
-            atomic_load_explicit(&s_tc.level_id, memory_order_relaxed), line);
+    OPL_WARN_F("ter-gpu", "arena exhaustion at level %d:%s",
+               atomic_load_explicit(&s_tc.level_id, memory_order_relaxed), line);
 }
 
 /** @brief Return the slot of the last buffer the allocator tries: the highest occupied slot that is not a source.
@@ -3076,8 +3075,7 @@ static void tc_store_fulfil(int retiring)
             atomic_fetch_add_explicit(&s_tc.retire_old_touches, 1u, memory_order_relaxed);
     }
     if (!s_tc.prev_new)
-        fprintf(stderr, "[ter-gpu] previous-tick store of %u units: allocation refused\n",
-                s_tc.prev_want);
+        OPL_WARN_F("ter-gpu", "previous-tick store of %u units: allocation refused", s_tc.prev_want);
     atomic_store_explicit(&s_tc.prev_done, 1, memory_order_release);
 }
 
@@ -3740,8 +3738,7 @@ static void tc_resize_fulfil(void)
         for (int a = 0; a < OPTC_ARENA_COUNT; a++) tc_pair_free(s_tc.dev, made[a]);
         if (!s_tc.rz_alloc_logged) {
             s_tc.rz_alloc_logged = 1;
-            fprintf(stderr, "[ter-gpu] arena replacement at level %d: allocation failed, "
-                            "the live buffers are sealed and consolidate\n", level);
+            OPL_WARN_F("ter-gpu", "arena replacement at level %d: allocation failed, the live buffers are sealed and consolidate", level);
         }
         return;
     }
@@ -4742,6 +4739,7 @@ static void tc_draw_arena(int arena, int pass_sel, const openpete_tercache_clip 
     tc_pc_fill(&pc, pass_sel, c);
     for (int b = 0, n = atomic_load_explicit(&a->n, memory_order_acquire); b < n; b++)
         tc_draw_buf(arena, b, &a->buf[b], &pc);
+    if (s_tc.colour) nr_filter_note_run((uint32_t)OP_CHAN_TERRAIN << 28, rhi_bound_tex_filter(s_tc.dev));
 }
 
 /** @brief Bind a variant pipeline and draw one arena with it.
@@ -5186,11 +5184,9 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
      * depth and key passes shade nothing, so they draw every face
      * regardless of class. */
     int buckets[OPENPETE_MATERIAL_TER_BUCKET_MAX];
-    const int bn = (which == OPTC_DRAW_PREPASS || which == OPTC_DRAW_PREPASS_DEPTH ||
-                    which == OPTC_DRAW_KEY)
-                       ? 0
-                       : openpete_mods_material_terrain_bucket_list(
-                             buckets, OPENPETE_MATERIAL_TER_BUCKET_MAX);
+    s_tc.colour = which != OPTC_DRAW_PREPASS && which != OPTC_DRAW_PREPASS_DEPTH && which != OPTC_DRAW_KEY;
+    const int bn = s_tc.colour ? openpete_mods_material_terrain_bucket_list(buckets, OPENPETE_MATERIAL_TER_BUCKET_MAX)
+                               : 0;
     tc_mat_pass_set(bn > 0 ? 0 : -1);
     s_tc_mat_stock = 0;
     s_tc_mat_passes = 0;
@@ -5871,7 +5867,7 @@ int openpete_tercache_preview_jobs(rhi_device *dev, int slot_contest, void *jobs
     rhi_pipeline_desc d[OPTC_PREVIEW_PIPES];
     tc_preview_descs(d);
     rhi_pipe_variant var = rhi_pipe_variant_current();
-    var.filter = RHI_TEX_FILTER_NEAREST;   /* the filters read a VRAM image of 1024 rows; the preview's has 512 */
+    var.tex = rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST);   /* the filters read a VRAM image of 1024 rows; the preview's has 512 */
     const uint32_t epoch = rhi_pipe_variant_epoch();
     for (int i = 0; i < OPTC_PREVIEW_PIPES; i++) {
         rhi_compile_job *j = rhi_compile_job_new(dev, &d[i], NULL, 0, NULL, 0, var, 0, epoch);

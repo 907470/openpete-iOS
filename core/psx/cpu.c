@@ -16,7 +16,7 @@
 #include "openpete_cdrom_mmio.h"
 #include "openpete_memcard.h"
 #include "openpete_log.h"
-#include "psx_runtime_internal.h"
+#include "psx_runtime_host.h"
 
 #include <stdint.h>
 #include <stdio.h>

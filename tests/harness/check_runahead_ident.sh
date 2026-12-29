@@ -250,7 +250,7 @@ sweep_leg() {
     PG_CAPTURE_ENV=(OPENPETE_SCENE_SIG=1 OPENPETE_SCENE_POS_SIG=1
                     OPENPETE_RA_CAM_COMMIT=0 OPENPETE_RA_REBASE=0
                     OPENPETE_INTERMEDIATE_PRE_ALPHA=0.25,0.75 OPENPETE_INTERMEDIATE_ALPHA=0.5
-                    "OPENPETE_LOOP_TRACE=$PWD/$pre.lt" ${ROW_ENV[@]+"${ROW_ENV[@]}"})
+                    "OPENPETE_LOOP_TRACE=$(realpath -m -- "$pre.lt")" ${ROW_ENV[@]+"${ROW_ENV[@]}"})
     PG_CAPTURE_TIMEOUT=1800
     pg_capture "$pre.log" "" -- \
         --renderer vk --mute 1 --aspect 4:3 --lod original --vsync 0 --bk2 "$movie" ${ROW_ARGS[@]+"${ROW_ARGS[@]}"} "$@" \

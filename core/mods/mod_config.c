@@ -20,6 +20,7 @@
 // A parse error never disables the mod: it logs, and every getter
 // returns its default (same posture as a missing file).
 
+#include "mod_config.h"
 #include "openpete_mods.h"
 #include "openpete_mod_api.h"
 #include "openpete_atomic_file.h"
@@ -48,10 +49,11 @@ typedef struct {
     char    s[CFG_STR_LEN];
 } cfg_entry_t;
 
-typedef struct {
-    const openpete_mod_t* mod;   /* slot owner (identity key) */
+struct openpete_mod_config {
+    const openpete_mod_t* mod;   /* slot owner (identity key); NULL for a table of its own */
     mod_fvec e;                  /* cfg_entry_t */
-} cfg_slot_t;
+};
+typedef struct openpete_mod_config cfg_slot_t;
 
 /* Chunked: a slot is keyed by its owner's address and its entry list
  * lives inside it, so a slot must not move once handed out. */
@@ -148,6 +150,30 @@ static void flatten(cfg_slot_t* s, const toml_table_t* tab,
     }
 }
 
+/** @brief Add the keys of a mod's config.toml to an empty slot.
+ * @param s The slot.
+ * @param mod_dir The mod's directory.
+ * @param log_tag The mod's log tag.
+ * @return 1 when the file was read, 0 when it is missing or does not parse. */
+static int slot_read(cfg_slot_t* s, const char* mod_dir, const char* log_tag) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/config.toml", mod_dir);
+    FILE* fp = fopen(path, "r");
+    if (!fp) return 0;   /* no config file: every getter returns defaults */
+
+    char errbuf[256];
+    toml_table_t* root = toml_parse_file(fp, errbuf, sizeof errbuf);
+    fclose(fp);
+    if (!root) {
+        OPL_ERROR_F(log_tag, "config.toml parse error: %s - all keys "
+                    "fall back to defaults", errbuf);
+        return 0;
+    }
+    flatten(s, root, "", log_tag);
+    toml_free(root);
+    return 1;
+}
+
 void openpete_mods_config_load(openpete_mod_t* mod, const char* mod_dir,
                                const char* log_tag) {
     cfg_slot_t* s = slot_of(mod, 1);
@@ -156,23 +182,24 @@ void openpete_mods_config_load(openpete_mod_t* mod, const char* mod_dir,
         return;
     }
     mod_fvec_clear(&s->e);   /* reload replaces (hot reload re-enters here) */
+    if (slot_read(s, mod_dir, log_tag))
+        OPL_INFO_F(log_tag, "config.toml: %d key(s) loaded", slot_keys(s));
+}
 
-    char path[1200];
-    snprintf(path, sizeof path, "%s/config.toml", mod_dir);
-    FILE* fp = fopen(path, "r");
-    if (!fp) return;   /* no config file: every getter returns defaults */
+openpete_mod_config_t* openpete_mod_config_read(const char* mod_dir, const char* log_tag) {
+    cfg_slot_t* s = (cfg_slot_t*)calloc(1, sizeof *s);
+    if (!s) return NULL;
+    mod_fvec_init(&s->e, sizeof(cfg_entry_t), CFG_KEYS_INIT, NULL, 0);
+    (void)slot_read(s, mod_dir, log_tag);
+    return s;
+}
 
-    char errbuf[256];
-    toml_table_t* root = toml_parse_file(fp, errbuf, sizeof errbuf);
-    fclose(fp);
-    if (!root) {
-        OPL_ERROR_F(log_tag, "config.toml parse error: %s - all keys "
-                    "fall back to defaults", errbuf);
-        return;
-    }
-    flatten(s, root, "", log_tag);
-    toml_free(root);
-    OPL_INFO_F(log_tag, "config.toml: %d key(s) loaded", slot_keys(s));
+const openpete_mod_config_t* openpete_mods_config_table(const struct openpete_mod* mod) { return slot_of(mod, 0); }
+
+void openpete_mod_config_free(openpete_mod_config_t* cfg) {
+    if (!cfg) return;
+    mod_fvec_free(&cfg->e);
+    free(cfg);
 }
 
 /** @brief Find a key in a slot.
@@ -187,21 +214,49 @@ static const cfg_entry_t* entry_in(const cfg_slot_t* s, const char* key) {
     return NULL;
 }
 
-/** @brief Find a mod's config entry by dotted key.
+/** @brief Find a key in a table that may be missing.
  *
- * @param self the mod; NULL yields NULL.
- * @param key the dotted key path; NULL yields NULL.
- * @return the entry, or NULL when the key or the mod's slot is absent. The
- *         pointer is valid until the mod's next config load. */
-static const cfg_entry_t* find(openpete_mod_t* self, const char* key) {
-    if (!self || !key) return NULL;
-    const cfg_slot_t* s = slot_of(self, 0);
-    return s ? entry_in(s, key) : NULL;
+ * @param cfg The table; NULL yields NULL.
+ * @param key The dotted key path; NULL yields NULL.
+ * @return The entry, or NULL. */
+static const cfg_entry_t* find(const openpete_mod_config_t* cfg, const char* key) {
+    return cfg && key ? entry_in(cfg, key) : NULL;
 }
+
+int openpete_mod_config_text(const openpete_mod_config_t* cfg, const char* key, char* out, size_t cap) {
+    const cfg_entry_t* e = find(cfg, key);
+    if (!e) return 0;
+    if (e->type == 's') snprintf(out, cap, "s %s", e->s);
+    else if (e->type == 'd') snprintf(out, cap, "d %.17g", e->d);
+    else snprintf(out, cap, "%c %lld", e->type, (long long)e->i);
+    return 1;
+}
+
+/** @brief Return a mod's slot, or NULL when the mod is NULL or has none. */
+static const cfg_slot_t* slot_read_of(const openpete_mod_t* self) { return self ? slot_of(self, 0) : NULL; }
 
 int openpete_mods_config_bool(openpete_mod_t* self, const char* key,
                               int def) {
-    const cfg_entry_t* e = find(self, key);
+    return openpete_mod_config_bool(slot_read_of(self), key, def);
+}
+
+int64_t openpete_mods_config_int(openpete_mod_t* self, const char* key,
+                                 int64_t def) {
+    return openpete_mod_config_int(slot_read_of(self), key, def);
+}
+
+double openpete_mods_config_float(openpete_mod_t* self, const char* key,
+                                  double def) {
+    return openpete_mod_config_float(slot_read_of(self), key, def);
+}
+
+int openpete_mods_config_str(openpete_mod_t* self, const char* key,
+                             const char* def, char* buf, int cap) {
+    return openpete_mod_config_str(slot_read_of(self), key, def, buf, cap);
+}
+
+int openpete_mod_config_bool(const openpete_mod_config_t* cfg, const char* key, int def) {
+    const cfg_entry_t* e = find(cfg, key);
     if (!e) return def;
     if (e->type == 'b' || e->type == 'i') return e->i != 0;
     OPL_WARN_F("mods", "config key \"%s\" is not a bool - default used",
@@ -209,9 +264,8 @@ int openpete_mods_config_bool(openpete_mod_t* self, const char* key,
     return def;
 }
 
-int64_t openpete_mods_config_int(openpete_mod_t* self, const char* key,
-                                 int64_t def) {
-    const cfg_entry_t* e = find(self, key);
+int64_t openpete_mod_config_int(const openpete_mod_config_t* cfg, const char* key, int64_t def) {
+    const cfg_entry_t* e = find(cfg, key);
     if (!e) return def;
     if (e->type == 'i' || e->type == 'b' || e->type == 'd') return e->i;
     OPL_WARN_F("mods", "config key \"%s\" is not a number - default used",
@@ -219,9 +273,8 @@ int64_t openpete_mods_config_int(openpete_mod_t* self, const char* key,
     return def;
 }
 
-double openpete_mods_config_float(openpete_mod_t* self, const char* key,
-                                  double def) {
-    const cfg_entry_t* e = find(self, key);
+double openpete_mod_config_float(const openpete_mod_config_t* cfg, const char* key, double def) {
+    const cfg_entry_t* e = find(cfg, key);
     if (!e) return def;
     if (e->type == 'd' || e->type == 'i' || e->type == 'b') return e->d;
     OPL_WARN_F("mods", "config key \"%s\" is not a number - default used",
@@ -229,10 +282,9 @@ double openpete_mods_config_float(openpete_mod_t* self, const char* key,
     return def;
 }
 
-int openpete_mods_config_str(openpete_mod_t* self, const char* key,
-                             const char* def, char* buf, int cap) {
+int openpete_mod_config_str(const openpete_mod_config_t* cfg, const char* key, const char* def, char* buf, int cap) {
     if (!buf || cap <= 0) return 0;
-    const cfg_entry_t* e = find(self, key);
+    const cfg_entry_t* e = find(cfg, key);
     if (e && e->type == 's') {
         snprintf(buf, (size_t)cap, "%s", e->s);
         return 1;

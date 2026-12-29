@@ -1687,7 +1687,6 @@ core/renderer/native_render.c	sync_vram_texture_locked	v_unverified	local	-
 core/renderer/native_render.c	sync_vram_texture_locked	v_verbose	local	-	
 core/renderer/native_render.c	sync_vram_texture_locked	vrow	local	-	
 core/renderer/native_render.c	terrain_key_readback_on	v	local	once	= -1, one filler, first reference tests it
-core/renderer/native_render.c	tex_mat_sort	slots	local	-	
 core/renderer/native_render.c	texsel_draw_forensics	pr	local	-	
 core/renderer/native_render.c	texsel_draw_forensics	s_ts2	local	-	
 core/renderer/native_render.c	thumb_cycle	s_due	local	-	
@@ -2005,7 +2004,6 @@ core/runtime/host_input_tick.c	-	s_synth_stage_mismatches	static	-
 core/runtime/host_input_tick.c	synth_pads_enabled	s_on	local	once	= -1, one filler, first reference tests it
 core/runtime/host_loop.c	-	g_skipSwapInterval	extern	-	
 core/runtime/host_loop.c	-	s_latch_order_warned	static	-	
-core/runtime/host_loop.c	-	s_modset_epoch	static	-	
 core/runtime/host_loop.c	-	s_vbl_stamp	static	-	
 core/runtime/host_loop.c	frame_limit_due	told	local	-	
 core/runtime/host_loop.c	sim_tick_prof_id	s_id	local	once	owed: declared with no form and no row before the new-global refusal
@@ -2096,14 +2094,11 @@ core/runtime/run.c	tick_scale_schedule_poll	s_next	local	-
 core/runtime/run_capture.c	-	s_cap	static	-	
 core/runtime/run_capture.c	vram_dump_leg	vram	local	-	
 core/runtime/run_internal.h	-	g_game	extern	-	
-core/runtime/runahead.c	-	s_ra	static	-	
 core/runtime/runahead.c	-	s_ra_adopted	extern	-	
 core/runtime/runahead.c	-	s_ra_pc_checked	extern	-	
 core/runtime/runahead.c	-	s_ra_pc_invalidated	extern	-	
 core/runtime/runahead.c	-	s_ra_pc_mismatches	extern	-	
 core/runtime/runahead.c	-	s_ra_save_ns	static	atomic	1 storing function(s), none reads it
-core/runtime/runahead.c	-	s_runahead_dirty	static	-	
-core/runtime/runahead.c	-	s_runahead_req	static	-	
 core/runtime/runahead.c	ra_pc_on	v	local	once	= -1, one filler, first reference tests it
 core/runtime/runahead.h	-	s_ra_deferred	extern	-	
 core/runtime/runahead.h	-	s_ra_left	extern	-	

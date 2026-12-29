@@ -743,15 +743,16 @@ static void emit_swtri(int i0,int i1,int i2, uint32_t c0,uint32_t c1,uint32_t c2
  * @return The pairs, valid past the next build; NULL when no filter wants them,
  *         the bytes have no host span or an allocation failed. */
 static const openpete_bound_pair* player_part_bounds(uint32_t fb, uint32_t len, int align, int nf) {
-    if (!openpete_bound_wanted()) return NULL;
+    const int reach = openpete_bound_wanted();
+    if (!reach) return NULL;
     const uint32_t span = ((4u + len + 3u) & ~3u) + (align == 2 ? 16u : 0u);
     const void* key = openpete_subtick_host_span(fb, span);
     if (!key || nf <= 0) return NULL;
-    const openpete_bound_pair* p = openpete_bound_store_find(fb, key, span);
+    const openpete_bound_pair* p = openpete_bound_store_find(fb, key, span, reach);
     openpete_bound_face* f = p ? NULL : malloc(sizeof *f * (size_t)nf);
     if (!f) return p;
     moby_bound_faces(s_face, nf, f);
-    p = openpete_bound_store_add(fb, key, span, f, nf);
+    p = openpete_bound_store_add(fb, key, span, f, nf, reach);
     free(f);
     return p;
 }

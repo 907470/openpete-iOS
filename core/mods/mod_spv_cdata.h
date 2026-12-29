@@ -41,12 +41,25 @@ extern "C" {
  * where the shader declared it. */
 #define OPENPETE_MOD_SPV_CDATA_MIN_BYTES 1024u
 
+/* The most tables one block takes; the rest stay where they are declared. */
+#define OPENPETE_MOD_SPV_CDATA_TABLES_MAX 64
+
+/* What went wrong with a module, below every count of tables. */
+#define OPENPETE_MOD_SPV_CDATA_MALFORMED (-1)
+#define OPENPETE_MOD_SPV_CDATA_NO_MEMORY (-2)
+
+/* One table's place in a block. */
+typedef struct { uint32_t at, len; } openpete_mod_spv_cdata_tab_t;
+
 /* What a rewrite moved: the block's bytes (malloc'd; NULL with len 0 when
- * nothing moved) and how many tables went into it. */
+ * nothing moved), how many tables went into it, and the place of each
+ * distinct one, by rising offset. tab lies in the memory of bytes. */
 typedef struct {
     uint8_t* bytes;
     size_t   len;
     int      tables;
+    const openpete_mod_spv_cdata_tab_t* tab;
+    int      tabs;
 } openpete_mod_spv_cdata_t;
 
 /** @brief Move every large run-time-indexed constant table of a SPIR-V module into the engine's storage block.
@@ -80,11 +93,35 @@ typedef struct {
  * @param out_n Receives its word count when a table moved.
  * @param data Receives the block's bytes and the table count; zeroed when
  *        nothing moved.
- * @return The number of tables moved (0 leaves the module as it was), or
- *         -1 for a malformed module or an allocation failure. */
+ * @return The number of tables moved (0 leaves the module as it was),
+ *         OPENPETE_MOD_SPV_CDATA_MALFORMED or OPENPETE_MOD_SPV_CDATA_NO_MEMORY. */
 int openpete_mod_spv_cdata_extract(const uint32_t* in, size_t n,
                                    uint32_t** out, size_t* out_n,
                                    openpete_mod_spv_cdata_t* data);
+
+/** @brief Move the tables a block holds already out of a module that was compiled from more text, each to the place it has in that block.
+ *
+ * The block is what openpete_mod_spv_cdata_extract made of the module without
+ * the added text, and is what the draw binds. A table is told by its bytes:
+ * of several with the same ones the last moves, with every variable that is
+ * filled from the same constant; the others stay where the module declares
+ * them, and so does each the block does not hold, one of the added text. A table of the block that the module has nowhere, or in no form
+ * that can move, is no fault: whatever stays draws the same.
+ * @param in The module words.
+ * @param n The word count.
+ * @param block The block.
+ * @param out Receives the rewritten module (malloc'd) when a table moved; untouched otherwise.
+ * @param out_n Receives its word count when a table moved.
+ * @return How many of the block's tables were found, OPENPETE_MOD_SPV_CDATA_MALFORMED or OPENPETE_MOD_SPV_CDATA_NO_MEMORY. */
+int openpete_mod_spv_cdata_extract_as(const uint32_t* in, size_t n, const openpete_mod_spv_cdata_t* block,
+                                      uint32_t** out, size_t* out_n);
+
+/** @brief Copy a block.
+ *
+ * @param to Receives the copy; free its bytes.
+ * @param from The block, or an empty one.
+ * @return 0, or -1 without memory; the copy is then empty. */
+int openpete_mod_spv_cdata_copy(openpete_mod_spv_cdata_t* to, const openpete_mod_spv_cdata_t* from);
 
 #ifdef __cplusplus
 }

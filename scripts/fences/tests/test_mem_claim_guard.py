@@ -58,6 +58,7 @@ class RefuseTest(unittest.TestCase):
                 'args=(--headless --no-config\n      --disc "$DISC")\n"$PG_BIN" "${args[@]}"\n',
                 'cmd=(env "${pre[@]}" "$BIN" --headless\n     --disc "$DISC")\n"${cmd[@]}" >"$log"\n',
                 'leg() {\n    "$PG_BIN" "$@" >"$log"\n}\nleg --headless\n',
+                f'python3 tools/run_to_its_end.py "$LOG" "$LIMIT" \\\n    "$PG_BIN" {ARGS}\n',
                 '"$PG_BIN" --ingest "$CUE" --frame-limit 1\n',
                 '"$PG_BIN" --bug-report-replay "$ZIP"\n'):
             self.assertEqual(len(shell(text)), 1, text)

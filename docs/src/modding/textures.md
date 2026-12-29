@@ -150,7 +150,7 @@ colours:
 
 | `--fog` | An own-textured terrain face |
 |---|---|
-| `original` | fades per pixel along the curve the palette steps follow, as a texture-pack replacement does; on a heavy-fog level under `--lod extended`, one step per face, as stock |
+| `classic` | fades per pixel along the curve the palette steps follow, as a texture-pack replacement does; on a heavy-fog level under `--lod extended`, one step per face, as stock |
 | `per-pixel` | fades per pixel along the same curve |
 | `off` | does not fade |
 

@@ -27,7 +27,15 @@ ended cdrom controller commands from the game = 0 0 0 0 0 0 17352 93 0
 ended cdrom controller streams CdlReadS compared with = 24 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827959 124827959 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 40413 0 0 0
+ended delivery held vsync charge spin loop = 0 40 0 0 0 0 1 304 40
+ended delivery D conversions with D hits = 0 0 104 0 76 0 1775 0 76 0 40924 40963
+loaded golden = v2 frames=20000 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001ED5C table=0xb311837c4fb911ed
+ended vbl deltas policy = exact
 ended disc reads = 128 88fe3d93fdd6aa84
+ended disc reads completed = 374 616751f8bce9572a
+ended music streams started = 24 c532a347af7c34f3
+ended transients and bursts = 0 e3b0c44298fc1c14
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-demo-20k clock]
@@ -42,7 +50,15 @@ ended clock vblpos delivered covered late skipped = 6658 3123 415 0 0 10196 4077
 ended loop quanta delivered no row due = 0 0 0 0 0 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 0 124827261 124827261 0 0 0 0
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 40051 0 0 0
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 264 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 40698 40698
+loaded golden = v2 frames=20000 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001ED5C table=0xb311837c4fb911ed
+ended vbl deltas policy = exact
 ended disc reads = 154 27a240e2e09e9b18
+ended disc reads completed = 400 5b74f9038c4e36d2
+ended music streams started = 24 51921f9707a90a0d
+ended transients and bursts = 242 85b21044c5a94895
 ended srand arguments replaced = 0 e3b0c44298fc1c14
 
 [psxtrace-demo-20k stock]
@@ -55,5 +71,13 @@ ended schedule consumed waited VSync rows reads = 29984 29984 123 123 123 0 16 1
 ended loop quanta delivered no row due = 0 0 0 0 0 0
 ended gte records mismatches ops_hashed ref_ops skipped = 19999 25 124827268 124827261 0 25 25 0 1941 13916 13915 d079cdff57df08d4 cfacd689667c1b69 ffffffffff7fff67 ffffffffff7fff67
 ended card transfers held for an anchor = 0 0 0 0
+ended input log slot staging check s = 0 40051 0 0 0
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 263 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 40698 40698
+loaded golden = v2 frames=20000 regions=58 flags=0x3c has_ram=0 anchor_pc=0x8001ED5C table=0xb311837c4fb911ed
+ended vbl deltas policy = exact
 ended disc reads = 154 08ab8f027756da58
+ended disc reads completed = 400 4455ff6f627304e2
+ended music streams started = 24 8a3b1018772f6b5e
+ended transients and bursts = 289 d4e23ae9971f66b8
 ended srand arguments replaced = 0 e3b0c44298fc1c14

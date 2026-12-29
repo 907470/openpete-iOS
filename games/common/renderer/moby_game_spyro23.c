@@ -2245,12 +2245,13 @@ static int s23_pool_room(void** buf, int used, int* cap, int n, size_t elem) {
  * @param faces The face list's address.
  * @param fw The kept faces.
  * @param n Their count.
+ * @param reach The reach they are wanted for (openpete_bound_wanted), 0 for none.
  * @return The pairs, valid past the next decode; NULL when there is no face or
  *         an allocation failed. */
-static const openpete_bound_pair* s23_simple_bounds(uint32_t faces, const s23_face_words* fw, int n) {
-    if (n <= 0) return NULL;
+static const openpete_bound_pair* s23_simple_bounds(uint32_t faces, const s23_face_words* fw, int n, int reach) {
+    if (n <= 0 || reach <= 0) return NULL;
     const size_t len = sizeof *fw * (size_t)n;
-    const openpete_bound_pair* p = openpete_bound_store_find(faces, fw, len);
+    const openpete_bound_pair* p = openpete_bound_store_find(faces, fw, len, reach);
     openpete_bound_face* f = p ? NULL : malloc(sizeof *f * (size_t)n);
     if (!f) return p;
     for (int i = 0; i < n; i++) {
@@ -2267,7 +2268,7 @@ static const openpete_bound_pair* s23_simple_bounds(uint32_t faces, const s23_fa
         }
         f[i].quad = f[i].i[2] != f[i].i[3];
     }
-    p = openpete_bound_store_add(faces, fw, len, f, n);
+    p = openpete_bound_store_add(faces, fw, len, f, n, reach);
     free(f);
     return p;
 }
@@ -2522,7 +2523,7 @@ static int s23_simple_prefix_record(CPUState* cpu, s23_prefix* P, int r, s23_sim
     J->single = s23_simple_flat_reload(cpu, moby, P->flat_w) != 0u;
     memcpy(J->flat_w, P->flat_w, sizeof J->flat_w);
     J->face_n = s23_simple_read_faces(cpu, faces, nv, s_s23_pool.face + J->face_off);
-    J->tb = P->bounds ? s23_simple_bounds(faces, s_s23_pool.face + J->face_off, J->face_n) : NULL;
+    J->tb = s23_simple_bounds(faces, s_s23_pool.face + J->face_off, J->face_n, P->bounds);
     ngte_view view;
     ngte_view_build(cpu, &view);
     J->ofx = view.ofx; J->ofy = view.ofy; J->H = view.H_canon;

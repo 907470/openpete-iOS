@@ -34,6 +34,7 @@
 #include "openpete_mods.h"
 #include "openpete_osd.h"
 #include "openpete_rewind.h"
+#include "openpete_texture_filter.h"
 #include "openpete_thread_roles.h"
 #include "openpete.h"
 
@@ -225,7 +226,7 @@ static knob_effect_t hc_effect(const knob_desc_t *k)
     return (knob_effect_t)k->effect;
 }
 
-/** @brief Log once per mod that a `runahead = "pure"` mod made a host-control write, which is a host effect. */
+/** @brief Log once per mod that a `runahead = "pure"` mod made a host-control write or set a texture filter, which are host effects. */
 static void hc_note_pure(openpete_mod_t *self)
 {
     if (mod_owner_posture(self) != 'p') return;
@@ -235,9 +236,9 @@ static void hc_note_pure(openpete_mod_t *self)
     if (m) m->pure_logged = 1;
     hc_unlock();
     if (first)
-        OPL_WARN_F(mod_owner_tag(self), "host-control write from a mod that declares "
-                   "runahead = \"pure\": a host-control write is a host effect; "
-                   "declare \"host-fx\"");
+        OPL_WARN_F(mod_owner_tag(self), "host effect from a mod that declares runahead = "
+                   "\"pure\": a host-control write or a texture_filter_set is "
+                   "one; declare \"host-fx\"");
 }
 
 /* The outcome of the context and class test for a write or fire. */
@@ -273,6 +274,15 @@ static hc_verdict_t hc_write_verdict(openpete_mod_t *self, const knob_desc_t *k,
         return HC_DENY;
     }
     return openpete_replaying ? HC_NOOP : HC_GO;
+}
+
+/* Documented in mod_host_control.h. */
+int openpete_mods_hc_effect_gate(openpete_mod_t *self)
+{
+    const hc_ctx_t ctx = hc_ctx();
+    if (ctx == HC_REFUSE) return -1;
+    hc_note_pure(self);
+    return ctx != HC_TICK || (!openpete_speculative && !openpete_replaying);
 }
 
 /** @brief Report whether a row is writable by a mod in this run: live, with a setter, and for `rewind_hold` only while rewind is on. */
@@ -427,6 +437,21 @@ int openpete_mods_hc_player_value(const knob_desc_t *k, double *num, char *str)
     return whose;
 }
 
+int openpete_mods_hc_set_by(const knob_desc_t *k, char *mod, size_t mcap, char *own, size_t ocap)
+{
+    const hc_val_t live = hc_live(k);
+    hc_lock();
+    const hc_ledger_t *top = hc_ledger_top_locked(k->id);
+    const hc_own_t *mine = hc_own_locked(k->id);
+    const int by = top && hc_holds(&live, &top->last);
+    if (by) {
+        snprintf(mod, mcap, "%s", top->mod);
+        snprintf(own, ocap, "%s", mine && mine->set ? mine->v.want.str : "");
+    }
+    hc_unlock();
+    return by;
+}
+
 /** @brief Drop every ledger entry of a row after a non-mod writer changed it; the caller holds the mutex. */
 static void hc_ledger_drop_row_locked(const char *row) OP_REQUIRES_CAP(s_hc_lock)
 {
@@ -473,7 +498,7 @@ static void hc_toast(const knob_desc_t *k, const char *mod)
     if (snprintf(key, sizeof key, "%s/hc.%s", mod, k->id) >= (int)sizeof key) return;
     if (k->type == KNOB_ACTION) snprintf(val, sizeof val, "%s", "fired");
     else knob_value_str(k, val, sizeof val);
-    openpete_osd_notify(mod, key, 0, "%s: %s (%s)", k->label ? k->label : k->id, val, mod);
+    openpete_osd_notify(mod, key, 0, "%s: %s - %s", k->label ? k->label : k->id, val, mod);
 }
 
 /** @brief Record a mod's applied write: the ledger's last value, the toast and the bug-report mark. */
@@ -696,9 +721,26 @@ static uint32_t hc_flags(const knob_desc_t *k)
     return f;
 }
 
-/** @brief Return the tokens a row offers: an ENUM row's entries, a STRING row's vocabulary, else 0. */
+/** @brief Copy one token a row offers: an ENUM row's entry, a value of a one-token row, or a word of a STRING row's vocabulary.
+ * @return 1, or 0 for an index past the last. */
+static int hc_token_at(const knob_desc_t *k, int i, char *buf, size_t cap)
+{
+    char caption[KNOB_STR_MAX];
+    if (k->flags & KNOB_FLAG_ONE_TOKEN) return knob_choice_at(k, i, buf, cap, caption, sizeof caption);
+    const char *t = k->type == KNOB_ENUM ? knob_enum_token(k, i) : k->enum_values && i < k->enum_count ? k->enum_values[i] : NULL;
+    if (t) snprintf(buf, cap, "%s", t);
+    return t != NULL;
+}
+
+/** @brief Return the tokens a row offers now: an ENUM row's entries, a one-token row's values, a STRING row's vocabulary, else 0. */
 static int hc_token_count(const knob_desc_t *k)
 {
+    char t[KNOB_STR_MAX];
+    int n = 0;
+    if (k->flags & KNOB_FLAG_ONE_TOKEN) {
+        while (hc_token_at(k, n, t, sizeof t)) n++;
+        return n;
+    }
     if (k->type == KNOB_ENUM || (k->type == KNOB_STRING && k->enum_values))
         return k->enum_count;
     return 0;
@@ -826,10 +868,10 @@ int openpete_mods_hc_set_num(openpete_mod_t *self, openpete_mod_hc_t h, double v
     return hc_queue_num(self, k, v);
 }
 
-/** @brief Report whether a STRING row takes a text: any for a row without a vocabulary, one whole token for a one-token row, else a comma list of tokens, empty or "none". */
+/** @brief Report whether a STRING row takes a text: any for a row without a vocabulary, one whole value for a one-token row, else a comma list of tokens, empty or "none". */
 static int hc_vocab_ok(const knob_desc_t *k, const char *v)
 {
-    if (k->flags & KNOB_FLAG_ONE_TOKEN) return knob_token_index(k, v) >= 0;
+    if (k->flags & KNOB_FLAG_ONE_TOKEN) return knob_choice_ok(k, v);
     if (!k->enum_values || !*v || !strcmp(v, "none")) return 1;
     char buf[KNOB_STR_MAX];
     snprintf(buf, sizeof buf, "%s", v);
@@ -910,9 +952,9 @@ int openpete_mods_hc_token(openpete_mod_t *self, openpete_mod_hc_t h, int i, cha
     (void)self;
     if ((!buf && cap) || hc_ctx() == HC_REFUSE) return -1;
     const knob_desc_t *k = hc_row(h);
-    if (!k || i < 0 || i >= hc_token_count(k)) return -1;
-    const char *t = k->type == KNOB_ENUM ? knob_enum_token(k, i) : k->enum_values[i];
-    return t ? hc_copy_out(t, buf, cap) : -1;
+    char t[KNOB_STR_MAX];
+    if (!k || i < 0 || (k->type != KNOB_ENUM && k->type != KNOB_STRING) || !hc_token_at(k, i, t, sizeof t)) return -1;
+    return hc_copy_out(t, buf, cap);
 }
 
 /* ---- camera poses ------------------------------------------------------- */

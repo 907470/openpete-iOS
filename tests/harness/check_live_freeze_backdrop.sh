@@ -145,7 +145,7 @@ run_leg() {  # dir movie flim dump mode(headless|live|inline) scale bd(1|0)
 # PASS: switched equals fresh, 0 px, in the backdrop and in the finished
 # picture. VACUOUS: stale equals fresh in either, the hold missed the pause, or
 # the filter was not drawn before the sim went on. The ground's mesh is built
-# for the texture mapping drawn, so the TEXTURES pair passes when switched lies
+# for the texture mapping drawn, so the TEX MAPPING pair passes when switched lies
 # closer to fresh than stale does, and so does the finished picture of a
 # `:backdrop` row.
 # One eager leg (eager_leg) turns the filter on alone: its backdrop is drawn

@@ -1,5 +1,5 @@
 {
- "source_sha": "6946c1cc5752aad8e944ad9d69663f0cbc508e0e",
+ "source_sha": "84248fc2614a30095508b19009a2eb9f8dd54422",
  "format": 1,
  "game": "spyro-2",
  "entries": [
@@ -960,7 +960,7 @@
    "config_key": "lod",
    "schema_type": "enum",
    "vocab": [
-    "original",
+    "classic",
     "extended"
    ],
    "aliases": [
@@ -975,14 +975,14 @@
    "no_mod": false,
    "mod_surface": true,
    "tokens": [
-    "original",
+    "classic",
     "extended"
    ],
    "section": "Display",
    "block": "release",
    "build_cond": null,
    "cli_only": false,
-   "def": "original",
+   "def": "classic",
    "default_note": null,
    "game": "core"
   },
@@ -992,7 +992,7 @@
    "takes_arg": "required",
    "knob": "lod",
    "build_cond": null,
-   "def": "original",
+   "def": "classic",
    "default_note": null
   },
   {
@@ -1035,7 +1035,7 @@
    "config_key": "fog",
    "schema_type": "enum",
    "vocab": [
-    "original",
+    "classic",
     "per-pixel",
     "off"
    ],
@@ -1050,7 +1050,7 @@
    "mod_surface": true,
    "tokens": [
     "follow",
-    "original",
+    "classic",
     "per-pixel",
     "off"
    ],
@@ -1059,7 +1059,7 @@
    "build_cond": null,
    "cli_only": false,
    "def": null,
-   "default_note": "follows --lod: original under original, per-pixel under extended",
+   "default_note": "follows --lod: classic under classic, per-pixel under extended",
    "game": "core"
   },
   {
@@ -1069,7 +1069,7 @@
    "knob": "fog",
    "build_cond": null,
    "def": null,
-   "default_note": "follows --lod: original under original, per-pixel under extended"
+   "default_note": "follows --lod: classic under classic, per-pixel under extended"
   },
   {
    "id": "knob:fog_scale",
@@ -12682,7 +12682,7 @@
   {
    "id": "menu:menu.lod",
    "knob": "lod",
-   "hint": "ORIGINAL OR FULL DETAIL AT ANY DISTANCE",
+   "hint": "CLASSIC OR FULL DETAIL AT ANY DISTANCE",
    "displayed": true
   },
   {

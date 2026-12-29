@@ -29,7 +29,7 @@
 # Assertions:
 #   inject  at least one `[rhi/vk] device vertex buffer <n> B: type 0 failed`
 #           line (engagement: the count is printed, and a zero count
-#           is VACUOUS, never PASS), the cache's `[ter-gpu] init failed` line,
+#           is VACUOUS, never PASS), the cache's `ter-gpu: init failed` line,
 #           exit 0, and the screenshot written - the run continues on the CPU
 #           terrain walk.
 #   plain   at least one `device vertex buffer <n> B: type 0 flags <x>` line,
@@ -106,11 +106,11 @@ run_leg inject OPENPETE_RHI_FAIL_MEMTYPE=0
 rc_inject=$?
 n_fail_inject=$(grep -c 'device vertex buffer [0-9]* B: type 0 failed' "$OUT/inject.log" || true)
 n_ok_inject=$(grep -c 'device vertex buffer [0-9]* B: type 0 flags' "$OUT/inject.log" || true)
-n_initfail_inject=$(grep -c '\[ter-gpu\] init failed' "$OUT/inject.log" || true)
+n_initfail_inject=$(grep -c 'ter-gpu: init failed' "$OUT/inject.log" || true)
 echo "[tercache-alloc] leg=inject rc=$rc_inject failedAttempts=$n_fail_inject" \
      "allocated=$n_ok_inject initFailed=$n_initfail_inject"
 grep -m2 'device vertex buffer' "$OUT/inject.log" | sed 's/^/[tercache-alloc]   /'
-grep -m1 '\[ter-gpu\] init failed' "$OUT/inject.log" | sed 's/^/[tercache-alloc]   /'
+grep -m1 'ter-gpu: init failed' "$OUT/inject.log" | sed 's/^/[tercache-alloc]   /'
 [[ "$rc_inject" -eq 0 ]] || { echo "[tercache-alloc] leg=inject FAIL (exit $rc_inject)"; fail=1; }
 # Engagement: a leg whose injection never fired measured nothing.
 if [[ "$n_fail_inject" -lt 1 ]]; then
@@ -127,7 +127,7 @@ run_leg plain
 rc_plain=$?
 n_fail_plain=$(grep -c 'device vertex buffer [0-9]* B: type [0-9]* failed' "$OUT/plain.log" || true)
 n_ok_plain=$(grep -c 'device vertex buffer [0-9]* B: type 0 flags' "$OUT/plain.log" || true)
-n_initfail_plain=$(grep -c '\[ter-gpu\] init failed' "$OUT/plain.log" || true)
+n_initfail_plain=$(grep -c 'ter-gpu: init failed' "$OUT/plain.log" || true)
 echo "[tercache-alloc] leg=plain rc=$rc_plain failedAttempts=$n_fail_plain" \
      "allocated=$n_ok_plain initFailed=$n_initfail_plain"
 grep -m1 'device vertex buffer' "$OUT/plain.log" | sed 's/^/[tercache-alloc]   /'

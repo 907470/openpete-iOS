@@ -56,6 +56,19 @@ typedef struct {
     int flag_valueless;
 } cfg_knob_t;
 
+/** @brief Report whether an enum knob takes a spelling beside its vocabulary, for one whose values are partly names given elsewhere.
+ *
+ * @param k The knob.
+ * @param v The spelling.
+ * @return 1 or 0. */
+int cfg_enum_beside(const cfg_knob_t *k, const char *v);
+
+/** @brief Return how a message writes the spellings an enum knob takes beside its vocabulary.
+ *
+ * @param k The knob.
+ * @return The text, or NULL for a knob that takes none. */
+const char *cfg_enum_beside_name(const cfg_knob_t *k);
+
 /** @brief The schema table.
  *
  * @param count Receives the number of rows; may be NULL.
@@ -78,6 +91,13 @@ int cfg_schema_find_cli(const char *flag);      /* matches alias too */
  * @param var Env var name; NULL returns -1.
  * @return The row index, or -1 when no row has that variable. */
 int cfg_schema_find_env(const char *var);
+
+/** @brief Index of an enum knob's value in its vocabulary, a former spelling (openpete_value_words.h) counting as its present one.
+ *
+ * @param id Knob id of a CFG_ENUM row.
+ * @param word The value.
+ * @return The index, or -1 for a word outside the vocabulary or a row without one. */
+int cfg_schema_vocab_index(const char *id, const char *word);
 
 /** @brief The group of mutually exclusive flags that contains `flag`.
  *

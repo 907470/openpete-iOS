@@ -92,7 +92,7 @@ ratio.
 
 The settings menu's **FOV** row steps from **DEFAULT** through 30 to 120 in
 5-degree steps and shows the vertical and horizontal angles, for example
-**55V 90H**. The dev overlay's **Field of view** row has an **Original**
+**55V 90H**. The dev overlay's **Field of view** row has a **Classic**
 checkbox for the game's projection; unchecked, a slider beside it takes any
 value in the range.
 

@@ -60,6 +60,7 @@
 #include "renderer/sector_pvs.h"     /* the PVS census */
 #include "renderer/cut_guard.h"      /* cut_census_on: the held terrain line */
 #include "freecam_game.h"            /* freecam_view_rotation: the preview's view matrix */
+#include "renderer/shadow_ground.h"  /* shadow_ground_terrain_fed: shadows on ice */
 #include "renderer/moby_snap.h"      /* moby_snap_terrain_fed: the sunk-pickup contact */
 #include "openpete_interp.h"         /* openpete_interp_present_now (scroll-anim alpha) */
 #include "openpete_time.h"           /* op_now: the consolidation migration budget */
@@ -4294,6 +4295,8 @@ typedef struct {
     uint32_t vrollPres, vfracPres;
     uint8_t vanimMoved; /* the roll stamped vrollPres moved a vertex with no keyframe jump */
     int polyanim;   /* named by an env poly-anim descriptor (vert banks animate) */
+    uint8_t waves;  /* by one of the block's wave lists: the sector is water */
+    uint8_t clearGround;                     /* tsc_note_clear's verdict */
     uint8_t envModel; /* HP bank from the walker model this tick (tsc_envm_apply) */
     uint32_t vhash; /* LP+HP packed vertex words: catches an in-place rewrite */
     unsigned vhGen; /* 1 + the guest generation a sub-tick build last found vhash current in, 0 for none */
@@ -5911,6 +5914,8 @@ static int env_anim_iter_next(env_anim_iter_t* it, uint32_t* sector, int* kind) 
     }
 }
 
+/* What moves a sector's vertices (tsc_sector_polyanim). */
+enum { TSC_ANIM_KEYS = 1, TSC_ANIM_WAVES = 2 };
 /** @brief Tests whether an env poly-anim descriptor names the sector at address s.
  *
  * Walks every entry of the animation registry, live or dormant, and compares
@@ -5920,7 +5925,7 @@ static int env_anim_iter_next(env_anim_iter_t* it, uint32_t* sector, int* kind) 
  * @param s The sector's guest address.
  * @param sectorPtr The sector pointer table's guest address.
  * @param sectorCnt The sector count.
- * @return 1 when a vertex-kind entry names the sector, else 0. */
+ * @return 0 when no vertex-kind entry names the sector, else TSC_ANIM_WAVES when the first that does is one of the block's wave lists, else TSC_ANIM_KEYS. */
 static int tsc_sector_polyanim(CPUState* cpu, uint32_t s,
                                uint32_t sectorPtr, uint32_t sectorCnt) {
     env_anim_iter_t it;
@@ -5929,7 +5934,7 @@ static int tsc_sector_polyanim(CPUState* cpu, uint32_t s,
     it.listed = 1;      /* membership, not this tick's liveness */
     while (env_anim_iter_next(&it, &idx, &kind)) {
         if (kind != ENV_ANIM_KIND_VERT) continue;    /* colours are read live */
-        if (rd(cpu, sectorPtr + idx * 4) == s) return 1;
+        if (rd(cpu, sectorPtr + idx * 4) == s) return it.desc ? TSC_ANIM_KEYS : TSC_ANIM_WAVES;
     }
     return 0;
 }
@@ -7911,6 +7916,13 @@ static void tsc_vert_aabb(tscache_t* C) {
     C->vMaxX = mx[0]; C->vMaxY = mx[1]; C->vMaxZ = mx[2];
 }
 
+/** @brief Notes whether a sector holds see-through ground: a see-through HP face of a sector that is not water with waves.
+ * @param C The sector, its faces' materials and its animation marks current. */
+static void tsc_note_clear(tscache_t* C) {
+    C->clearGround = 0;
+    for (int f = 0; f < C->nHpF && C->hpF && !C->waves; f++)
+        if (C->hpF[f].mat.blend) { C->clearGround = 1; return; }
+}
 /** @brief Derives a freshly decoded sector's animation and coverage state: poly-anim membership, env-anim colours, uncovered-LP tags and borrowed HP faces.
  *
  * A poly-anim sector's fill tags are cleared (stale-bank guard, see
@@ -7926,7 +7938,9 @@ static void tsc_vert_aabb(tscache_t* C) {
  * @param sectorCnt The sector count. */
 static void tsc_derive(CPUState* cpu, tscache_t* C, int texTblMode, int hiDetail,
                        uint32_t sectorPtr, uint32_t sectorCnt) {
-    C->polyanim = tsc_sector_polyanim(cpu, C->s, sectorPtr, sectorCnt);
+    const int anim = tsc_sector_polyanim(cpu, C->s, sectorPtr, sectorCnt);
+    C->polyanim = anim != 0;
+    C->waves = anim == TSC_ANIM_WAVES;
     if (C->polyanim && C->lpF) {
         for (int f = 0; f < C->nLpF; f++) C->lpF[f].gapfill = 0;
         C->nGapfill = 0;
@@ -7941,6 +7955,7 @@ static void tsc_derive(CPUState* cpu, tscache_t* C, int texTblMode, int hiDetail
         if (s_imp_census)
             fprintf(stderr, "[hpimport] sector@%08X uncov=%d uncovX=%d\n", C->s, C->nUncov, C->nUncovX);
     }
+    tsc_note_clear(C);
 }
 
 /* The heavy-fog verdict (terrain_heavy_fog) and the level signature it was
@@ -9819,6 +9834,7 @@ static void tsc_refresh_anim(CPUState* cpu, tscache_t* C,
      * which the env anim rewrites in the sibling record) went stale. */
     if (changed & 2) C->texGen++;
     else if (changed) C->scrollGen++;
+    if (changed) tsc_note_clear(C);
 }
 
 /** @brief Reads one unaligned 32-bit word from a host copy of guest memory, in host byte order.
@@ -23087,6 +23103,7 @@ static tn_wctx  s_snap_W;              /* the capture's private run (serial 0) *
 static mod_fvec s_snap_wv;             /* its triangles (ttri) */
 static mod_fvec s_snap_out;            /* the capture's result (terrain_snap_tri) */
 static tn_snapgrid s_snap_grid;
+static int      s_snap_clear OP_GUARDED_BY(sim);   /* 1 while a capture takes the see-through triangles */
 
 /** @brief Keep a finished build's walk inputs as the snap capture's source.
  * @param G The build's walk inputs.
@@ -23105,6 +23122,7 @@ static void tn_snap_latch(const tn_wcfg* G, int nw) {
 static void tn_snap_fed(CPUState* cpu) OP_REQUIRES(sim) {
     s_snap_epoch = openpete_native_scene_epoch();
     moby_snap_terrain_fed(cpu);
+    shadow_ground_terrain_fed();
 }
 
 int terrain_snap_ready(void) OP_REQUIRES_SHARED(sim) {
@@ -23182,11 +23200,11 @@ static int tn_snap_vanim(int vi) {
  * @param vanim The sector's vertex-animation mark (tn_snap_vanim), copied to each triangle taken.
  * @param cen Counts the face (once) and the triangles taken. */
 static void tn_snap_take_face(const ttri* t, int i, int k, const uint64_t set[2], int vanim,
-                              terrain_snap_census* cen) {
+                              terrain_snap_census* cen) OP_REQUIRES_SHARED(sim) {
     int taken = 0;
     for (int j = i; j < k; j++) {
         const ttri* T = &t[j];
-        if (T->blend || T->fill) continue;
+        if (!T->blend != !s_snap_clear || T->fill) continue;
         float b[6] = { 1e30f, 1e30f, -1e30f, -1e30f, 1e30f, -1e30f };
         tn_snap_bounds(T, b);
         uint64_t hit[2];
@@ -23215,7 +23233,7 @@ static void tn_snap_take_face(const ttri* t, int i, int k, const uint64_t set[2]
  * @param set The boxes the run's sector may reach, as bits.
  * @param vanim The run's sector's vertex-animation mark (tn_snap_vanim).
  * @param cen Counts the faces and triangles taken. */
-static void tn_snap_take(const ttri* t, int n, const uint64_t set[2], int vanim, terrain_snap_census* cen) {
+static void tn_snap_take(const ttri* t, int n, const uint64_t set[2], int vanim, terrain_snap_census* cen) OP_REQUIRES_SHARED(sim) {
     for (int i = 0; i < n; ) {
         const int k = i + tn_face_run(t, n, i);
         float b[6] = { 1e30f, 1e30f, -1e30f, -1e30f, 1e30f, -1e30f };
@@ -23256,7 +23274,7 @@ static int tn_snap_range_ok(int vi) {
  * @param g The search grid.
  * @param nv The visible sectors, at most 1024.
  * @param cen Counts the faces and triangles taken. */
-static void tn_snap_take_recs(const tn_snapgrid* g, int nv, terrain_snap_census* cen) {
+static void tn_snap_take_recs(const tn_snapgrid* g, int nv, terrain_snap_census* cen) OP_REQUIRES_SHARED(sim) {
     for (int vi = 0; vi < nv; vi++) {
         const tn_secrec* e = &s_secrec[vi];
         uint64_t set[2];
@@ -23309,7 +23327,7 @@ static int tn_snap_owned(int vi) {
  * @param nfk Their count.
  * @param cen The capture's cost counters. */
 static void tn_snap_walk_owned(int vi, const uint64_t set[2], const terrain_snap_fkey* fk, int nfk,
-                               terrain_snap_census* cen) {
+                               terrain_snap_census* cen) OP_REQUIRES_SHARED(sim) {
     tn_wctx* W = &s_snap_W;
     if (!s_snap_wv.elem_size)
         mod_fvec_init(&s_snap_wv, sizeof(ttri), 1024, "terrain.snap.walk", 1024);
@@ -23381,7 +23399,7 @@ static int tn_snap_listed_walk(int vi, const uint64_t set[2], const terrain_snap
 /** @brief Take the triangles of every cache-owned sector the capture's boxes reach, walking each one whole or over its listed faces (tn_snap_listed_walk).
  * @param nv The visible sectors of the build.
  * @param cen The capture's cost counters. */
-static void tn_snap_take_owned(int nv, terrain_snap_census* cen) {
+static void tn_snap_take_owned(int nv, terrain_snap_census* cen) OP_REQUIRES_SHARED(sim) {
     for (int vi = 0; vi < nv; vi++) {
         uint64_t set[2];
         const terrain_snap_fkey* fk;
@@ -23439,6 +23457,15 @@ int terrain_snap_capture_listed(const terrain_snap_box* b, int nb, const uint64_
     s_snap_listing = 1;
     const int n = terrain_snap_capture(b, nb, out, cen);
     s_snap_listing = 0;
+    return n;
+}
+
+int terrain_snap_capture_clear(const terrain_snap_box* b, const terrain_snap_fkey* fk, int nfk,
+                               const terrain_snap_tri** out) OP_REQUIRES(sim) {
+    static const uint64_t none[2];
+    s_snap_clear = 1;
+    const int n = terrain_snap_capture_listed(b, 1, none, fk, nfk, out, NULL);
+    s_snap_clear = 0;
     return n;
 }
 
@@ -23895,6 +23922,35 @@ int terrain_snap_faces(const float (*wb)[6], int nb, const terrain_snap_face** o
     }
     *out = (const terrain_snap_face*)s_snap_facev.data;
     return (int)s_snap_facev.count;
+}
+
+int terrain_snap_clear_near(const float wb[6]) OP_REQUIRES_SHARED(sim) {
+    if (!terrain_snap_ready()) return 0;
+    const int nv = s_snap_G.nvis < 1024 ? s_snap_G.nvis : 1024;
+    for (int vi = 0; vi < nv; vi++) {
+        const tscache_t* SC = s_snap_G.SC[vi];
+        if (!SC || !SC->clearGround) continue;
+        const double c[3] = { SC->centreX * 16.0, SC->centreY * 16.0, SC->centreZ * 16.0 };
+        if (tn_sphere_box(c, (SC->radius + 32.0) * 16.0, wb)) return 1;
+    }
+    return 0;
+}
+
+int terrain_snap_face_corners(const terrain_snap_face* f, double w[4][3], int* kind) OP_REQUIRES_SHARED(sim) {
+    const int vi = tn_snap_vi(f->sec);
+    tn_passsrc P;
+    if (vi < 0 || !tn_pass_source(s_snap_G.SC[vi], f->pass, NULL, &P) || f->face >= P.nf) return 0;
+    const tscache_t* SC = s_snap_G.SC[vi];
+    const tsface_t* F = &P.F[f->face];
+    const int ci[4] = { F->i0, F->i1, F->i2, F->i3 }, n = F->quad ? 4 : 3;
+    for (int q = 0; q < n; q++) {
+        double v[3];
+        if (ci[q] >= P.nv) return 0;
+        tn_pass_xyz(&P, ci[q], &v[0], &v[1], &v[2]);
+        w[q][0] = (SC->originX + v[0]) * 16.0; w[q][1] = (SC->originY + v[1]) * 16.0; w[q][2] = (SC->originZ + v[2]) * 16.0;
+    }
+    *kind = !F->mat.blend ? TERRAIN_GROUND_OPAQUE : SC->waves ? TERRAIN_GROUND_WAVES : TERRAIN_GROUND_CLEAR;
+    return n;
 }
 
 /** @brief Packs the layout's ordering-table terms for the retained path's vertex stage.
@@ -27092,7 +27148,6 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
         tn_feed_key_cells(t);
         openpete_native_scene_add_tri(&tri, t->fill ? OPENPETE_SCENE_WORLD_FILL
                                                     : OPENPETE_SCENE_WORLD, 0);
-        openpete_native_scene_set_tag(0);
         /* PSX mask-bit mirror: re-feed .s-deferred (near-band) tris as the
          * portal guard, drawn after the portal sky (see the category doc).
          * Opaque only (the defer test excludes ABE); gated on a portal having
@@ -27108,6 +27163,7 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
             if (tn_knob_i(TK_PORTAL_GUARD) && t->guard && tri.blend == 0 && terrain_game.portal_sky_recent())
                 openpete_native_scene_add_tri(&tri, OPENPETE_SCENE_PORTAL_GUARD, 0);
         }
+        openpete_native_scene_set_tag(0);
         openpete_native_scene_set_key_cells(NULL, NULL);
         openpete_native_scene_set_fog_delta(0);   /* never leak past this feeder */
         openpete_native_scene_set_hq_fog(0u, 0u);

@@ -156,6 +156,21 @@ static int sidecar_refuse(char* buf, void* table, const char* ext, const char* w
     return 0;
 }
 
+/** @brief Return how many calls a sidecar's row stands for; a run of none, or of more than the loader can hold, fails the schedule.
+ *
+ * The number is read in 64 bits, so that one 32 bits would cut to an ordinary
+ * length is seen.
+ * @param ext The sidecar's extension.
+ * @param what What the row counts.
+ * @param n The run as the row says it.
+ * @param most The longest run.
+ * @param rec The row's record.
+ * @return The run in 32 bits; without a failure it is n. */
+static uint32_t run_length(const char* ext, const char* what, unsigned long long n, uint32_t most, unsigned rec) {
+    if (n == 0u || n > most) openpete_sched_fail("%s: a run of %llu %s in record %u", ext, n, what, rec);
+    return (uint32_t)n;
+}
+
 /** @brief Load the `.vsync` sidecar into s_vs and count its waited rows, queries and registrations.
  *
  * Rows starting with `#` or `p` are skipped, as are rows with fewer than
@@ -171,9 +186,10 @@ static int load_vsync(const char* trace) {
     if (!s_vs) return sidecar_oom(buf, NULL, ".vsync", 0);
     for (char* line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
         if (line[0] == '#' || line[0] == 'p') continue;
-        unsigned idx, rec, evbl, rvbl; int mode; unsigned long long et, rt; unsigned v0, n = 1, ra = 0;
-        if (sscanf(line, "%u %u %d %u %u %llu %llu %u %u %x", &idx, &rec, &mode, &evbl, &rvbl, &et, &rt, &v0, &n, &ra) < 8)
+        unsigned idx, rec, evbl, rvbl; int mode; unsigned long long et, rt, n = 1; unsigned v0, ra = 0;
+        if (sscanf(line, "%u %u %d %u %u %llu %llu %u %llu %x", &idx, &rec, &mode, &evbl, &rvbl, &et, &rt, &v0, &n, &ra) < 8)
             continue;
+        const uint32_t calls = run_length(".vsync", "calls", n, mode == -1 ? UINT32_MAX : 1u, rec);
         sched_vsync_t* grown = openpete_rows_reserve(s_vs, &cap, s_vs_n + 1ull, sizeof(*s_vs), 4096u);
         if (!grown) {
             sidecar_oom(buf, s_vs, ".vsync", s_vs_n);
@@ -183,7 +199,7 @@ static int load_vsync(const char* trace) {
         s_vs = grown;
         sched_vsync_t* r = &s_vs[s_vs_n++];
         r->rec = rec; r->mode = mode; r->entry_vbl = evbl; r->ret_vbl = rvbl;
-        r->counter = (mode == -1) ? (int32_t)v0 : -1; r->n = (mode == -1 && n) ? n : 1u; r->ra = ra;
+        r->counter = (mode == -1) ? (int32_t)v0 : -1; r->n = calls; r->ra = ra;
         r->entry_tick = et; r->ret_tick = rt;
         if (mode == -1) {
             if (!s_counter_k_set) { s_counter_k = (int32_t)rvbl - (int32_t)v0; s_counter_k_set = 1; }
@@ -486,14 +502,15 @@ static int load_sio0(const char* trace) {
     uint32_t max = 0;
     for (char* line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
         if (line[0] == '#' || line[0] == 'p') continue;
-        unsigned idx, rec, vbl, n;
-        if (sscanf(line, "%u %u %u %u", &idx, &rec, &vbl, &n) != 4) continue;
-        if (n == 0) continue;
-        if (vbl >= SCHED_VBL_MAX || n > SCHED_VBL_MAX - vbl) {
-            sidecar_refuse(buf, NULL, ".sio0", "run end", (unsigned long long)vbl + n - 1u, SCHED_VBL_MAX - 1u);
+        unsigned idx, rec, vbl; unsigned long long run;
+        if (sscanf(line, "%u %u %u %llu", &idx, &rec, &vbl, &run) != 4) continue;
+        (void)run_length(".sio0", "vblanks", run, SCHED_VBL_MAX, rec);
+        if (vbl >= SCHED_VBL_MAX || run == 0 || run > SCHED_VBL_MAX - vbl) {
+            sidecar_refuse(buf, NULL, ".sio0", "run end", vbl + run - 1u, SCHED_VBL_MAX - 1u);
             return vbl_set_drop(&s_sio0);
         }
-        for (unsigned i = 0; i < n; i++)
+        const uint32_t n = (uint32_t)run;
+        for (uint32_t i = 0; i < n; i++)
             if (!vbl_set_add(&s_sio0, vbl + i)) { sidecar_oom(buf, NULL, ".sio0", s_sio0.n); return vbl_set_drop(&s_sio0); }
         if (vbl + n - 1u > max) max = vbl + n - 1u;
     }
@@ -537,8 +554,8 @@ static sched_polls_t s_xfer OP_GUARDED_BY(sim) = {".spuxfer", "psxtrace-spuxfer"
 
 /** @brief Load a polls' sidecar, one row per run of equal polls.
  *
- * Rows that do not parse as eight fields are skipped. A run longer than
- * SCHED_POLL_RUN_MAX fails the schedule.
+ * Rows that do not parse as eight fields are skipped. A run of none, or one
+ * longer than SCHED_POLL_RUN_MAX, fails the schedule.
  * @param p The polls, whose rows are filled.
  * @param trace Path of the golden trace. */
 static void polls_load(sched_polls_t* p, const char* trace) {
@@ -549,9 +566,9 @@ static void polls_load(sched_polls_t* p, const char* trace) {
     if (!p->row) { sidecar_oom(buf, NULL, p->ext, 0); return; }
     for (char* line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
         if (line[0] == '#' || line[0] == 'p') continue;
-        unsigned idx, rec, vbl, n, ra; int mode, ret; unsigned long long tick;
-        if (sscanf(line, "%u %u %u %d %d %u %x %llu", &idx, &rec, &vbl, &mode, &ret, &n, &ra, &tick) != 8) continue;
-        if (n > SCHED_POLL_RUN_MAX) openpete_sched_fail("%s: a run of %u polls on VBLANK %u", p->ext, n, vbl);
+        unsigned idx, rec, vbl, ra; int mode, ret; unsigned long long run, tick;
+        if (sscanf(line, "%u %u %u %d %d %llu %x %llu", &idx, &rec, &vbl, &mode, &ret, &run, &ra, &tick) != 8) continue;
+        const uint32_t n = run_length(p->ext, "polls", run, SCHED_POLL_RUN_MAX, rec);
         sched_poll_t* grown = openpete_rows_reserve(p->row, &cap, p->n + 1ull, sizeof(*p->row), 1024u);
         if (!grown) { sidecar_oom(buf, p->row, p->ext, p->n); p->row = NULL; p->n = 0; return; }
         p->row = grown;

@@ -258,9 +258,14 @@ for DEP_CC in "$CC_MOD" "$DEP_CLANG"; do
 #include "table one.inc"
 #include "parts/part.c"
 #include "../../deps-lib/include/lib.h"
+#if __has_include("opt.h")
+#include "opt.h"
+#else
+#define OPT 0
+#endif
 int second(void);
 int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
-    api->log(self, OP_MOD_LOG_INFO, "deps-probe: values %d %d %d %d", OWN + second(), TABLE, part(), LIB);
+    api->log(self, OP_MOD_LOG_INFO, "deps-probe: values %d %d %d %d", OWN + second(), TABLE, part(), LIB + OPT);
     return 0;
 }
 CEOF
@@ -280,6 +285,13 @@ CEOF
     dep_put "$DEP_LIB/include/lib.h" LIB 5
     dep_leg "another mod's header edited" 1 "4 3 4 5"
     dep_leg "boot after them" 0 "4 3 4 5"
+    # The compiler does not report a header that only __has_include asks for.
+    dep_put "$DEP_MOD/src/opt.h" OPT 2
+    dep_leg "src/opt.h, optional, added" 1 "4 3 4 7"
+    rm -f "${DEP_MOD:?}/src/opt.h"
+    dep_leg "src/opt.h removed" 1 "4 3 4 5"
+    echo swap > "$DEP_MOD/src/.a.c.swp"
+    dep_leg "an editor's swap file" 0 "4 3 4 5"
     # A header the compiler rejects is not compiled again until it changes,
     # and one that is missing until it appears.
     echo '#error broken' > "$DEP_MOD/src/own.h"

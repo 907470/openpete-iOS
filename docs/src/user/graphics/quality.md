@@ -60,9 +60,9 @@ smooth instead.
 
 | | |
 | --- | --- |
-| Settings menu | **TEX FILTER**: **NEAREST**, **BILINEAR** |
+| Settings menu | **TEX FILTER**: **NEAREST**, **BILINEAR**, and mods |
 | Dev overlay | **Texture filter** |
-| Flag | `--texture-filter nearest\|bilinear` <!-- id: knob:texture_filter home --> |
+| Flag | `--texture-filter nearest\|bilinear\|mod:ID` <!-- id: knob:texture_filter home --> |
 | Default | `nearest` (sharp) <!-- id: knob:texture_filter --> |
 
 It covers the level, Spyro and the other characters, reflections on metal,
@@ -70,7 +70,24 @@ flames, sparkles and other effects, and the drop shadows of characters. What a
 [mod](../customizing/mods.md) paints on them is filtered with them. Menus,
 text and flat pictures stay sharp.
 
-What it does not change:
+A mod can bring texture filters of its own. While it is on it is one more
+choice, listed by its label, or as `mod:` and its id for the flag and the
+config file. It alone then decides which surfaces are filtered and how; one
+choice is active at a time. The choice is kept in your settings when the mod
+cannot be used, the picture is drawn as with `nearest`, and the menu says why:
+
+| The menu shows | |
+| --- | --- |
+| **NOT INSTALLED** | The mod is not in the mods folder. |
+| **SWITCHED OFF** | The mod is there and not on. A mod switched on while playing is off again at the next start, unless your list of enabled mods names it. |
+| **NOT LOADED** | The mod is on and could not be loaded, for one because a mod that it needs is missing. The log says why. |
+| **NOT FOR THIS GAME** | The mod is for another Spyro game. |
+| **SHADER ERROR** | One of the mod's filters has a mistake. The log names the file and the line. |
+| **NO FILTER** | The mod is on and brings no texture filter, or its description of them has a mistake, which the log names. |
+| **STOPPED THE GAME** | The game or the computer stopped right after one of the mod's filters was drawn for the first time, so it is not drawn. Press {{ key("key:host.menu_select") }} <!-- id: key:host.menu_select --> or Cross on the row, or **Try it** in the dev overlay, to draw it in this session; if that goes well, it is drawn at the next start too. Other values and other mods can be chosen as always. |
+| **SET BY** and a name | A mod changed the setting. It returns to **YOUR OWN** choice when that mod goes off, and what you choose here wins. |
+
+What `bilinear` does not change:
 
 - The outlines of characters, and shapes cut out of a texture such as the rim
   of a wing, keep their steps. [Supersampling](#supersampling) smooths
@@ -119,11 +136,11 @@ everything at full detail.
 
 | Value | Effect |
 | --- | --- |
-| `original` (default <!-- id: knob:lod home -->) | The game's own detail bands |
+| `classic` (default <!-- id: knob:lod home -->) | The game's own detail bands |
 | `extended` | Full detail at every distance, out to the edge of the view and beyond |
 
-Settings menu **LOD** (**ORIGINAL** / **EXTENDED**), dev overlay **LOD**,
-`--lod original|extended` <!-- id: knob:lod -->, and ++l++
+Settings menu **LOD** (**CLASSIC** / **EXTENDED**), dev overlay **LOD**,
+`--lod classic|extended` <!-- id: knob:lod -->, and ++l++
 <!-- id: key:host.lod_toggle home --> switches between the two. `extended` draws
 many more triangles in wide views; see [Performance](performance.md).
 
@@ -145,12 +162,12 @@ The game fades distant terrain and objects into fog. `--fog`
 
 | Value | Effect |
 | --- | --- |
-| `original` | The game's own fade: each corner of a surface fades with distance, and each textured surface takes one of the game's sixteen fogged palette steps |
+| `classic` | The game's own fade: each corner of a surface fades with distance, and each textured surface takes one of the game's sixteen fogged palette steps |
 | `per-pixel` | The same fog curve, with the palette step picked at every pixel, so textures fade smoothly instead of in steps |
 | `off` | No distance fog |
 
-Unset, the fog follows the level of detail <!-- id: knob:fog -->: `original`
-under `original` LOD and `per-pixel` under `extended`, and it changes when the
+Unset, the fog follows the level of detail <!-- id: knob:fog -->: `classic`
+under `classic` LOD and `per-pixel` under `extended`, and it changes when the
 LOD changes. Choosing a value, by flag, in `openpete.toml`, with the
 [settings menu](../playing/settings-menu.md#rows)'s **FOG** row or with the dev
 overlay's **Fog** row under Display, fixes it; later LOD switches leave it
@@ -160,13 +177,13 @@ following the LOD. In `openpete.toml`, older
 `on` and `off` values are read as follow-LOD and `off`.
 
 Under `extended` LOD the game's fade on most levels is a blend toward the
-simpler distant geometry, which `extended` does not draw, so there `original`
+simpler distant geometry, which `extended` does not draw, so there `classic`
 and `per-pixel` fade only the levels whose distance is filled with fog, and
 `off` removes that fade too.
 
 `--fog-scale N` <!-- id: knob:fog_scale --> moves the fog N times farther
 away: 1 is the game's own fog, 100 turns it off in practice. Range 0.25 to
-128 <!-- id: knob:fog_scale -->. The default is 1 under both `original` and
+128 <!-- id: knob:fog_scale -->. The default is 1 under both `classic` and
 `extended` <!-- id: knob:fog_scale -->. Setting a fog scale, by flag or with
 the dev overlay's **Fog scale** row under Display's **Advanced**, fixes it;
 from then on LOD switches leave it alone.

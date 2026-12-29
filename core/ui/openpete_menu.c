@@ -25,7 +25,10 @@
 #include "openpete_host_input.h"     /* the published mouse snapshot */
 #include "openpete_host_mouse.h"     /* totals, ownership, probe */
 #include "openpete_devui.h"          /* ADVANCED opens the overlay */
+#include "openpete_keymap.h"         /* the input that activates a row */
+#include "openpete_texture_filter.h" /* TEX FILTER: the values on offer and what they show */
 
+#include <ctype.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -44,7 +47,7 @@ enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SS
 
 static const char* const ROW_LABEL[ROW_COUNT] = {
     "DISPLAY", "ASPECT", "FPS", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
-    "PIXELATION", "TEXTURES", "TEX FILTER", "DITHER", "LOD", "FOG", "FREECAM",
+    "PIXELATION", "TEX MAPPING", "TEX FILTER", "DITHER", "LOD", "FOG", "FREECAM",
     "ADVANCED", "EXIT GAME",
 };
 
@@ -74,7 +77,7 @@ ROW_SURFACE[ROW_MODEN + 1] = {
     [ROW_TEXMAP]  = { "menu.texmap",     "texture_mapping",  "AFFINE TEXTURES AS ON THE PSX",           1 },
     [ROW_TEXFILTER] = { "menu.texfilter", "texture_filter",  "SMOOTH TEXTURES INSTEAD OF SHARP PIXELS",  1 },
     [ROW_DITHER]  = { "menu.dither",     "dither",           "PSX 15 BIT COLOUR AND DITHER",            1 },
-    [ROW_LOD]     = { "menu.lod",        "lod",              "ORIGINAL OR FULL DETAIL AT ANY DISTANCE", 1 },
+    [ROW_LOD]     = { "menu.lod",        "lod",              "CLASSIC OR FULL DETAIL AT ANY DISTANCE",  1 },
     [ROW_FOG]     = { "menu.fog",        "fog",              "DISTANCE FOG",                            1 },
     [ROW_FREECAM] = { "menu.freecam",    "freecam",          "FLY THE CAMERA FREELY",                   0 },
     [ROW_ADVANCED] = { "menu.advanced",  NULL,               "MORE SETTINGS AND CONTROLS",              0 },
@@ -177,7 +180,7 @@ static int s_wobble_idx = 0;   /* OFF - re-synced from the live snap on open */
 static int s_pixel_idx  = 0;   /* OFF - re-synced from the live quantize on open */
 static int s_texmap_idx = 0;   /* CORRECT (perspective) - re-synced from the live mode on open */
 static int s_dither_idx = 0;   /* OFF - re-synced from the live flag on open */
-static int s_lod_idx    = 0;   /* ORIGINAL */
+static int s_lod_idx    = 0;   /* CLASSIC */
 static int s_freecam_idx = 0;  /* OFF - re-synced from the live state on open */
 static unsigned s_tick  = 0;   /* wobble/shimmer phase (draw step) */
 
@@ -265,7 +268,7 @@ static int s_modsel_idx = 0;
 /* FOG row entries, in the knob registry fog row's order: AUTO follows the
  * LOD mode (openpete_fog_mode_pinned() == OPENPETE_FOG_AUTO), the rest pin
  * openpete_fog_mode_t 0..2. Entry = pinned mode + 1. */
-static const char* const s_fog_labels[] = { "AUTO", "ORIGINAL", "PER-PIXEL", "OFF" };
+static const char* const s_fog_labels[] = { "AUTO", "CLASSIC", "PER-PIXEL", "OFF" };
 #define N_FOG ((int)(sizeof(s_fog_labels) / sizeof(s_fog_labels[0])))
 
 /** @brief Read the FOG row's entry from the live fog pin.
@@ -275,6 +278,55 @@ static const char* const s_fog_labels[] = { "AUTO", "ORIGINAL", "PER-PIXEL", "OF
  * @return 0 while the fog form follows the LOD mode, else the pinned mode + 1. */
 static int fog_idx_from_live(void) {
     return wrap_idx(openpete_fog_mode_pinned() + 1, N_FOG);
+}
+
+/** @brief Turn a text into what the menu's glyphs can show: capitals.
+ *
+ * @return @p text. */
+static char* capitals(char* text) {
+    for (char* c = text; *c; c++) *c = (char)toupper((unsigned char)*c);
+    return text;
+}
+
+/** @brief Spell the texture filter in force: a built-in's name, or what the menu shows for a mod. */
+static const char* texfilter_label(char* buf, int buflen) {
+    char now[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
+    openpete_texture_filter_chosen(now, sizeof now);
+    /* A filter that only the harness selects is in the renderer alone. */
+    if (!openpete_texture_filter_mod_of(now)) return openpete_native_get_texture_filter() ? "BILINEAR" : "NEAREST";
+    (void)openpete_texture_filter_standing(buf, (size_t)buflen);
+    return capitals(buf);
+}
+
+/** @brief Add to a hint what lets the texture filter in force draw: the input that activates a row, on the controller when one is connected, else on the keyboard. */
+static void texfilter_ask(char* buf, int buflen) {
+    km_source_t src[KM_MAX_SOURCES];
+    char key[64];
+    const size_t len = strlen(buf);
+    const int n = openpete_keymap_sources(OPK_MENU_SELECT, src, KM_MAX_SOURCES), pad = openpete_host_input_pad_connected(0);
+    int at = 0;
+    while (at < n && (src[at].kind != KM_SRC_KEY) != pad) at++;
+    if (!n) return;
+    openpete_keymap_source_label(&src[at < n ? at : 0], key, sizeof key);
+    snprintf(buf + len, (size_t)buflen - len, ". PRESS %s TO TRY IT", key);
+}
+
+/** @brief Queue the texture filter a step away from the one in force, or from the one queued before it.
+ *
+ * The values are those on offer now (knob_choice_at), which come and go with
+ * the mods that are on.
+ * @param step +1 or -1. */
+static void texfilter_step(int step) {
+    knob_desc_t* k = knob_registry_find("texture_filter");
+    char now[KNOB_STR_MAX], v[KNOB_STR_MAX], caption[KNOB_STR_MAX];
+    int n = 0, at = 0;
+    if (!k) return;
+    if (!knob_queue_pending_str(k, now, sizeof now)) knob_value_str(k, now, sizeof now);
+    for (; knob_choice_at(k, n, v, sizeof v, caption, sizeof caption); n++)
+        if (strcmp(v, now) == 0) at = n;
+    if (!knob_choice_at(k, wrap_idx(at + step, n), v, sizeof v, caption, sizeof caption) ||
+        knob_request_str(k, v, knob_writer(KNOB_WRITER_MENU)) != 0)
+        OPL_WARN_F("menu", "menu.texfilter: the step from %s was refused", now);
 }
 
 /** @brief Spell a row's current value for the glyph builder, the OSD, and the log.
@@ -315,9 +367,9 @@ static const char* value_str(int row, char* buf, int buflen) {
     case ROW_WOBBLE:   return on_off(s_wobble_idx);
     case ROW_PIXEL:    return s_pix_labels[s_pixel_idx];
     case ROW_TEXMAP:   return s_texmap_idx ? "AFFINE" : "CORRECT";
-    case ROW_TEXFILTER: return openpete_native_get_texture_filter() ? "BILINEAR" : "NEAREST";
+    case ROW_TEXFILTER: return texfilter_label(buf, buflen);
     case ROW_DITHER:   return s_dither_idx ? "15-BIT" : "OFF";
-    case ROW_LOD: return s_lod_idx ? "EXTENDED" : "ORIGINAL";
+    case ROW_LOD: return s_lod_idx ? "EXTENDED" : "CLASSIC";
     case ROW_FOG:      return s_fog_labels[fog_idx_from_live()];
     case ROW_FREECAM:  return on_off(s_freecam_idx);
     case ROW_ADVANCED: return "";   /* centered: the label IS the row */
@@ -345,7 +397,7 @@ static const char* value_str(int row, char* buf, int buflen) {
  * A row outside [0, ROW_COUNT) is ignored.
  * @param row The row index. */
 static void notify_row(int row) {
-    char vb[16];
+    char vb[OPENPETE_MENU_VALUE_MAX];
     if (row < 0 || row >= ROW_COUNT) return;
     const char* kb = ROW_SURFACE[row].id;
     const char* label = openpete_menu_row_label(row);
@@ -359,7 +411,7 @@ static void notify_row(int row) {
  * @param what The event name printed before the row, such as "opened".
  * @param row The row index. */
 static void log_row(const char* what, int row) {
-    char vb[16];
+    char vb[OPENPETE_MENU_VALUE_MAX];
     OPL_INFO_F("menu", "%s: [%s] = %s", what, ROW_LABEL[row], value_str(row, vb, sizeof vb));
 }
 
@@ -435,8 +487,8 @@ static void exit_game(void) {
  *
  * DISPLAY writes the opposite of the live window state, which the fullscreen
  * row's setter turns into the toggle request Alt+Enter raises; FOG writes the
- * entry @p step away from the live pin; TEX FILTER writes the filter the
- * renderer has not chosen; FREECAM writes the engage request,
+ * entry @p step away from the live pin and TEX FILTER the choice @p step away
+ * from the one in force; FREECAM writes the engage request,
  * which the camera site applies only when it differs from the live state.
  * The other value rows write the entry their shadow index selects. ADVANCED
  * and EXIT act (open_advanced, exit_game); the mod rows apply nothing here:
@@ -446,7 +498,7 @@ static void exit_game(void) {
  * marked too, since the writer reads the window state the request has
  * settled by then.
  * @param row The row index.
- * @param step The adjust direction, +1 or -1; FOG reads it. */
+ * @param step The adjust direction, +1 or -1; FOG and TEX FILTER read it. */
 static void apply_row(int row, int step) {
     double v;
     switch (row) {
@@ -467,7 +519,10 @@ static void apply_row(int row, int step) {
      * one-time device-idle hitch); the value string reads the local index. */
     case ROW_TEXMAP:   v = s_texmap_idx;                                     break;
     /* Read live, as FOG: no shadow index to go stale under the overlay. */
-    case ROW_TEXFILTER: v = !openpete_native_get_texture_filter();           break;
+    case ROW_TEXFILTER:
+        texfilter_step(step);
+        openpete_settings_save_mark(ROW_SURFACE[row].knob);
+        return;
     case ROW_DITHER:   v = s_dither_idx;                                     break;
     case ROW_LOD:      v = s_lod_idx;                                        break;
     /* Entry 0 unpins (OPENPETE_FOG_AUTO): the fog form follows LOD again. */
@@ -636,6 +691,19 @@ static int menu_in_close(const openpete_menu_layout_t* L, float x, float y) {
            y >= L->close_y && y <= L->close_y + L->close_cap_h;
 }
 
+/** @brief Press the row under the cursor with the left button: an action row acts, a value that waits for a press takes it, any other value steps. */
+static void click_row(int row) {
+    if (openpete_menu_row_centered(row)) {
+        openpete_host_mouse_probe_log("menu", "click row=%d -> activate", row);
+        openpete_menu_activate();
+    } else if (openpete_menu_confirm()) {
+        openpete_host_mouse_probe_log("menu", "click row=%d -> confirm", row);
+    } else {
+        openpete_host_mouse_probe_log("menu", "click row=%d -> adjust +1", row);
+        openpete_menu_adjust(+1);
+    }
+}
+
 void openpete_menu_mouse_poll(void) {
     if (!s_open) return;
     if (openpete_host_mouse_owned() == OPENPETE_MOUSE_OWNED_DEVUI) {
@@ -694,13 +762,7 @@ void openpete_menu_mouse_poll(void) {
             continue;
         }
         if (hit != s_cursor) openpete_menu_set_cursor(hit);
-        if (openpete_menu_row_centered(hit)) {
-            openpete_host_mouse_probe_log("menu", "click row=%d -> activate", hit);
-            openpete_menu_activate();
-        } else {
-            openpete_host_mouse_probe_log("menu", "click row=%d -> adjust +1", hit);
-            openpete_menu_adjust(+1);
-        }
+        click_row(hit);
     }
     for (int64_t n = 0; n < right; n++) {
         if (hit < 0 || row_action_only(hit)) {
@@ -828,8 +890,13 @@ const char* openpete_menu_row_label(int row) {
     return (row >= 0 && row < ROW_COUNT) ? ROW_LABEL[row] : "";
 }
 
-const char* openpete_menu_row_hint(int row) {
+const char* openpete_menu_row_hint(int row, char* buf, int buflen) {
     if (row < 0 || row >= ROW_COUNT || !ROW_SURFACE[row].hint) return "";
+    if (row == ROW_TEXFILTER) {
+        openpete_texture_filter_hint(buf, (size_t)buflen);
+        if (openpete_texture_filter_try(0)) texfilter_ask(buf, buflen);
+        if (buf[0]) return capitals(buf);
+    }
     return ROW_SURFACE[row].hint;
 }
 
@@ -917,6 +984,12 @@ void openpete_menu_adjust(int dx) {
     const int row = s_cursor;
     if (knob_request_call(announce_row, &row, sizeof row, knob_writer(KNOB_WRITER_MENU)) != 0)
         announce_row(&row, knob_writer(KNOB_WRITER_MENU));   /* a full queue: announce now */
+}
+
+int openpete_menu_confirm(void) {
+    if (!s_open || s_cursor != ROW_TEXFILTER || !openpete_texture_filter_try(1)) return 0;
+    log_state("confirm");
+    return 1;
 }
 
 void openpete_menu_activate(void) {

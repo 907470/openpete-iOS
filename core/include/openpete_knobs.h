@@ -24,9 +24,11 @@
  */
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "openpete_thread_roles.h"
+#include "openpete_value_words.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -102,8 +104,9 @@ typedef enum {
  * values are mod content claimed at run time, so a vocabulary that loses a
  * token between builds is not a removed control. NO_MOD: the row is outside
  * the mod surface. ONE_TOKEN: a STRING row whose value is one whole entry of
- * enum_values, drawn as a choice; the entry has no number a config, a mod
- * or a bug bundle could hold, so entries may be added or reordered. */
+ * enum_values, or of what choice_at offers, drawn as a choice; the entry has
+ * no number a config, a mod or a bug bundle could hold, so entries may be
+ * added or reordered. */
 #define KNOB_FLAG_HOLD           0x01u
 #define KNOB_FLAG_CONTENT_TOKENS 0x02u
 #define KNOB_FLAG_NO_MOD         0x04u
@@ -256,6 +259,19 @@ typedef struct knob_desc {
      * knob_write_num calls it in place of set_num when set; set_num stays
      * the NULL-holder form. */
     int (*set_hold)(struct knob_desc *k, double v, const char *holder);
+
+    /* KNOB_FLAG_ONE_TOKEN rows whose values are partly names given at run
+     * time. choice_at copies the i-th value the row offers now, enum_values
+     * included, and its caption, and returns 0 past the last; takes reports
+     * whether a text is a value, offered or not; note writes what is to be
+     * said of the value in force, "" for nothing; confirm reports whether
+     * that value waits for a press of the player's before it does anything,
+     * and with 1 takes the press. NULL = enum_values are all there is. Any
+     * thread. */
+    int  (*choice_at)(const struct knob_desc *k, int i, char *value, size_t vcap, char *caption, size_t ccap);
+    int  (*takes)(const char *v);
+    void (*note)(char *buf, size_t cap);
+    int  (*confirm)(int go);
 } knob_desc_t;
 
 /* Arity of a row's flag: the default, a flag that takes no value
@@ -633,14 +649,44 @@ static inline const char *knob_enum_token(const knob_desc_t *k, int i) {
 }
 
 /** @brief Return the index of the entry whose token is @p v, compared whole, or -1.
+ *
+ * A former spelling of the row's value (openpete_value_words.h) names the
+ * entry of its present one.
  * @param k A row with enum_values.
  * @param v The token. */
 static inline int knob_token_index(const knob_desc_t *k, const char *v) {
+    v = k ? openpete_value_word(k->id, v) : NULL;
     for (int i = 0; k && v && i < k->enum_count; i++) {
         const char *t = knob_enum_token(k, i);
         if (t && !strcmp(t, v)) return i;
     }
     return -1;
+}
+
+/** @brief Copy the i-th value a KNOB_FLAG_ONE_TOKEN row offers now, and its caption.
+ *
+ * @param k The row.
+ * @param i From 0.
+ * @param value Receives the value.
+ * @param vcap Its size.
+ * @param caption Receives the caption.
+ * @param ccap Its size.
+ * @return 1, or 0 past the last. */
+static inline int knob_choice_at(const knob_desc_t *k, int i, char *value, size_t vcap, char *caption, size_t ccap) {
+    if (k->choice_at) return k->choice_at(k, i, value, vcap, caption, ccap);
+    const char *t = knob_enum_token(k, i);
+    if (!t) return 0;
+    snprintf(value, vcap, "%s", t);
+    snprintf(caption, ccap, "%s", t);
+    return 1;
+}
+
+/** @brief Report whether a KNOB_FLAG_ONE_TOKEN row takes a text as its value, offered now or not.
+ *
+ * @param k The row.
+ * @param v The text. */
+static inline int knob_choice_ok(const knob_desc_t *k, const char *v) {
+    return k->takes ? k->takes(v) : knob_token_index(k, v) >= 0;
 }
 
 #ifdef __cplusplus

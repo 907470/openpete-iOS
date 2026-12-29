@@ -54,14 +54,14 @@ int no_lod_apply_options(const openpete_options_t* opts);
  * stores wanted values from any thread; openpete_no_lod_latch moves them
  * into openpete_no_lod and openpete_fog_scale, which the native feeders read
  * on every walk. Display policy only, no gameplay effect.
- * @param on Nonzero for extended (full detail), 0 for original.
+ * @param on Nonzero for extended (full detail), 0 for classic.
  * @param fog_scale Fog multiplier, or 0 or below for the mode default. */
 void openpete_no_lod_set(int on, float fog_scale);
 
 /** @brief Return the LOD mode the next latch applies: the boot value or the last openpete_no_lod_set value; safe on any thread.
  *
  * For the settings rows and the LOD hotkey, which show and flip the choice.
- * @return 1 for extended, 0 for original. */
+ * @return 1 for extended, 0 for classic. */
 int openpete_no_lod_wanted(void);
 
 /** @brief Return the fog multiplier the next latch applies: the boot value or the last value a setter stored; safe on any thread.
@@ -78,7 +78,7 @@ int openpete_no_lod_latch(void);
 /** @brief The distance-fog form in effect: the pinned mode, else the one the LOD mode gives.
  *
  * Unpinned (OPENPETE_FOG_AUTO, the default) it follows openpete_no_lod on
- * every call: OPENPETE_FOG_ORIGINAL under original LOD, PER_PIXEL under
+ * every call: OPENPETE_FOG_ORIGINAL under classic LOD, PER_PIXEL under
  * extended. The terrain walk latches it once per walk; the moby emit and the
  * portal previews read it as they draw. Display policy only.
  * @return OPENPETE_FOG_ORIGINAL, OPENPETE_FOG_PER_PIXEL or OPENPETE_FOG_OFF. */

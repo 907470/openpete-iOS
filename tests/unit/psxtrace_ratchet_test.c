@@ -7,6 +7,7 @@
  * fed is stale, that an unarmed list fails nothing and a `strict` one
  * everything, and that the load-span rule classifies a synthetic record
  * sequence as the verifier does. */
+#include "openpete_log.h"
 #include "openpete_psxtrace.h"
 
 #include <stdint.h>
@@ -89,6 +90,23 @@ static void test_files(const char* path) {
     openpete_ratchet_reset();
 }
 
+/** @brief Check that a list is named by its file alone, however long its folder and with either separator. */
+static void test_name(void) {
+    /* A file of the current folder whose name reads as a Windows path longer than the name kept. */
+    static const char list[] = "\\\\wsl.localhost\\Ubuntu\\home\\somebody\\code\\openpete\\worktrees\\a-worktree-with-a-long-name\\games\\spyro-1"
+                               "\\manifest\\tolerated\\psxtrace-demo-20k.toml";
+    put(list, "[gte]\n");
+    check(openpete_ratchet_load(list) == 0, "a list named by a Windows path loads");
+    openpete_log_capture_begin();
+    openpete_ratchet_report(0);
+    size_t len = 0;
+    char* said = openpete_log_capture_end(&len);
+    check(said && strstr(said, "ratchet: key=psxtrace-demo-20k armed=1"), "it is named by its file alone");
+    free(said);
+    remove(list);
+    openpete_ratchet_reset();
+}
+
 /** @brief Check the load-span rule over a synthetic record sequence with bursts. */
 static void test_span(void) {
     /* Records 0..9: the reference issues a read at 2; a load burst opens at
@@ -119,6 +137,7 @@ int main(int argc, char** argv) {
     const char* path = argc > 1 ? argv[1] : "psxtrace_ratchet_test.toml";
     test_exact(path);
     test_files(path);
+    test_name();
     test_span();
     remove(path);
     printf("%s\n", g_fail ? "psxtrace_ratchet_test: FAIL" : "psxtrace_ratchet_test: PASS");

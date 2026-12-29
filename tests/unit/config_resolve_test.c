@@ -298,7 +298,7 @@ static void case_alias_collapses(void) {
         "\"--no-lod\" = true\n"
         "[game.spyro-1]\n"
         "lod = \"original\"\n", NULL, 0);
-    expect_flag_value(&r, "--lod", "original");
+    expect_flag_value(&r, "--lod", "classic");   /* the present spelling of the file's word */
     expect_no_flag(&r, "--no-lod");
 
     r = run("alias wins when it is the higher tier",

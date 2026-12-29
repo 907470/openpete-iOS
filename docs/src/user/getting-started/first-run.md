@@ -233,8 +233,8 @@ OpenPete ([Settings menu](../playing/settings-menu.md#exit-game)).
 ## Upgrades
 
 Install a new release over the old one, or beside it (see
-[Installing](install.md)). The first start of a new release recompiles each
-game once more from the library's own copy of the disc: 12 to 50 seconds,
+[Installing](install.md)). When a release changes a game's generated code,
+its first start recompiles that game from the library's own copy of the disc: 12 to 50 seconds,
 behind the same progress screen, starting at **Reading game code from your
 disc**, or in the background while the game page shows. The original disc image is not needed.
 
@@ -244,6 +244,6 @@ What carries over:
 | --- | --- |
 | Settings (`openpete.toml`) | Kept. On Windows, extracting the new zip over the old folder replaces the shipped `openpete.toml` next to the exe; your in-game saved settings live in the same file, so extract into a new folder and copy the file across, or re-save after the upgrade. |
 | Memory cards | Kept. |
-| Savestates | Refused by a build whose compiled game differs from the one that wrote them; the log names the state as made against a different build. Finish with savestates before upgrading. |
-| Library | Kept; each release adds its own compiled build to the entry. |
+| Savestates | Kept from v0.5.0 on, except where a release changes what a savestate holds; that release refuses the older ones, and the running game goes on untouched. They also load from a new folder, as on Windows, where cards and savestates stand in the program folder: move or copy `cards` and `states` across before you save in the new folder ([A savestate from another folder](../playing/saves.md#a-savestate-from-another-folder)). An older release may refuse the savestates of a newer one; v0.5.1 and earlier always do. |
+| Library | Kept. A release that changes how a game is compiled adds its own compiled build to the entry; any other goes on with the one that is there. |
 | `gamecontrollerdb.txt` next to the exe (Windows) | Replaced by the new zip. Keep your own mapping lines elsewhere; see [Controllers](../customizing/controllers.md). |

@@ -253,7 +253,13 @@ static int attach_and_compile(const openpete_options_t* opts, const char* librar
     }
     openpete_boot_mark(OP_BOOT_MODULE_ATTACHED);
     openpete_mods_prepare(opts, openpete_launcher_progress, openpete_launcher_run_task);
-    if (openpete_launcher_quit_taken()) {   /* a quit during the mod compile */
+    if (!openpete_launcher_quit_taken()) {
+        static const openpete_mods_prepare_ui_t ui = { openpete_launcher_progress, openpete_launcher_quit_taken,
+                                                       openpete_launcher_skip_offer, openpete_launcher_skip_taken };
+        openpete_psx_install_crash_handler();   /* the first code of a mod runs in the pass */
+        openpete_mods_prepare_steps(opts, &ui, openpete_launcher_run_task);
+    }
+    if (openpete_launcher_quit_taken()) {   /* a quit during the mod compile or a prepare step */
         *exit_now = 1;
         return OPENPETE_EXIT_OK;
     }

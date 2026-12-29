@@ -19,6 +19,7 @@
 // ledger change. A last block compares each owner's ledger bytes per pool
 // with openpete_mods_arena_owner_use, the figures the Mods panel draws.
 
+#include "openpete_log.h"
 #include "openpete_mods.h"
 #include "openpete_env_rows.h"
 #include "openpete_fiber.h"
@@ -113,7 +114,7 @@ static void pc_reload_rows(void) {
     memcpy(hdr, buf, sizeof hdr);
     if (hdr[0] != 4u) {
         static int warned;
-        if (!warned) fprintf(stderr, "[arena-pages] state section version %u, expected 4: no owners\n", hdr[0]);
+        if (!warned) OPL_WARN_F("arena-pages", "state section version %u, expected 4: no owners", hdr[0]);
         warned = 1;
         free(buf);
         return;

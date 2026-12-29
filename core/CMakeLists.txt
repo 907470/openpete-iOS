@@ -54,6 +54,7 @@ add_library(openpete_core STATIC
     config/identify.c
     config/game_registry.c
     config/knob_registry.c
+    config/texture_filter_choice.c
     config/knob_request.c
     config/settings_save.c
     config/paths.c
@@ -151,6 +152,8 @@ add_library(openpete_core STATIC
     record/bugreport_thumbs.c
     ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c
     record/savestate.c
+    record/state_card.c
+    record/state_ident.c
     record/rewind.c
     record/rewind_pages.c
     record/discontinuity.c
@@ -215,6 +218,7 @@ add_library(openpete_core STATIC
     # openpete_devui.h; native-vk-only, live presents only); the G camlock
     # and F freecam tools.
     ui/openpete_menu.c
+    ui/texture_filter_hint.c
     ui/overlay_anchor.c
     ui/openpete_osd.c
     ui/devui.cpp
@@ -239,6 +243,9 @@ add_library(openpete_core STATIC
     mods/handoff.c
     mods/mod_loader.c
     mods/mod_prepare.c
+    mods/mod_prepare_store.cpp
+    mods/mod_prepare_run.c
+    mods/mod_prepare_end.c
     mods/mod_games.c
     mods/mod_copies.c
     mods/mod_mat_keys.c
@@ -254,13 +261,30 @@ add_library(openpete_core STATIC
     mods/mod_glsl.c
     mods/mod_spv_cdata.c
     mods/mod_spv_reflect.c
+    mods/mod_spv_alpha.c
     mods/mod_mat_link.c
+    mods/mod_filter.c
+    mods/mod_filter_mark.c
+    mods/mod_filter_edit.c
+    mods/mod_filter_macros.c
+    mods/mod_filter_pick.c
+    mods/mod_filter_result.c
+    mods/mod_filter_source.c
+    mods/mod_filter_state.c
+    mods/mod_filter_store.c
+    mods/mod_filter_text.c
+    mods/mod_filter_words.c
+    mods/mod_spv_filter.c
     mods/mod_shader.c
     mods/mod_shader_stamp.c
+    mods/mod_shader_ihash.c
     mods/mod_object.c
     mods/mod_unpack.c
     mods/mod_deps.c
+    mods/mod_prepare_table.c
     mods/mod_twin.c
+    mods/mod_form.c
+    mods/mod_filter_stages.c
     mods/mod_link_prefetch.c
     mods/mod_material_resolve.c
     ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c
@@ -309,6 +333,7 @@ add_library(openpete_core STATIC
     renderer/native_render.c
     renderer/nr/nr_carry_match.c
     renderer/nr/nr_filter.c
+    renderer/nr/nr_filter_plan.c
     renderer/nr/nr_hd_cache.c
     renderer/nr/nr_hdfold.c
     renderer/nr/nr_launcher.c
@@ -346,6 +371,7 @@ add_library(openpete_core STATIC
     host/atomic_file.c
     # Narrow strings to and from std::filesystem::path.
     host/fs_path.cpp
+    host/remove_tree.c
     host/http_get.c
     # The values of the environment variables the running process edits
     # (openpete_env_rows.h).
@@ -386,6 +412,26 @@ add_custom_command(
     COMMENT "Generating openpete_mark_icon.c (gen_dist_icon.py)"
     VERBATIM)
 target_sources(openpete_core PRIVATE ${_mark_icon_c})
+
+# The name of the texture filter checker (openpete_mod_filter_checker): a hash
+# of its sources and of glslang's, under which mods' check results are kept.
+# The script finds the sources by their includes and names them in the
+# depfile, so an edit to any of them makes another checker.
+set(_filter_checker_c ${CMAKE_BINARY_DIR}/gen/openpete_mod_filter_checker.c)
+if(OPENPETE_BUILD_GLSLANG)
+    set(_filter_checker_glslang --glslang ${CMAKE_SOURCE_DIR}/third_party/glslang)
+endif()
+add_custom_command(
+    OUTPUT  ${_filter_checker_c}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
+    COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/gen_filter_checker.py
+            --root ${CMAKE_SOURCE_DIR} ${_filter_checker_glslang}
+            --out ${_filter_checker_c} --depfile ${_filter_checker_c}.d
+    DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_filter_checker.py
+    DEPFILE ${_filter_checker_c}.d
+    COMMENT "Generating openpete_mod_filter_checker.c (gen_filter_checker.py)"
+    VERBATIM)
+target_sources(openpete_core PRIVATE ${_filter_checker_c})
 
 # libco: cooperative single-fiber scheduler. third_party/libco/libco.c
 # `#include`s a per-arch sibling (amd64.c on x86_64 Linux/macOS, fiber.c
@@ -831,9 +877,12 @@ if(NOT CMAKE_HOST_WIN32)
     #                         is the root of the portable data layout)
     #   - host/atomic_file.c  MoveFileExW (replace a file in one step)
     #   - host/fs_path.cpp    code page conversion of path strings
+    #   - host/remove_tree.c  FindFirstFileW (directories past 260 characters)
     #   - host/http_get.c     WinHTTP (the launcher's update check)
     #   - psx/disc_fs_probe.c GetDriveTypeW (is the disc image on a network
     #                         or CD-ROM drive, for --disc-cache auto)
+    #   - mods/mod_prepare_end.c SetConsoleCtrlHandler (a console closed during
+    #                         a mod's prepare step)
     # The rest of core/ must remain game-agnostic AND platform-agnostic,
     # so keep the grep-guard but list the exempt TUs by name. New core
     # TUs that need Win32 APIs MUST be added here AND keep their
@@ -850,7 +899,7 @@ if(NOT CMAKE_HOST_WIN32)
     add_custom_target(openpete_core_purity_check ALL
         COMMAND ${CMAKE_COMMAND} -E echo "Checking core/ purity..."
         COMMAND bash -c "! grep -rE '0x800[0-9a-fA-F]{4}' ${CMAKE_SOURCE_DIR}/core/ --include='*.c' --include='*.h' --include='*.cpp' --include='*.hpp' | grep -vE '^[^:]+:[[:space:]]*#[[:space:]]*define'"
-        COMMAND bash -c "! grep -rE 'CreateFiber|<windows.h>' ${CMAKE_SOURCE_DIR}/core/ --include='*.c' --include='*.h' --include='*.cpp' --include='*.hpp' --exclude='crash.c' --exclude='openpete_time.c' --exclude='openpete_frame_time_log.c' --exclude='mod_loader.c' --exclude='host_spawn.c' --exclude='paths.c' --exclude='log_file.c' --exclude='window_restack.c' --exclude='atomic_file.c' --exclude='fs_path.cpp' --exclude='http_get.c' --exclude='disc_image.c' --exclude='disc_fs_probe.c' --exclude='mod_arena.c' --exclude='rewind_pages.c' --exclude='bugreport_write.c' --exclude='bugreport_redact.c'"
+        COMMAND bash -c "! grep -rE 'CreateFiber|<windows.h>' ${CMAKE_SOURCE_DIR}/core/ --include='*.c' --include='*.h' --include='*.cpp' --include='*.hpp' --exclude='crash.c' --exclude='openpete_time.c' --exclude='openpete_frame_time_log.c' --exclude='mod_loader.c' --exclude='host_spawn.c' --exclude='paths.c' --exclude='log_file.c' --exclude='window_restack.c' --exclude='atomic_file.c' --exclude='fs_path.cpp' --exclude='remove_tree.c' --exclude='http_get.c' --exclude='disc_image.c' --exclude='disc_fs_probe.c' --exclude='mod_prepare_end.c' --exclude='mod_arena.c' --exclude='rewind_pages.c' --exclude='bugreport_write.c' --exclude='bugreport_redact.c'"
         COMMENT "core/ purity check: no Spyro addresses, no Win32-only APIs"
         VERBATIM)
 
@@ -908,6 +957,17 @@ if(NOT CMAKE_HOST_WIN32)
         COMMAND ${CMAKE_COMMAND} -E echo "Checking realloc results..."
         COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/realloc_guard.py tree ${CMAKE_SOURCE_DIR}
         COMMENT "realloc fence: every realloc result is NULL-tested before it replaces its block"
+        VERBATIM)
+
+    # A savestate loads in every build of one OPENPETE_STATE_ABI, so a change to
+    # what a saved byte means moves that number. scripts/fences/
+    # state_meaning.py refuses a changed section layout, stored address base
+    # or recompiler source that is neither under a new number nor accepted
+    # with a reason in baselines/state/meaning.tsv.
+    add_custom_target(openpete_state_meaning ALL
+        COMMAND ${CMAKE_COMMAND} -E echo "Checking the savestate layout..."
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/state_meaning.py check ${CMAKE_SOURCE_DIR}
+        COMMENT "state fence: a saved byte's meaning changes only with OPENPETE_STATE_ABI"
         VERBATIM)
 
     # The process environment is written only at boot: glibc's setenv of a new

@@ -24,6 +24,7 @@
 #include "openpete_input_lock.h"
 #include "openpete_rumble.h"
 #include "openpete_psx.h"
+#include "psx_runtime_host.h"
 #include "openpete_discontinuity.h"
 #include "openpete_recomp_module.h"
 #include "openpete_ticker.h"
@@ -88,6 +89,7 @@
 #include "runahead.h"
 #include "eager.h"
 
+#include "PsyX/PsyX_globals.h" /* PsyX_Log_SetSink */
 #include "PsyX/PsyX_public.h"  /* g_PsyX_Pad_InputOverride */
 
 #include <SDL3/SDL.h>
@@ -277,6 +279,44 @@ static SDL_AtomicInt g_native_fs_toggle_request;
 void openpete_native_request_fullscreen_toggle(void)
 {
     SDL_SetAtomicInt(&g_native_fs_toggle_request, 1);
+}
+
+/* The size a script asks for, W << 16 | H, 0 for none: written by the host
+ * loop, taken by the thread that owns the window. */
+static SDL_AtomicInt s_resize_request;
+
+/** @brief Set the native window to the requested size, if one waits; on the thread that owns the window. */
+static void resize_request_apply(void)
+{
+    if (!SDL_GetAtomicInt(&s_resize_request)) return;
+    const int req = SDL_SetAtomicInt(&s_resize_request, 0);
+    SDL_Window *win = openpete_native_render_window();
+    if (!win) return;
+    const bool ok = SDL_SetWindowSize(win, req >> 16, req & 0xFFFF);
+    OPL_INFO_F("native", "scripted resize to %dx%d%s", req >> 16, req & 0xFFFF, ok ? "" : ": refused");
+}
+
+/* Documented at the declaration in run_internal.h. */
+void host_resize_poll(bool split) OP_REQUIRES(sim)
+{
+    /* What is left of the schedule; the variable is read once. */
+    static const char *rest OP_GUARDED_BY(sim);
+    static bool read OP_GUARDED_BY(sim);
+    if (!read) rest = op_envrow_get("OPENPETE_RESIZE_AT_VBL");
+    read = true;
+    if (!rest || !*rest) return;
+    unsigned vbl = 0;
+    int w = 0, h = 0, len = 0;
+    if (sscanf(rest, "%u:%5dx%5d%n", &vbl, &w, &h, &len) != 3 || w <= 0 || h <= 0 || w > 0x7FFF || h > 0x7FFF ||
+        (rest[len] && rest[len] != ',')) {
+        OPL_WARN_F("native", "OPENPETE_RESIZE_AT_VBL: no N:WxH[,N:WxH...] at '%s'; the rest is ignored", rest);
+        rest = NULL;
+        return;
+    }
+    if (openpete_feed_key_now() < vbl) return;
+    rest += len + (rest[len] == ',');
+    SDL_SetAtomicInt(&s_resize_request, w << 16 | h);
+    if (!split) resize_request_apply();
 }
 
 /* The process's single event pump.
@@ -1556,7 +1596,7 @@ void host_pace_env_build(char* env, unsigned env_bytes, const openpete_options_t
                             opts->fullscreen ? 1 : 0,
                             render_fps,
                             openpete_interp_toggle_on(),
-                            runahead_requested(),
+                            openpete_runahead_requested(),
                             tick_scale,
                             openpete_split_applies(opts) ? 1 : 0,
                             openpete_host_input_legacy(),
@@ -1593,8 +1633,8 @@ static int s_skip_mute = 0;
 
 /* The device feed's phases: its hold policy and per-phase counters. Boot is
  * the phase until the host loop's first iteration names another. */
-enum { PH_BOOT, PH_SKIP, PH_UNLOCKED, PH_PAUSED, PH_LIVE, PH_HEADLESS };
-static const char* const s_feed_phase_names[] = { "boot", "skip", "unlocked", "paused", "live", "headless" };
+enum { PH_BOOT, PH_SKIP, PH_UNLOCKED, PH_PAUSED, PH_LIVE, PH_HEADLESS, PH_REWIND };
+static const char* const s_feed_phase_names[] = { "boot", "skip", "unlocked", "paused", "live", "headless", "rewind" };
 
 /** @brief Set up the SPU render's output sinks before any SPU init: the capture ring, the audio dump, the feed's synthetic device, and the exit summary.
  *
@@ -1659,13 +1699,14 @@ static void audio_sinks_setup(const openpete_options_t* opts) {
 }
 
 /* Documented at the declaration in run_internal.h. */
-void audio_feed_sync(int unlock_fps, int headless, int paused) {
+void audio_feed_sync(int unlock_fps, int headless, int paused, int rewound) {
     int ph = PH_LIVE;
     if (headless)                                ph = PH_HEADLESS;
     else if (openpete_fast_boot_active)          ph = PH_BOOT;
     else if (paused)                             ph = PH_PAUSED;
     else if (openpete_skip_present_until_level)  ph = PH_SKIP;
     else if (unlock_fps)                         ph = PH_UNLOCKED;
+    else if (rewound)                            ph = PH_REWIND;
     PsyX_SPUFeed_SetPhase(ph, s_feed_phase_names[ph], SDL_GetAtomicInt(&openpete_vbl_device));
     PsyX_SPUFeed_SetHold(ph != PH_LIVE && ph != PH_HEADLESS);
 }
@@ -1709,7 +1750,7 @@ void host_live_knobs_publish(int render_fps, double tick_scale)
 }
 
 /* Documented at the declaration in run_internal.h. */
-void live_knob_drain(host_pacer_t* P)
+void live_knob_drain(host_pacer_t* P) OP_REQUIRES(sim)
 {
     if (!SDL_GetAtomicInt(&s_knob_pending)) return;
     knob_lock();
@@ -2722,6 +2763,7 @@ static int run_split_threaded(const openpete_options_t* opts) OP_REQUIRES(sim)
             openpete_native_toggle_fullscreen();
             OPL_INFO_F("native", "%s", "fullscreen toggle: main done");
         }
+        resize_request_apply();
         openpete_pace_host_pump(hp_t0, hp_waited, hp_pumped, hp_input,
                                 (int64_t)op_now(), hp_window);
     }
@@ -2854,12 +2896,24 @@ static bool headless_video_setup(const openpete_options_t* opts) {
     return !psyx_gl || headless_gl_probe(opts);
 }
 
+/** @brief Write a warning or an error of PsyCross's as a line of the log, without its own prefix and line end.
+ * @param is_error 1 for an error, 0 for a warning.
+ * @param text The message. */
+static void psyx_log_sink(int is_error, const char* text) {
+    static const char prefix[] = "[Psy-X] ";
+    if (strncmp(text, prefix, sizeof prefix - 1) == 0) text += sizeof prefix - 1;
+    const int n = (int)strcspn(text, "\r\n");
+    if (is_error) OPL_ERROR_F("psyx", "%.*s", n, text);
+    else          OPL_WARN_F("psyx", "%.*s", n, text);
+}
+
 /** @brief Run the host on main's `sim` hold: the body of openpete_run.
  *
  * @param opts The parsed options.
  * @return The process exit code. */
 static int run_on_sim(const openpete_options_t* opts) OP_REQUIRES(sim) {
     openpete_log_init(opts->log_format, opts->log_level_spec);
+    PsyX_Log_SetSink(psyx_log_sink);
     openpete_disc_trace_set_vbl_source(disc_trace_vbl);
     /* The stderr mirror is normally already up (main() opens it before
      * attaching the recomp module). Harmless no-op if so; this covers

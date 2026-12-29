@@ -231,9 +231,8 @@ static pad_family_t pad_family(SDL_GamepadType t) {
     }
 }
 
-/** @brief Return the face-button label SDL gives a button on a gamepad type, or NULL for a non-face button. */
-static const char* pad_face_label(SDL_GamepadType t, SDL_GamepadButton b) {
-    switch (SDL_GetGamepadButtonLabelForType(t, b)) {
+const char* openpete_keymap_pad_face_label(int type, int button) {
+    switch (SDL_GetGamepadButtonLabelForType((SDL_GamepadType)type, (SDL_GamepadButton)button)) {
     case SDL_GAMEPAD_BUTTON_LABEL_A:        return "A";
     case SDL_GAMEPAD_BUTTON_LABEL_B:        return "B";
     case SDL_GAMEPAD_BUTTON_LABEL_X:        return "X";
@@ -307,7 +306,7 @@ static const char* km_sdl_pad_label(int kind, int code, int invert) {
     if (kind == KM_SRC_PADAXIS)
         return pad_axis_label(f, (SDL_GamepadAxis)code, invert);
     if (kind != KM_SRC_PADBTN) return NULL;
-    const char* face = pad_face_label(t, (SDL_GamepadButton)code);
+    const char* face = openpete_keymap_pad_face_label(t, code);
     return face ? face : pad_named_button(f, (SDL_GamepadButton)code);
 }
 

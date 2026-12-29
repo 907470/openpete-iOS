@@ -832,6 +832,51 @@ static void sc_fullscreen_toggle(void) OP_REQUIRES(sim)
     drv_stop();
 }
 
+/** @brief Publish scenes 10 ms apart, then borrow the display and check the size its owner composes at (P-SIZE).
+ * @param ns How long to publish.
+ * @param w The width the present thread must compose at by then.
+ * @param what What the window did, for the message. */
+static void drv_scenes_at(int64_t ns, int w, const char *what) OP_REQUIRES(sim)
+{
+    for (const int64_t end = sched_now() + ns; sched_now() < end; drv_sleep(10000000))
+        drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    const int was = drv_borrow();
+    prop_eval(P_SIZE);
+    if (s_nr.win_w != w) prop_fail(P_SIZE, "%s: the present thread composes at %d wide, not %d", what, s_nr.win_w, w);
+    drv_return(was);
+}
+
+/** @brief Start with a scene rendered and no image held for it: the acquire after its render times out, so its present acquires again. */
+static void drv_begin_unheld(void) OP_REQUIRES(sim)
+{
+    fakevk_force(FK_CALL_ACQUIRE, 0, VK_TIMEOUT);
+    drv_begin();
+    drv_publish(sched_now() + 1000000, OP_PACE_CANONICAL);
+    drv_sleep(500000);
+}
+
+/** @brief Fullscreen toggle between a render and its present: the present is refused, and acquire-first order must reach the new size without a drag's settle. */
+static void sc_toggle_after_render(void) OP_REQUIRES(sim)
+{
+    drv_begin_unheld();
+    atomic_store(&s_resize.immediate_at_ns, (uint64_t)sched_now());
+    fakevk_set_window(2560, 1440);
+    drv_scenes_at(80000000, 2560, "a toggle after the render");
+    drv_stop();
+}
+
+/** @brief A drag's steps from between a render and its present on: no step is adopted before the size has held still for the settle, the last one then is. */
+static void sc_drag_after_render(void) OP_REQUIRES(sim)
+{
+    drv_begin_unheld();
+    fakevk_set_window(1281, 720);
+    drv_sleep(100000000);
+    fakevk_set_window(1282, 720);
+    drv_scenes_at(100000000, 1280, "a drag 100 ms after its last step");
+    drv_scenes_at(80000000, 1282, "a drag 180 ms after its last step");
+    drv_stop();
+}
+
 /** @brief Ring pressure (ring of 3): a slowed present thread while the producer publishes faster; supersede at pick and ring-full refusal. */
 static void sc_ring_pressure(void) OP_REQUIRES(sim)
 {
@@ -1002,6 +1047,8 @@ static const pt_scenario k_scenarios[] = {
       { { [FK_CALL_ACQUIRE] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL,
           [FK_CALL_PRESENT] = FK_OUT_OUT_OF_DATE | FK_OUT_SUBOPTIMAL }, GPU_DEFAULT }, 0 },
     { "fullscreen_toggle", sc_fullscreen_toggle, 48, 1, 1, 0, 3000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
+    { "toggle_after_render", sc_toggle_after_render, 48, 1, 1, 0, 3000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
+    { "drag_after_render", sc_drag_after_render, 48, 1, 1, 0, 3000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
     { "ring_pressure", sc_ring_pressure, 3, 2, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
     { "discontinuity_flush", sc_discontinuity_flush, 48, 2, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
     { "discontinuity_flush_unstaged", sc_discontinuity_flush_unstaged, 48, 2, 1, 0, 2000000000LL, { { 0 }, GPU_DEFAULT }, 0 },
@@ -1361,6 +1408,8 @@ static const pt_mutant k_mutants[] = {
     { "kick_no_signal",             "kick_no_signal",             "acquire_first",           0, PB(P_SERVE), 0 },
     { "toggle_first_size",          "toggle_first_size",          "fullscreen_toggle",       0, PB(P_SIZE), 0 },
     { "toggle_never_ends",          "toggle_never_ends",          "fullscreen_toggle",       0, PB(P_SIZE), 0 },
+    { "acquire_no_follow",          "acquire_no_follow",          "toggle_after_render",     0, PB(P_SIZE), 0 },
+    { "drag_no_settle",             "drag_no_settle",             "drag_after_render",       0, PB(P_SIZE), 0 },
     { "busy_after_unlock",          "busy_after_unlock",          "drain_staged_hold",       0, PB(P_OWNER), 1 },
 };
 enum { N_MUTANTS = (int)(sizeof k_mutants / sizeof k_mutants[0]) };

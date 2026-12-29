@@ -107,7 +107,7 @@ class GoldenIdentity(unittest.TestCase):
                 "srand": ("0 0 5 0x1f", "calls"), "cdsync": ("0 0 5 1 1 1 0x1 100", "calls"),
                 "spuxfer": ("0 0 5 0 0 1 0x1 100", "calls"), "vblpos": ("0 0 5 irq 0x1 - 0 0x1 0 1 100 - -", "rows"),
                 "spuq": ("0 0 5 setkey 0x1 0x2 100 1 1", "rows"), "spureg": ("0 0 5 0 kon 0x1 0x2 - 100", "rows"), "padcmd": ("0 0 5 1 0x42", "commands"),
-                "sio0": ("0 0 5 1", "served"), "rcnt2": ("0 0 5 0x1 0x2", "reads"), "card": ("0 0 5 1 9", "starts"), "watch": ("0 0 5 0x1 0x2 0x3 1", "writes"),
+                "sio0": ("0 0 5 1", "served"), "rcnt2": ("0 0 5 0x1 0x2", "reads"), "card": ("0 0 5 1 1 9", "starts"), "watch": ("0 0 5 0x1 0x2 0x3 1", "writes"),
                 "evcb": ("0 5 0x1 0x2", "words"), "mem": ("0 5 00c0ffee00c0ffee", "rows")}
         self.assertEqual({k.split()[0] for k in sidecar_check.FORMS} - set(rows), {"cdirq"})
         for kind, (row, count) in rows.items():
@@ -132,6 +132,25 @@ class GoldenIdentity(unittest.TestCase):
                 path = self.dir / f"x.{kind}"
                 path.write_text(f"psxtrace-{kind} 1 build=x\n{row}\n{' '.join(second)}\n# {count}=2\n")
                 self.assertEqual(sidecar_check.problem(path) is None, sound, (kind, later))
+        for kind, column in sidecar_check.RUNS.items():
+            # What core/diag/psxtrace_schedule.c takes, written down a second time.
+            most = {"vsync": 1, "cdsync": 65536, "spuxfer": 65536, "sio0": (1 << 26) - 5}[kind]
+            for length, sound in ((1, True), (most, True), (0, False), (most + 1, False), (4294968149, False)):
+                row = (rows[kind][0].split() + (["1"] if kind == "vsync" else []))[:column] + [str(length)] + rows[kind][0].split()[column + 1:]
+                path = self.dir / f"x.{kind}"
+                path.write_text(f"psxtrace-{kind} 1 build=x\n{' '.join(row)}\n# {rows[kind][1]}={length}\n")
+                self.assertEqual(sidecar_check.problem(path) is None, sound, (kind, length, sidecar_check.problem(path)))
+        for kind, row, sound in (
+                ("vsync", "0 0 -1 5 6 100 200 1 2", True), ("vsync", "0 0 0 5 6 100 200 1 2", False), ("vsync", "0 0 0 5 6 0 200 1", False),
+                ("loads", "0 0 5 100 1 7 0x1 0x80 0 6 200 157 2", True), ("loads", "0 0 5 100 1 7 0x1 0x80 0 6 200 157 pending", False),
+                ("loads", "0 0 5 100 1 7 0x1 0x80 - - - - 2", False), ("loads", "0 0 5 100 1 7 0x1 0x80 - 6 - - pending", False),
+                ("card", "0 0 5 1 2 9 10", True), ("card", "0 0 5 1 139 9", False), ("card", "0 0 5 1 65537 " + "9 " * 65537, False), ("card", "0 0 5 1", True),
+                ("padcmd", "0 0 67108863 1 0x42", True), ("padcmd", "0 0 67108864 1 0x42", False), ("sio0", "0 0 -1 1", False), ("sio0", "0 0 67108863 1", True),
+                ("sio0", "0 0 5 3\n1 0 7 1", False), ("sio0", "0 0 5 2\n1 0 7 1", True), ("spuq", "0 0 5 voiceattr 0x1 0x2 100", False), ("spuq", "0 0 5 allkeys 0x1 0x2 100 0", True)):
+            path = self.dir / f"x.{kind}"
+            count = sum(int(line.split()[sidecar_check.RUNS[kind]]) if len(line.split()) > sidecar_check.RUNS[kind] else 1 for line in row.split("\n")) if kind in sidecar_check.RUNS else 1
+            path.write_text(f"psxtrace-{kind} 1 build=x\n{row}\n# {rows[kind][1]}={count}\n")
+            self.assertEqual(sidecar_check.problem(path) is None, sound, (kind, row[:60], sidecar_check.problem(path)))
         path = self.dir / "x.mem"
         for hashed in ("", "c0ffee00c0ffee", "00C0FFEE00C0FFEE", "0x00c0ffee00c0ff", "00c0ffee00c0ffee0"):
             path.write_text(f"psxtrace-mem 1 build=x\n0 0 {hashed}\n# rows=1\n")

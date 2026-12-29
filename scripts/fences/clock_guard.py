@@ -61,6 +61,7 @@ GUARDED = (
     "games/spyro-1/renderer/*.c",
     "games/spyro-1/features/*.c",
     "games/common/freecam_game.c",
+    "games/common/renderer/*.c",
     "core/renderer/native_render.c",
     "core/renderer/nr/*.c",
     "core/renderer/openpete_interp.c",
@@ -136,8 +137,8 @@ def scan(root):
             if not guarded(rel):
                 continue
             try:
-                text = open(os.path.join(root, rel), encoding="utf-8",
-                            errors="replace").read()
+                with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
             except OSError:
                 continue
             for line, src in offends(text):

@@ -1,0 +1,4 @@
+# Rows of tests/harness/check_shadow_player_weight.sh, which describes the
+# grammar: <bk2> | <vbl>[,<vbl>...].
+# On the ice of Icy Peak and across its edge.
+icy-peak-reflective-mirror.bk2 | 2437,2443

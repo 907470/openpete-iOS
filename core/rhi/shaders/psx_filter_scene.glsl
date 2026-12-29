@@ -61,7 +61,7 @@
  * the forms below.
  * The blend is the pipeline's: 0 opaque, 1 one that reads the source's alpha
  * (PSX ABR 0), 2 one whose source factor is constant. */
-layout(constant_id = 10) const int OP_SCENE_FILTER_WORD = 0;
+layout(constant_id = 31) const int OP_SCENE_FILTER_WORD = 0;
 const int OP_SCENE_FILTER = OP_SCENE_FILTER_WORD & 255;
 const int OP_SCENE_BLEND = OP_SCENE_FILTER_WORD >> 8;
 const int OP_SF_FREE = 8;       /* no bound */
@@ -180,9 +180,15 @@ vec4 op_sf_counts(ivec2 t, int near)
  * in the order of op_sf_counts and 0 for a tap that does not count: t the
  * first tap, its row inside a scrolled tile's ring, near the nearest texel's
  * place among them. */
+#ifdef OP_FILTER_FORM
+vec2 op_sf_f_;      /* op_sf_taps' place between the four, for a mod's filter to weigh the same taps by */
+#endif
 vec4 op_sf_taps(vec2 uv, ivec2 ti, out ivec2 t, out int near)
 {
     const vec2 q = uv - 0.5, f = fract(q);
+#ifdef OP_FILTER_FORM
+    op_sf_f_ = f;
+#endif
     t = ivec2(floor(q));
     const ivec2 d = clamp(ti - t, ivec2(0), ivec2(1));
     near = d.x + 2 * d.y;
@@ -320,5 +326,14 @@ vec4 op_sf_paint(vec2 uv, ivec2 ti, float alpha)
     const bool band = (code >> 4) != 15u && (code & 15u) != 0u;
     return vec4(1.0, (4.0 - dot(k, vec4(1.0))) * 64.0 / 255.0, ((band ? 128.0 : 64.0) OP_SF_PAINT_WALK) / 255.0, 1.0);
 }
+
+/* What a stage calls: OP_SF_QUAD(uv) ahead of every discard, OP_SF_TEXEL for the
+ * filtered texel, and OP_SF_LIT for its colour where rgb is the one after fog and
+ * modulation. With a mod's filter psx_tap_form_stage.glsl defines the three. */
+#ifndef OP_FILTER_FORM
+#define OP_SF_QUAD(uv)
+#define OP_SF_TEXEL(uv, ti, alpha) op_sf_shade(uv, ti, alpha)
+#define OP_SF_LIT(rgb, sf, col) op_sf_band(rgb, sf.c2, col)
+#endif
 
 #endif /* OPENPETE_PSX_FILTER_SCENE_GLSL */

@@ -10,15 +10,24 @@
  *           the card write; the game-facing calls must return the libmcrd
  *           error McErrCardInvalid (2), the file on disk must be unchanged
  *           and the in-memory card must still read the old contents.
- *           With the injection removed, a later frame write is still
- *           refused: the slot stays failing for the session.
+ *           With the injection removed, the next save, creation and frame
+ *           write reach the file, also on a card that could not be made at
+ *           its first use. Frames lost at a runahead adoption refuse the
+ *           next one, so the game writes the record again.
+ *   lost    a directory frame lost at an adoption refuses every record
+ *           frame until the game has written or read that frame; a lost save
+ *           raises a notification; a loaded state ends the refusals.
  *   folder  a --card1 path in a folder that does not exist is refused by
- *           the startup check, and one in an existing folder passes.
+ *           the startup check, and one in an existing folder passes. One
+ *           that names a folder is refused, and the folder keeps its name
+ *           and files, also when the card is used without the check.
  *   bad     a truncated card, an unknown 131200-byte file and a 131200-
  *           byte image with the PSP/PS3 .vmp magic: the first two are
  *           renamed to <name>.bad-1 with their bytes intact and a fresh
  *           card is provisioned; the .vmp is loaded read-only, never
  *           rewritten, and a save to it is refused with McErrCardInvalid.
+ *   deleted a card whose free blocks all held deleted files takes a new
+ *           file; a card full of files refuses it as full.
  *   frames  64 BIOS frame writes (one 8 KiB block); the card file must
  *           keep its inode (written in place) and hold the new frames.
  *           Run alone (`memcard_test DIR frames`) under strace to count
@@ -30,6 +39,10 @@
  *           instance changed is refused (McErrCardInvalid, -1 for the
  *           frame) and its retry succeeds; a card lock held past the wait
  *           refuses the save without refusing the one after the release.
+ *   unread  another program saves to the card, or replaces it by a file of
+ *           another format, and this instance cannot read it at its own
+ *           save: the save is refused and the file keeps its bytes. Once
+ *           the card can be read, or the file is gone, the next save lands.
  *   backup  the copies in "backups" beside the card. A savestate load
  *           (openpete_memcard_state_loaded) stores the card as it stands,
  *           and the one from before a save the load fell into; a write into
@@ -46,6 +59,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +74,18 @@
 /* Link-time stand-ins for the runtime the card module reads. */
 int openpete_speculative = 0;
 unsigned openpete_frame = 0;
+
+/* The notifications posted, and the text of the last. */
+static int s_notices;
+static char s_notice[128];
+void openpete_osd_notify(const char* source, const char* key, uint32_t timeout_ms, const char* fmt, ...) {
+    va_list ap;
+    (void)source; (void)key; (void)timeout_ms;
+    va_start(ap, fmt);
+    vsnprintf(s_notice, sizeof s_notice, fmt, ap);
+    va_end(ap);
+    s_notices++;
+}
 const char* openpete_mods_modset_tag(void) { return ""; }
 /* No game descriptor: the card-level .modset path runs, and the save-record
  * hooks the card module calls do nothing. */
@@ -217,16 +243,13 @@ static int case_fail(void) {
     memset(frame, 0x33, sizeof frame);
     int fw = openpete_memcard_write_frame(0, 70, frame);
     unsetenv("OPENPETE_WRITE_FAIL");
-    int later = openpete_memcard_write_frame(0, 71, frame);
-    printf("fail: write=%d sync rslt=%d create=%d format=%d write_frame=%d later=%d\n",
-           w, rslt, c, f, fw, later);
+    printf("fail: write=%d sync rslt=%d create=%d format=%d write_frame=%d\n", w, rslt, c, f, fw);
 
     int rc = 0;
     if (w != 2 || rslt != 2) rc |= fail("fail: MemCardWriteFile did not report McErrCardInvalid");
     if (c != 2) rc |= fail("fail: MemCardCreateFile did not report McErrCardInvalid");
     if (f != 2) rc |= fail("fail: MemCardFormat did not report McErrCardInvalid");
     if (fw != -1) rc |= fail("fail: the BIOS frame write did not report failure");
-    if (later != -1) rc |= fail("fail: a write after a failed one was not refused");
 
     long n1 = 0;
     unsigned char* after = slurp(path, &n1);
@@ -237,6 +260,41 @@ static int case_fail(void) {
         rc |= fail("fail: the in-memory card kept the failed write");
     free(before);
     free(after);
+
+    /* The disk is freed: the player saves again. */
+    w = openpete_memcard_write(0x00, "TESTFILE", buf, 0, sizeof buf);
+    c = openpete_memcard_create(0x00, "SECOND", 1);
+    fw = openpete_memcard_write_frame(0, 200, frame);
+    after = slurp(path, &n1);
+    const int landed = after && n1 == CARD_SIZE && after[8192] == 0x22 && after[2 * 128] == 0x51 && after[200 * 128] == 0x33;
+    printf("fail: after the failure: write=%d create=%d write_frame=%d on disk=%d\n", w, c, fw, landed);
+    if (w != 0 || c != 0 || fw != 0 || !landed) rc |= fail("fail: a save after a failed one was refused");
+    free(after);
+    return rc;
+}
+
+/** @brief A card whose file could not be made at its first use is made by the first save that can.
+ * @return 0 when it is, once on a committed tick and once on a rolled-back one. */
+static int case_fail_first(void) {
+    int rc = 0;
+    for (int spec = 0; spec < 2; spec++) {
+        char dir[600], path[700];
+        fresh_dir(dir, sizeof dir);
+        snprintf(path, sizeof path, "%s/card%d.mcr", dir, spec + 1);
+        openpete_memcard_set_presence(1, 1);
+        setenv("OPENPETE_WRITE_FAIL", ".mcr", 1);
+        openpete_speculative = spec;
+        openpete_memcard_exist(spec << 4, NULL, NULL);
+        openpete_speculative = 0;
+        openpete_memcard_spec_rollback();
+        unsetenv("OPENPETE_WRITE_FAIL");
+        const int none = access(path, F_OK) != 0;
+        const int c = openpete_memcard_create(spec << 4, "TESTFILE", 1);
+        struct stat st;
+        const int made = stat(path, &st) == 0 && st.st_size == CARD_SIZE;
+        printf("fail: card not made at its first use (speculative=%d): absent=%d, create=%d made=%d\n", spec, none, c, made);
+        if (!none || c != 0 || !made) rc |= fail("fail: a card that could not be made at first stays refused");
+    }
     return rc;
 }
 
@@ -366,6 +424,35 @@ static int first_byte(const char* name) {
     return openpete_memcard_read(0x00, name, b, 0, 1) == 0 ? b[0] : -1;
 }
 
+/** @brief Write directory frame blk of the card with a state, its checksum right, and no file name. */
+static int put_dir_frame(int blk, int state) {
+    unsigned char de[128] = { 0 };
+    de[0] = (unsigned char)state;
+    de[8] = 0xFF; de[9] = 0xFF;
+    for (int i = 0; i < 127; i++) de[127] ^= de[i];
+    return openpete_memcard_write_frame(0, blk, de);
+}
+
+/** @brief A new file goes into blocks of deleted files and never into a block in use.
+ * @return 0 when both hold. */
+static int case_deleted(void) {
+    char dir[600];
+    fresh_dir(dir, sizeof dir);
+    if (seed_card() != 0) return fail("deleted: seeding the card failed");
+    /* Block 1 holds TESTFILE, 2 to 14 deleted files of each kind of block, 15 a file in use. */
+    for (int blk = 2; blk <= 15; blk++)
+        if (put_dir_frame(blk, blk == 15 ? 0x51 : 0xA1 + blk % 3) != 0) return fail("deleted: a frame was refused");
+    const int full = openpete_memcard_create(0x00, "TOOLARGE", 14);
+    const int made = openpete_memcard_create(0x00, "NEWFILE", 13);
+    const int wrote = save_fill("NEWFILE", 0x44);
+    unsigned char used[128];
+    openpete_memcard_read_frame(0, 15, used);
+    const int again = openpete_memcard_create(0x00, "ONEMORE", 1);
+    printf("deleted: 14 blocks=%d, 13 blocks=%d write=%d, one more=%d, block in use=0x%02x\n", full, made, wrote, again, used[0]);
+    return full == 7 && made == 0 && wrote == 0 && again == 7 && used[0] == 0x51 && first_byte("TESTFILE") == 0x11 &&
+           first_byte("NEWFILE") == 0x44 ? 0 : fail("deleted: the blocks of deleted files do not count as free, or a file was overwritten");
+}
+
 /** @brief Two instances on one card: different files and frames merge, the same file or frame refuses then retries, a held lock refuses without poisoning.
  * @return 0 when every verdict holds. */
 static int case_merge(void) {
@@ -441,6 +528,104 @@ static int case_merge(void) {
     return rc;
 }
 
+/** @brief Report whether a file holds exactly the bytes given. */
+static int file_is(const char* path, const unsigned char* want, long len) {
+    long n = 0;
+    unsigned char* got = slurp(path, &n);
+    const int same = got && n == len && memcmp(got, want, (size_t)len) == 0;
+    free(got);
+    return same;
+}
+
+/** @brief Save through both card paths, the libmcrd write and a BIOS frame of the same block, with one byte value.
+ * @return The number of the two that were refused. */
+static int save_both(int v) {
+    unsigned char fr[128];
+    memset(fr, v, sizeof fr);
+    return (save_fill("TESTFILE", v) != 0) + (openpete_memcard_write_frame(0, 70, fr) != 0);
+}
+
+/** @brief Report whether the slot's card counts as unreadable for a state from another folder, and has no copy made of it before the load. */
+static int load_refused(void) {
+    const uint8_t* image = NULL;
+    return openpete_memcard_card_file(0, &image) == OPENPETE_CARD_UNREADABLE && !image &&
+           openpete_memcard_backup_before_load(0) == -1;
+}
+
+/** @brief A save onto a card file that is there and cannot be read is refused and leaves the file alone.
+ *
+ * Both orders of two programs' writes: the other's before this one's,
+ * where the file is unreadable when this one saves, and the other's after
+ * it. The mode 0200 stands for a file another
+ * program holds: opening it for reading fails while replacing it works.
+ * @return 0 when no write replaced the other program's bytes. */
+static int case_unread(void) {
+    char dir[600], path[700];
+    fresh_dir(dir, sizeof dir);
+    snprintf(path, sizeof path, "%s/card1.mcr", dir);
+    if (geteuid() == 0) { printf("unread: not run as root\n"); return 0; }
+    if (seed_card() != 0) return fail("unread: seeding the card failed");
+    int rc = 0;
+    long n = 0;
+
+    /* The other's save, then this one's, while the file cannot be read. */
+    if (other_instance(b_same_file) != 0) return fail("unread: second instance save failed");
+    unsigned char* theirs = slurp(path, &n);
+    if (!theirs || chmod(path, 0200) != 0) return fail("unread: chmod failed");
+    const int held = save_both(0x66), told = load_refused();
+    if (chmod(path, 0644) != 0) return fail("unread: chmod failed");
+    const int kept = file_is(path, theirs, n);
+    free(theirs);
+    /* It can be read again: refused once more for the change, then written. */
+    const int first = save_fill("TESTFILE", 0x66), second = save_both(0x66);
+    printf("unread: other's save, file held: refused=%d of 2, kept=%d; let go: save=%d, again refused=%d\n", held, kept, first, second);
+    if (held != 2 || !kept) rc |= fail("unread: a card that could not be read was overwritten");
+    if (!told) rc |= fail("unread: a state from another folder loads over a card that cannot be read");
+    if (first != 2 || second != 0) rc |= fail("unread: the card did not take saves again");
+
+    /* This one's save, then the other's: the other's stays. */
+    if (other_instance(b_same_file) != 0) return fail("unread: second instance save failed");
+    theirs = slurp(path, &n);
+    const int after = theirs && theirs[8192] == 0x22;
+    free(theirs);
+    if (!after) rc |= fail("unread: the later save of the other instance is not on the card");
+    return rc;
+}
+
+/** @brief A save onto a file another program made of the card, in another format or of no length, is refused; a card that is gone is made again.
+ * @return 0 when both hold. */
+static int case_replaced(void) {
+    static const long k_len[] = { 3904 + CARD_SIZE, 0 };
+    char dir[600], path[700];
+    fresh_dir(dir, sizeof dir);
+    snprintf(path, sizeof path, "%s/card1.mcr", dir);
+    if (seed_card() != 0) return fail("unread: seeding the card failed");
+    int rc = 0;
+    long n = 0;
+    for (int i = 0; i < 2; i++) {
+        if (write_fixture(path, k_len[i], k_len[i] ? 3904 : 0, "123-456-STD", k_len[i] ? 11 : 0) != 0) return fail("unread: fixture write");
+        unsigned char* theirs = slurp(path, &n);
+        const int refused = save_both(0x77), same = theirs && file_is(path, theirs, n);
+        free(theirs);
+        printf("unread: file of %ld bytes: refused=%d of 2, kept=%d\n", k_len[i], refused, same);
+        if (refused != 2 || !same) rc |= fail("unread: a file that is no raw card was written into");
+        const uint8_t* image = NULL;
+        if (openpete_memcard_card_file(0, &image) != OPENPETE_CARD_UNREADABLE)
+            rc |= fail("unread: a file that is no raw card counts as a card for a state from another folder");
+    }
+    /* A card that was deleted is made again, with what it held. */
+    if (remove(path) != 0) return fail("unread: remove failed");
+    const int gone = save_both(0x88);
+    unsigned char* img = slurp(path, &n);
+    printf("unread: file gone: refused=%d, card of %ld bytes\n", gone, n);
+    if (gone != 0 || !img || n != CARD_SIZE || img[8192] != 0x88) rc |= fail("unread: a deleted card was not made again");
+    free(img);
+    return rc;
+}
+
+/** @brief Another process: a save's creation is refused as an unusable card refuses it. */
+static int b_create_refused(void) { return openpete_memcard_create(0x00, "TESTFILE", 1) != 2; }
+
 /** @brief A --card1 path in a missing folder fails the startup check; one in an existing folder passes.
  * @return 0 when both verdicts hold. */
 static int case_folder(void) {
@@ -461,6 +646,34 @@ static int case_folder(void) {
     if (r_present != 0) rc |= fail("folder: a card in an existing folder was refused");
     struct stat st;
     if (stat(missing, &st) == 0) rc |= fail("folder: the refused card was created");
+    return rc;
+}
+
+/** @brief A --card1 path that is a folder, with or without a last separator, fails the startup check, refuses a save and stays as it is.
+ * @return 0 when every verdict holds. */
+static int case_folder_as_card(void) {
+    char dir[600];
+    struct stat st;
+    int rc = 0;
+    fresh_dir(dir, sizeof dir);
+    for (int sep = 0; sep < 2; sep++) {
+        char folder[700], named[720], inside[720];
+        snprintf(folder, sizeof folder, "%s/my cards", dir);
+        snprintf(named, sizeof named, "%s%s", folder, sep ? "/" : "");
+        snprintf(inside, sizeof inside, "%s/other.txt", folder);
+        (void)mkdir(folder, 0755);
+        FILE* f = fopen(inside, "wb");
+        if (!f || fclose(f) != 0) return fail("folder: setup failed");
+        openpete_memcard_set_paths(named, NULL);
+        openpete_memcard_set_presence(1, 0);
+        const int start = openpete_memcard_startup_check();
+        const int save = other_instance(b_create_refused);
+        const int kept = stat(inside, &st) == 0;
+        printf("folder: --card1 names a folder (separator=%d): check=%d save refused=%d folder kept=%d\n", sep, start, save == 0, kept);
+        if (start != OPENPETE_EXIT_SETUP_ERROR) rc |= fail("folder: a folder was taken for a card file");
+        if (save != 0) rc |= fail("folder: a save to a folder was not refused");
+        if (!kept) rc |= fail("folder: the folder was renamed");
+    }
     return rc;
 }
 
@@ -1075,6 +1288,184 @@ static int bk_adoption_refused(void) {
     return unlocked == 0 && bk_with(1) == 1 ? 0 : fail("adoption refused: stored without the lock, or the save from before is lost");
 }
 
+/** @brief A record whose first frames were lost at an adoption is refused once, so the game writes it again whole; a save begun after it is not.
+ * @return 0 when both hold. */
+static int case_adopt_hole(void) {
+    if (bk_start() != 0) return 1;
+    int got[2];
+    for (int closed = 0; closed < 2; closed++) {
+        openpete_memcard_save_boundary(0);
+        openpete_speculative = 1;
+        (void)rec_frames(2 + closed, 0, 5);
+        openpete_speculative = 0;
+        setenv("OPENPETE_WRITE_FAIL", "card1.mcr", 1);
+        openpete_memcard_spec_adopt();
+        unsetenv("OPENPETE_WRITE_FAIL");
+        if (closed) openpete_memcard_save_boundary(0);
+        openpete_speculative = 1;
+        const int ahead = rec_frames(2 + closed, 5, 6);
+        openpete_speculative = 0;
+        openpete_memcard_spec_rollback();
+        got[closed] = rec_frames(2 + closed, 5, REC_FRAMES);
+        printf("fail: frames lost at an adoption, file closed=%d: the next frame ahead=%d, committed=%d\n", closed, ahead, got[closed]);
+        if (ahead != got[closed]) return fail("adopt hole: the look-ahead and the tick disagree");
+        if (rec_frames(2 + closed, 0, REC_FRAMES) != 0 || !is_card_with(s_bk_card, 2 + closed)) return fail("adopt hole: the record written again did not land");
+    }
+    return got[0] == -1 && got[1] == 0 ? 0 : fail("adopt hole: a save with a hole was taken, or the save after it refused");
+}
+
+/** @brief Adopt the speculative ticks' writes while the card file refuses them. */
+static void adopt_failing(void) {
+    setenv("OPENPETE_WRITE_FAIL", "card1.mcr", 1);
+    openpete_memcard_spec_adopt();
+    unsetenv("OPENPETE_WRITE_FAIL");
+}
+
+/** @brief Return the state byte of block 9's directory frame as the game reads it. */
+static int read_dir9(void) {
+    unsigned char fr[128] = { 0 };
+    return openpete_memcard_read_frame(0, 9, fr) == 0 ? fr[0] : -1;
+}
+
+/** @brief Make a file's directory frame in block 9 on a speculative tick and lose it at the adoption, its file closed after it.
+ * @return The state the game reads back before the adoption. */
+static int lose_dir_frame(void) {
+    openpete_memcard_save_boundary(0);
+    openpete_speculative = 1;
+    (void)put_dir_frame(9, 0x51);
+    const int before = read_dir9();
+    openpete_speculative = 0;
+    adopt_failing();
+    openpete_memcard_save_boundary(0);
+    return before;
+}
+
+/** @brief Save the 64 frames of block 9 as one file opened and closed.
+ * @return The number of frames refused. */
+static int save_block9(void) {
+    unsigned char fr[128];
+    int refused = 0;
+    memset(fr, 0x5A, sizeof fr);
+    openpete_memcard_save_boundary(0);
+    for (int i = 0; i < 64; i++) refused += openpete_memcard_write_frame(0, 9 * 64 + i, fr) != 0;
+    openpete_memcard_save_boundary(0);
+    return refused;
+}
+
+/** @brief After a lost directory frame no record is taken until the game has written that frame.
+ * @return 0 when that holds. */
+static int lost_dir_written(void) {
+    if (bk_start() != 0) return 1;
+    (void)lose_dir_frame();
+    const int first = save_block9(), second = save_block9();
+    const int made = put_dir_frame(9, 0x51), then = save_block9(), state = read_dir9();
+    printf("lost: directory frame: refused %d and %d of 64; made again=%d, refused %d, on card=0x%02x\n", first, second, made, then, state);
+    if (first != 64 || second != 64) return fail("lost: a record without its directory frame was taken");
+    return made == 0 && then == 0 && state == 0x51 ? 0 : fail("lost: the file made again does not take its record");
+}
+
+/** @brief A read of the lost directory frame gives the card's own entry and ends the refusal; one before the adoption, or on a tick rolled back, does not.
+ * @return 0 when each holds. */
+static int lost_dir_read(void) {
+    if (bk_start() != 0) return 1;
+    const int before = lose_dir_frame(), held = rec_save(2);
+    openpete_speculative = 1;
+    const int ahead = read_dir9();
+    openpete_speculative = 0;
+    openpete_memcard_spec_rollback();
+    const int rolled = rec_save(2), old = is_card_with(s_bk_card, 1);
+    const int after = read_dir9(), saved = rec_save(2), on = is_card_with(s_bk_card, 2);
+    printf("lost: entry read before the adoption=0x%02x, save of another file=%d; read on a rolled-back tick=0x%02x, save=%d; "
+           "read=0x%02x, save=%d on card=%d\n", before, held, ahead, rolled, after, saved, on);
+    if (before != 0x51 || held != -1) return fail("lost: a read before the adoption ended the refusal");
+    if (rolled != -1 || !old) return fail("lost: a read on a rolled-back tick ended the refusal");
+    if (ahead != 0xA0 || after != 0xA0) return fail("lost: the game reads an entry the card does not hold");
+    return saved == 0 && on ? 0 : fail("lost: an existing file takes no save after the directory was read");
+}
+
+/** @brief With every tick adopted, a save after a lost one is refused once and then lands.
+ * @return 0 when it does. */
+static int lost_then_adopted(void) {
+    if (bk_start() != 0) return 1;
+    openpete_memcard_save_boundary(0);
+    openpete_speculative = 1;
+    (void)rec_frames(2, 0, 5);
+    openpete_speculative = 0;
+    adopt_failing();
+    int told[2];
+    for (int i = 0; i < 2; i++) {
+        openpete_speculative = 1;
+        told[i] = rec_frames(3, i ? 0 : 5, REC_FRAMES);
+        openpete_speculative = 0;
+        openpete_memcard_spec_adopt();
+    }
+    const int on = is_card_with(s_bk_card, 3);
+    printf("lost: every tick adopted: the rest of the save=%d, written again=%d, on card=%d\n", told[0], told[1], on);
+    return told[0] == -1 && told[1] == 0 && on ? 0 : fail("lost: with every tick adopted no save lands after a lost one");
+}
+
+/** @brief Save on a speculative tick and adopt it, with the card file refusing the write or taking it.
+ * @param frames Nonzero for BIOS frames, 0 for a libmcrd write.
+ * @param failing Nonzero when the file refuses.
+ * @return The notifications posted, or -1 when the game was refused. */
+static int adopted_save_notices(int frames, int failing) {
+    const int before = s_notices;
+    openpete_speculative = 1;
+    const int w = frames ? rec_save(4 + failing) : save_fill("TESTFILE", 0x71 + failing);
+    openpete_speculative = 0;
+    if (failing) adopt_failing(); else openpete_memcard_spec_adopt();
+    return w == 0 ? s_notices - before : -1;
+}
+
+/** @brief A lost save raises one notification that names its card, for both kinds of card write; one that lands raises none.
+ * @return 0 when that holds. */
+static int lost_is_told(void) {
+    if (bk_start() != 0) return 1;
+    int rc = 0;
+    for (int i = 0; i < 4; i++) {
+        const int frames = i / 2, failing = i % 2, n = adopted_save_notices(frames, failing);
+        printf("lost: frames=%d failing=%d: notices=%d \"%s\"\n", frames, failing, n, s_notice);
+        if (n != failing) rc |= fail("lost: a save lost after the game reported it is not told, or one that landed is");
+    }
+    if (!strstr(s_notice, "CARD 1")) rc |= fail("lost: the notification does not name the card");
+    return rc;
+}
+
+/** @brief A lost test frame is no lost save, and a write the game sees refused needs no notification.
+ * @return 0 when both hold. */
+static int lost_test_frame(void) {
+    unsigned char fr[128];
+    if (bk_start() != 0) return 1;
+    openpete_speculative = 1;
+    memset(fr, 0x5A, sizeof fr);
+    (void)openpete_memcard_write_frame(0, 63, fr);
+    openpete_speculative = 0;
+    adopt_failing();
+    const int next = rec_frames(6, 0, 1);
+    setenv("OPENPETE_WRITE_FAIL", "card1.mcr", 1);
+    const int seen = rec_frames(6, 1, 2);
+    unsetenv("OPENPETE_WRITE_FAIL");
+    printf("lost: test frame: next frame=%d; a refused write=%d; notices=%d\n", next, seen, s_notices);
+    return s_notices == 0 && next == 0 && seen == -1 ? 0 : fail("lost: a lost test frame counts as a lost save");
+}
+
+/** @brief A state loaded after a lost save ends every refusal the loss caused.
+ * @return 0 when the first frame after the load lands. */
+static int lost_then_loaded(void) {
+    unsigned char fr[128];
+    if (bk_start() != 0) return 1;
+    (void)lose_dir_frame();
+    openpete_speculative = 1;
+    (void)rec_frames(2, 0, 5);
+    openpete_speculative = 0;
+    adopt_failing();
+    openpete_memcard_state_loaded();
+    memset(fr, 0x5A, sizeof fr);
+    const int next = openpete_memcard_write_frame(0, 12 * 64, fr);
+    printf("lost: a state loaded, the next frame=%d\n", next);
+    return next == 0 ? 0 : fail("lost: a loaded state keeps the refusal of the save before it");
+}
+
 /* The frame of s_b_seed's record the second instance writes. */
 static int s_b_frame;
 /** @brief Second instance: write one frame of s_b_seed's record. */
@@ -1190,6 +1581,32 @@ static int bk_file_at_load(void) {
     openpete_memcard_state_loaded();
     printf("backup: another window's save at a load: without the lock=%d, stored=%d\n", unlocked, bk_with(2));
     return unlocked == 0 && bk_with(2) == 1 ? 0 : fail("file at the load: the file's own bytes were not stored under the lock");
+}
+
+/** @brief The copy before a load that must not happen without one, and what the module tells of the slot's card.
+ * @return 0 when a failed copy is reported and leaves nothing owed, a stored one is on disk, and the answers hold. */
+static int bk_before_load(void) {
+    char base[720];
+    const uint8_t* image = NULL;
+    if (bk_start() != 0) return 1;
+    snprintf(base, sizeof base, "%.*s", (int)(strlen(s_bk_dir) - strlen("/card1.mcr")), s_bk_dir);
+    bk_text(base, "a file in the folder's place");
+    const int failed = openpete_memcard_backup_before_load(0), saved = rec_save(2);
+    remove(base);
+    const int kept = openpete_memcard_backup_before_load(0), copies = bk_with(2);
+    const int none = openpete_memcard_backup_before_load(1);
+    const int named = openpete_memcard_card_file(0, &image) == OPENPETE_CARD_IMAGE && rec_on(image, 2) &&
+                      !openpete_memcard_is_ordinary(0);
+    openpete_memcard_set_paths(NULL, NULL);
+    const int found = openpete_memcard_card_file(0, &image), theirs = image && rec_on(image, 2) && openpete_memcard_is_ordinary(0);
+    const int empty = openpete_memcard_card_file(1, &image) == OPENPETE_CARD_UNREADABLE && !openpete_memcard_is_ordinary(1);
+    openpete_memcard_set_presence(1, 1);
+    const int no_file = openpete_memcard_card_file(1, &image) == OPENPETE_CARD_NO_FILE && openpete_memcard_is_ordinary(1);
+    printf("backup: before a load: failed=%d then a save=%d, kept=%d copies=%d, no card=%d; ordinary card %d (its save %d), "
+           "empty slot %d, no file %d, named %d\n", failed, saved, kept, copies, none, found, theirs, empty, no_file, named);
+    const int copy_ok = failed == -1 && saved == 0 && kept == 1 && copies == 1 && none == 0;
+    const int card_ok = found == OPENPETE_CARD_IMAGE && theirs && empty && no_file && named;
+    return copy_ok && card_ok ? 0 : fail("before a load: a copy or the ordinary card was told wrong");
 }
 
 /** @brief A backup whose card file cannot be written counts as failed, and replacing the card's image owes nothing more.
@@ -1341,14 +1758,26 @@ int main(int argc, char** argv) {
     int rc = 0;
     rc |= run_case(case_kill);
     rc |= run_case(case_fail);
+    rc |= run_case(case_fail_first);
+    rc |= run_case(case_adopt_hole);
+    rc |= run_case(lost_dir_written);
+    rc |= run_case(lost_dir_read);
+    rc |= run_case(lost_then_adopted);
+    rc |= run_case(lost_is_told);
+    rc |= run_case(lost_test_frame);
+    rc |= run_case(lost_then_loaded);
     rc |= run_case(bad_truncated);
     rc |= run_case(bad_unknown);
     rc |= run_case(bad_vmp);
     rc |= run_case(bad_dexdrive);
+    rc |= run_case(case_deleted);
     rc |= run_case(case_frames);
     rc |= run_case(case_folder);
+    rc |= run_case(case_folder_as_card);
     rc |= run_case(case_guard);
     rc |= run_case(case_merge);
+    rc |= run_case(case_unread);
+    rc |= run_case(case_replaced);
     rc |= run_case(bk_mid_save);
     rc |= run_case(bk_two_saves);
     rc |= run_case(bk_relied_on);
@@ -1367,6 +1796,7 @@ int main(int argc, char** argv) {
     rc |= run_case(bk_ports);
     rc |= run_case(bk_unread);
     rc |= run_case(bk_file_at_load);
+    rc |= run_case(bk_before_load);
     rc |= run_case(bk_write_fails);
     rc |= run_case(bk_pairs);
     rc |= run_case(bk_put_back);

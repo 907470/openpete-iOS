@@ -6,7 +6,7 @@
  * small, and keeps probe chains clean for the next tick's lookups).
  *
  * Determinism: read-only against PSX RAM. Capture is gated by the interp
- * ring's enable, so this is inert unless --render-fps exceeds the sim rate.
+ * ring's enable, so this is inert unless --render-fps exceeds the tick rate.
  */
 
 #include "openpete_interp_objs.h"

@@ -286,8 +286,40 @@ int openpete_memcard_spec_pending(void);
  * owed: the next write that changes a save stores it first, or is refused.
  * An in-memory restore (runahead, rewind) is not such a load: a rolled back
  * tick writes no card, and rewind keeps no point older than the last
- * committed card write. */
+ * committed card write. Frames lost at an adoption before the load refuse
+ * nothing after it. */
 void openpete_memcard_state_loaded(void);
+
+/** @brief Store a slot's card as openpete_memcard_state_loaded does, before a state is loaded over it.
+ *
+ * A load that must not happen without the copy asks for it first. A card
+ * with no file has nothing to store. A failure leaves nothing owed, since
+ * the state is then not loaded.
+ * @param slot Card slot, 0 or 1.
+ * @return 1 when the backups folder holds the card, 0 when there is nothing to store, -1 when it could not be stored (logged). */
+int openpete_memcard_backup_before_load(int slot);
+
+/* What openpete_memcard_card_file found. */
+typedef enum {
+    OPENPETE_CARD_NO_FILE = 0,  /* a card whose file does not exist yet */
+    OPENPETE_CARD_IMAGE,        /* a card, its image read */
+    OPENPETE_CARD_UNREADABLE    /* a file that is no raw card or cannot be read now, a card in memory, or an empty slot */
+} openpete_card_file_t;
+
+/** @brief Read the file of a slot's card.
+ *
+ * The card is not loaded. A file deleted since the card was loaded is stood
+ * for by the image last persisted.
+ * @param slot Card slot, 0 or 1.
+ * @param image Receives the 131072 bytes under OPENPETE_CARD_IMAGE, else NULL; they hold until the next call into this module.
+ * @return What the slot holds. */
+openpete_card_file_t openpete_memcard_card_file(int slot, const uint8_t** image);
+
+/** @brief Report whether a slot holds its ordinary card, card<slot+1>.mcr in the card folder.
+ *
+ * @param slot Card slot, 0 or 1.
+ * @return 1 when it does, 0 when it is empty or --card1 or --card2 names its card. */
+int openpete_memcard_is_ordinary(int slot);
 
 /** @brief Note that no save is being written on a port: the kernel opened or closed a file on it.
  *
@@ -320,7 +352,12 @@ int openpete_memcard_image_restore(int slot, const uint8_t* src, size_t n);
 /** @brief Runahead rolled back its led ticks: restore each slot a speculative flush marked from its persisted image and discard the speculative save-record queue. */
 void openpete_memcard_spec_rollback(void);
 
-/** @brief Runahead adopted its led ticks: flush each marked slot and commit the speculative save-record queue, dropped when a flush fails. */
+/** @brief Runahead adopted its led ticks: flush each marked slot and commit the speculative save-record queue, dropped when a flush fails.
+ *
+ * The game has been told that these writes landed. When a flush fails, a
+ * notification tells the player that the save is lost, the next frame of that
+ * save is refused, and after a lost directory frame every record frame, until
+ * the game has written that directory frame or read it from the card. */
 void openpete_memcard_spec_adopt(void);
 struct CPUState;
 /** @brief Run one vblank interrupt of the BIOS card driver.
@@ -431,6 +468,11 @@ void     openpete_psx_bios_seed_ram(uint8_t* ram);
  * the file calls and the game write it after boot.
  * @param ram Host pointer to guest RAM. */
 void     openpete_psx_bios_reseed_ram(uint8_t* ram);
+/* Where the kernel's bu device caches the directories of the two ports'
+ * cards in RAM, and the bytes of one port's: 15 entries of 32. */
+#define OPENPETE_PSX_BIOS_CARD_DIR      0xBA88u
+#define OPENPETE_PSX_BIOS_CARD_DIR_PORT 0x1E0u
+
 /** @brief Copy each card port's FLAG byte, the byte the card answers to every command.
  *
  * Bit 3 (new card) is set from insertion until the card's first

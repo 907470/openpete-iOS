@@ -30,6 +30,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <ctype.h>
 #include <string.h>
 
 /* ---- fakes ------------------------------------------------------------- */
@@ -313,6 +314,40 @@ static int test_cut_text_ends_in_ellipsis(void) {
     return 0;
 }
 
+/* ---- 9: a character the font lacks gets a stand-in ------------------------ */
+/** @brief Report whether Spyro 1's font draws a character. */
+static int drawn_s1(char c) { return isalnum((unsigned char)c) || (c && strchr("%/?.':-", c)); }
+/** @brief Report whether the font of Spyro 2 and Spyro 3 draws a character. */
+static int drawn_s23(char c) { return isalnum((unsigned char)c) || (c && strchr("!,.-:", c)); }
+
+/** @brief Each font's lacking characters get stand-ins, drawn text stays as it is, and no printable character but those without a stand-in is left undrawn. */
+static int test_fit_font(void) {
+    static const struct { int (*drawn)(char); const char *in, *out; } k[] = {
+        { drawn_s1,  "CARD'S 50% A/B?",      "CARD'S 50% A/B?" },
+        { drawn_s23, "CARD'S 50% A/B?",      "CARDS 50 A-B." },
+        { drawn_s1,  "C:\\A_B, SAVED!",      "C:/A-B. SAVED." },
+        { drawn_s23, "C:\\A_B, SAVED!",      "C:-A-B, SAVED!" },
+        { drawn_s23, "LOD: ON (GEMS)",       "LOD: ON -GEMS" },
+        { drawn_s1,  "NOW CTRL+F5",          "NOW CTRL-F5" },
+        { drawn_s1,  "'%)",                  "'%" },
+        { drawn_s23, "'%)",                  "" },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        char t[64];
+        snprintf(t, sizeof t, "%s", k[i].in);
+        openpete_osd_fit_font(t, k[i].drawn);
+        if (strcmp(t, k[i].out) != 0) FAIL("\"%s\" became \"%s\", wanted \"%s\"\n", k[i].in, t, k[i].out);
+    }
+    for (int s1 = 0; s1 < 2; s1++)
+        for (int c = 33; c < 127; c++) {
+            char t[2] = { (char)c, 0 };
+            int (*const drawn)(char) = s1 ? drawn_s1 : drawn_s23;
+            openpete_osd_fit_font(t, drawn);
+            if (t[0] && !drawn(t[0]) && !strchr("#$*<>@^", t[0])) FAIL("'%c' has no stand-in\n", c);
+        }
+    return 0;
+}
+
 int main(void) {
     int rc = 0;
     rc |= test_coalesce();
@@ -324,6 +359,7 @@ int main(void) {
     rc |= test_suppressed();
     rc |= test_hold_until_repaint();
     rc |= test_cut_text_ends_in_ellipsis();
+    rc |= test_fit_font();
     if (s_lock_depth != 0) { fprintf(stderr, "FAIL: lock left held (%d)\n", s_lock_depth); rc = 1; }
     if (s_lock_max == 0)   { fprintf(stderr, "FAIL: the ring was never locked\n"); rc = 1; }
     printf("openpete_osd_test: %s\n", rc ? "FAILED" : "ok");

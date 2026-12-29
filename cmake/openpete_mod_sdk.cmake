@@ -47,6 +47,7 @@ endforeach()
 set(OPENPETE_MOD_SDK_ROOT_FILES
     ${OPENPETE_MOD_SDK_DISPATCHERS}
     ${CMAKE_SOURCE_DIR}/core/include/openpete_mod_api.h
+    ${CMAKE_SOURCE_DIR}/core/include/openpete_mod_prepare.h
     ${CMAKE_SOURCE_DIR}/core/include/openpete_mod_ui.h
     ${CMAKE_SOURCE_DIR}/core/include/psxrt/psx_runtime.h
     ${CMAKE_SOURCE_DIR}/core/mods/sdk/openpete_mod_abi.c
@@ -70,6 +71,17 @@ set(OPENPETE_MOD_SDK_SHADERS
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_filter.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_filter_scene.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_run.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_filter_counts_n.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_ground.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_scene.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_stage.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_text.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/moby_shell.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/terrain.frag
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_scene.frag
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_scene_key.frag
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/shadow_decal_tex.frag
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/portal_cover.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/portal_cover_scene.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_moby_snap.glsl

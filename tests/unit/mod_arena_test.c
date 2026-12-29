@@ -24,7 +24,7 @@
 #include "openpete_mod_api.h"
 #include "openpete_rewind_pages.h"
 #include "psx_runtime.h"
-#include "psx_runtime_internal.h"
+#include "psx_runtime_host.h"
 
 #include <stdarg.h>
 #include <stdint.h>

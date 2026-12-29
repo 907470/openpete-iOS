@@ -5,6 +5,7 @@
 #include "openpete.h"
 #include "openpete_config.h"  /* openpete.toml - the layered config file */
 #include "openpete_env_rows.h" /* op_envrow_publish - the flag variables */
+#include "openpete_value_words.h" /* a value's present spelling, for the args sidecar */
 #include "openpete_knobs.h"   /* knob_flag_arg_t - the help-only table's arity */
 #include "config_schema.h"    /* config key of a flag, for the fallback warning */
 #include "openpete_keymap.h"  /* [keys] - install the SDL name lookups */
@@ -21,6 +22,7 @@
 #include "openpete_stick_response.h" /* --stick-response values */
 #include "openpete_render_res.h"  /* --resolution grammar */
 #include "openpete_update_check.h" /* --update-check-interval values */
+#include "openpete_texture_filter.h" /* --texture-filter values */
 
 #include <SDL3/SDL.h>     /* SDL_CreateDirectory - --bk2-record output dir */
 
@@ -433,6 +435,12 @@ static int bk2_flag_value_tokens(const char* a, const char* next) {
     return 0;   /* --bk2-stop-on-end and any other flag-only --bk2* */
 }
 
+/** @brief Return argv[i] as the sidecar writes it: a flag's value under its present spelling, any other token as typed. */
+static const char* sidecar_token(char** argv, int i) {
+    const int ki = i > 1 ? cfg_schema_find_cli(argv[i - 1]) : -1;
+    return ki >= 0 ? openpete_value_word(cfg_schema(NULL)[ki].id, argv[i]) : argv[i];
+}
+
 /** @brief Build the <bk2>.args sidecar text from the typed argv, without the --bk2* flags.
  *
  * argv is the command line before the openpete.toml and sidecar splices.
@@ -454,7 +462,7 @@ static char* build_bk2_record_args(int argc, char** argv) {
             i += bk2_flag_value_tokens(argv[i], (i + 1 < argc) ? argv[i + 1] : NULL);
             continue;
         }
-        len += sidecar_token_len(argv[i]) + 1;  /* token + separator */
+        len += sidecar_token_len(sidecar_token(argv, i)) + 1;  /* token + separator */
     }
 
     char* buf = (char*)malloc(len + 2);  /* +2: newline fixup + NUL */
@@ -466,7 +474,7 @@ static char* build_bk2_record_args(int argc, char** argv) {
             i += bk2_flag_value_tokens(argv[i], (i + 1 < argc) ? argv[i + 1] : NULL);
             continue;
         }
-        p = sidecar_emit_token(p, argv[i]);
+        p = sidecar_emit_token(p, sidecar_token(argv, i));
         *p++ = ' ';
     }
     if (p > buf && p[-1] == ' ') p[-1] = '\n';  /* last separator -> newline */
@@ -1096,17 +1104,6 @@ static int sector_vis_parse(const char *v, openpete_sector_visibility_t *out) {
     return -1;
 }
 
-/** @brief Parse a --fog value: original, per-pixel or off.
- * @param v The value text.
- * @param out Receives the mode; untouched on failure.
- * @return 0 on success, -1 for any other text. */
-static int fog_mode_parse(const char *v, openpete_fog_mode_t *out) {
-    static const char *const names[] = { "original", "per-pixel", "off" };
-    for (int m = 0; m < 3; m++)
-        if (strcmp(v, names[m]) == 0) { *out = (openpete_fog_mode_t)m; return 0; }
-    return -1;
-}
-
 /* Facts the flag chain learns that are not options: the post-parse phases
  * consume them. */
 typedef struct {
@@ -1477,32 +1474,30 @@ static int parse_one_flag(openpete_options_t* opts, int argc, char** argv,
         i++;
     } else if (strcmp(a, "--texture-filter") == 0) {
         if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;
-        if (strcmp(v, "nearest") == 0) {
-            opts->texture_filter = OPENPETE_TEXTURE_FILTER_NEAREST;
-        } else if (strcmp(v, "bilinear") == 0) {
-            opts->texture_filter = OPENPETE_TEXTURE_FILTER_BILINEAR;
-        } else {
-            fprintf(stderr, "openpete: --texture-filter expects nearest|bilinear, got: %s\n", v);
+        if (!openpete_texture_filter_valid(v)) {
+            fprintf(stderr, "openpete: --texture-filter expects nearest|bilinear|mod:ID, got: %s\n", v);
             return OPENPETE_EXIT_SETUP_ERROR;
         }
+        opts->texture_filter_mod = openpete_texture_filter_mod_of(v) ? v : NULL;
+        opts->texture_filter = strcmp(v, "bilinear") == 0 ? OPENPETE_TEXTURE_FILTER_BILINEAR : OPENPETE_TEXTURE_FILTER_NEAREST;
         i++;
     } else if (strcmp(a, "--lod") == 0) {
         if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;
-        if (strcmp(v, "original") == 0) {
-            opts->lod = OPENPETE_LOD_ORIGINAL;
-        } else if (strcmp(v, "extended") == 0) {
-            opts->lod = OPENPETE_LOD_EXTENDED;
-        } else {
-            fprintf(stderr, "openpete: --lod expects original|extended, got: %s\n", v);
+        const int mode = cfg_schema_vocab_index("lod", v);   /* the vocabulary is in openpete_lod_mode_t's order */
+        if (mode < 0) {
+            fprintf(stderr, "openpete: --lod expects classic|extended, got: %s\n", v);
             return OPENPETE_EXIT_SETUP_ERROR;
         }
+        opts->lod = (openpete_lod_mode_t)mode;
         i++;
     } else if (strcmp(a, "--fog") == 0) {
         if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;
-        if (fog_mode_parse(v, &opts->fog_mode) != 0) {
-            fprintf(stderr, "openpete: --fog expects original|per-pixel|off, got: %s\n", v);
+        const int mode = cfg_schema_vocab_index("fog", v);   /* the vocabulary is in openpete_fog_mode_t's order */
+        if (mode < 0) {
+            fprintf(stderr, "openpete: --fog expects classic|per-pixel|off, got: %s\n", v);
             return OPENPETE_EXIT_SETUP_ERROR;
         }
+        opts->fog_mode = (openpete_fog_mode_t)mode;
         i++;
     } else if (strcmp(a, "--sector-visibility") == 0) {
         if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;

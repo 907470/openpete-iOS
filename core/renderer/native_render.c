@@ -498,18 +498,24 @@ static void cover_planes_clear(void) {
     s_cvp_n = 0;
 }
 
-/* The player shadow fans of one scene, in feed order (openpete_native_render.h).
- * The feed adds a fan and the untextured SHADOW triangles that name it in one
- * call. */
-typedef struct { int n; openpete_shadow_footprint fan[OPENPETE_SHADOW_FANS]; } nr_shadow_fans;
+/* What the shadow decals of one scene read besides its triangles: the camera
+ * the scene was projected with, and the player shadow fans in feed order
+ * (openpete_native_render.h). The feed adds a fan and the untextured SHADOW
+ * triangles that name it in one call. */
+typedef struct {
+    openpete_shadow_decal_params cam;
+    int n;
+    openpete_shadow_footprint fan[OPENPETE_SHADOW_FANS];
+} nr_shadow_fans;
 static nr_shadow_fans s_shadow_fans OP_GUARDED_BY(sim);   /* the scene being built */
-/** @brief Empty the fan list at a scene wipe. */
+/** @brief Empty the fan list at a scene wipe; the camera stays until a feed sets the next. */
 static void shadow_fans_clear(void) OP_REQUIRES(sim) { s_shadow_fans.n = 0; }
-/** @brief Copy a fan list, the fans it holds alone.
+/** @brief Copy a scene's shadow camera and the fans it holds.
  * @param to Receives them.
  * @param from The list. */
 static void shadow_fans_copy(nr_shadow_fans *to, const nr_shadow_fans *from)
 {
+    to->cam = from->cam;
     to->n = from->n;
     memcpy(to->fan, from->fan, (size_t)from->n * sizeof from->fan[0]);
 }
@@ -668,14 +674,13 @@ typedef struct {
     uint32_t  drawenv_clear;
     int       geom[8];
     openpete_hud_vert *ovl; int ovl_cap, ovl_n;
-    openpete_shadow_decal_params shadow;
-    nr_shadow_fans shadow_fans;              /* the player fans the decal re-rasterizes */
+    nr_shadow_fans shadow_fans;              /* the shadow decals' camera and player fans */
     nr_cover_block cover;                    /* the portal planes the blended world tests */
     nr_snap_table  snap;                     /* the sunk-pickup contact planes */
     openpete_occl_camera occl_cam;           /* camera this scene was projected from */
     bw_order_t bw;                           /* blended-world order recorded at publish */
     int       freeze_retained;               /* freeze-backdrop production mode at publish */
-    int       bounded;                       /* its faces were given their texel bounds (s_scene_bounded) */
+    int       bounded;                       /* the reach its faces' texel bounds were built for (s_scene_bounded) */
     uint32_t  fam_n[16];                     /* triangles per provenance family at publish
                                               * (OPENPETE_PRESENT_TRACE only) */
     int       tc_built;                      /* drawn retained sectors its terrain build
@@ -898,7 +903,7 @@ static int      s_tag_tint = -1;  /* OPENPETE_TAG_TINT: tint colours by tag */
 static int      s_tag_split_env = -1;   /* OPENPETE_TAG_SPLIT: force key join */
 static int      s_tag_split_ext = 0;    /* armed by registered selectors */
 
-void openpete_native_scene_set_tag(uint32_t tag) { s_cur_tag = tag; }
+void openpete_native_scene_set_tag(uint32_t tag) { s_cur_tag = nr_filter_planted_tag(tag); }
 /* Sticky host-added origin (see openpete_native_scene_set_host_added). */
 static int s_cur_host_added;
 void openpete_native_scene_set_host_added(int on) { s_cur_host_added = on ? 1 : 0; }
@@ -1505,8 +1510,8 @@ void openpete_native_scene_note_torder(uint32_t mid) {
  * same geometry in different orders: the game render in the order the guest
  * links its primitives, the re-extract in its fixed producer order. */
 static int s_scene_replay OP_GUARDED_BY(sim);
-/* Whether the scene's faces were given their texel bounds as it was fed
- * (openpete_bound_wanted as it began), and the instant a re-extract built it
+/* The reach the texel bounds of the scene's faces were built for as it was fed,
+ * 0 for none (openpete_bound_wanted as it began), and the instant a re-extract built it
  * for (openpete_interp_present_now), 0 for the game render's own. */
 static int       s_scene_bounded OP_GUARDED_BY(sim);
 static op_time_t s_scene_instant OP_GUARDED_BY(sim);
@@ -1516,11 +1521,16 @@ static op_time_t s_scene_instant OP_GUARDED_BY(sim);
 static unsigned s_prod_knobs OP_GUARDED_BY(sim);
 static unsigned s_scene_prod_knobs OP_GUARDED_BY(sim);
 static unsigned s_scene_env_epoch OP_GUARDED_BY(sim);
+/* Whether the retained terrain's neighbour table was wanted as the scene began
+ * (openpete_tercache_nbr_mode): a filter that reaches the terrain later than
+ * the models finds their bounds built and the table not. */
+static int      s_scene_ter_table OP_GUARDED_BY(sim);
 /** @brief Record the settings a scene is fed under, as it begins and after the producers' latch. */
 static void scene_note_settings(void) OP_REQUIRES(sim) {
     s_scene_bounded = openpete_bound_wanted();
     s_scene_prod_knobs = s_prod_knobs;
     s_scene_env_epoch = knob_registry_env_epoch();
+    s_scene_ter_table = openpete_tercache_nbr_mode() != 0u;
 }
 static void scene_game_retain(void) OP_REQUIRES_SHARED(sim);
 void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
@@ -1547,8 +1557,9 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
 }
 int openpete_native_scene_stale(void) OP_REQUIRES(sim) {
     openpete_native_producer_knobs_latch();
+    if (!s_scene_ter_table && openpete_tercache_nbr_mode()) return 1;
     return s_scene_prod_knobs != s_prod_knobs || s_scene_env_epoch != knob_registry_env_epoch() ||
-           (!s_scene_bounded && openpete_bound_wanted());
+           s_scene_bounded < openpete_bound_wanted();
 }
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim) { return s_scene_instant; }
 int openpete_native_scene_bounded(void) OP_REQUIRES_SHARED(sim) { return s_scene_bounded; }
@@ -1829,9 +1840,9 @@ static void scene_close_completed(int push) OP_REQUIRES(sim) {
     if (s_scene_dropped > 0) {
         static int s_warned = 0;
         if (!s_warned) { s_warned = 1;
-            fprintf(stderr, "native: WARNING scene store could not grow past %zu tris "
-                    "(frame=%u wanted=%d, %d tris dropped): geometry vanishes view-dependently\n",
-                    s_scene_v.cap, s_scene_frame, s_scene_n + s_scene_dropped, s_scene_dropped); }
+            OPL_WARN_F("native", "scene store could not grow past %zu tris "
+                       "(frame=%u wanted=%d, %d tris dropped): geometry vanishes view-dependently",
+                       s_scene_v.cap, s_scene_frame, s_scene_n + s_scene_dropped, s_scene_dropped); }
     }
     static int s_capdbg = -1; static int s_scene_peak = 0;
     if (s_capdbg < 0) { const char* e = op_envrow_get("OPENPETE_SCENE_CAPDBG"); s_capdbg = (e && *e && *e != '0'); }
@@ -4696,7 +4707,6 @@ typedef struct {
     int      n;                                    /* s_scene_n: the accumulator's count */
     const int *geom;                               /* s_geom_in: display then clip rect */
     const openpete_hud_vert *ovl; int ovl_n;       /* the mod overlay list */
-    const openpete_shadow_decal_params *shadow;    /* s_shadow_decal */
     const nr_shadow_fans *shadow_fans;             /* scene_select_shadow_fans */
     const openpete_occl_camera *occl_cam;          /* s_occl_cam_live */
     const bw_order_t *bw;                          /* s_bw */
@@ -4999,6 +5009,7 @@ typedef struct {
     rhi_pipeline *gouraud_pipe;
     rhi_pipeline *gouraud_blend_pipe; /* semi-transparent UNTEXTURED gouraud (alpha, ABR mode 0) */
     rhi_pipeline *gouraud_sub_pipe;   /* subtractive UNTEXTURED gouraud (ABR mode 2, B-F) - the Spyro shadow as a DEPTH-AWARE decal (shadow_decal.frag samples opaque_depth at set 0; depth-test OFF, the shader owns occlusion) */
+    rhi_pipeline *gouraud_sub_ground_pipe; /* gouraud_sub_pipe with the depth test on: shadows on see-through ground */
     rhi_pipeline *gouraud_sub_ztest_pipe; /* fallback subtractive pipe (plain depth test + hw depth bias) when the depth pre-pass is unavailable */
     rhi_pipeline *gouraud_sub_fade_pipe;  /* subtractive, depth-test OFF, quad.frag - the full-screen mode-2 fade (NOT the decal pipe, which would sample/discard) */
     rhi_pipeline *prepass_pipe;       /* pre-pass backstop: depth + packed depth in colour */
@@ -5129,6 +5140,8 @@ typedef struct {
 /* What every draw of one picture reads and no draw changes. */
 typedef struct {
     const nr_view *view;    /* the mapping its vertices were packed with */
+    const nr_filter_choice *filter; /* the texel filter of each kind of surface */
+    const nr_filter_choice *split;  /* the same where runs divide by it, or NULL (nr_filter_split) */
 } nr_draw;
 
 /* --resolution state. bits is the value latched for this present (packed,
@@ -5565,6 +5578,13 @@ static void wireframe_report(const rhi_device *dev)
                                    "drawing the filled NOTEX view instead");
 }
 
+/** @brief Write a warning of the RHI's to openpete's log.
+ * @param text The warning, without a newline. */
+static void nr_rhi_warned(const char *text)
+{
+    OPL_WARN_F("rhi/vk", "%s", text);
+}
+
 /** @brief Point the RHI's device-creation knobs at the game-neutral tiers and return the present preference the device is created with.
  *
  * The window, instance and device are created from tiers that hold no game
@@ -5574,6 +5594,7 @@ static void wireframe_report(const rhi_device *dev)
 static int nr_device_knobs_install(void)
 {
     rhi_set_knob_source(openpete_config_device_value);
+    rhi_set_warn_sink(nr_rhi_warned);
     const char *v = openpete_config_device_value("--vsync");
     if (!v) return -1;
     return (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false")) ? 0 : 1;
@@ -5800,6 +5821,7 @@ typedef struct {
     rhi_pipeline_desc gouraud_fill_desc;
     rhi_pipeline_desc gouraud_blend_desc;
     rhi_pipeline_desc gouraud_sub_desc;
+    rhi_pipeline_desc gouraud_sub_ground_desc;
     rhi_pipeline_desc gouraud_sub_ztest_desc;
     rhi_pipeline_desc gouraud_sub_fade_desc;
     rhi_pipeline_desc prepass_desc;
@@ -5930,6 +5952,9 @@ static void nr_eager_descs_init(nr_eager_descs *d)
     /* Fallback for a device whose depth format is not sampleable (the pre-pass
      * RT can't be created): the pre-decal behaviour - plain depth test + the
      * hardware depth bias (correct against walls, may slice on steep ground). */
+    d->gouraud_sub_ground_desc = d->gouraud_sub_desc;
+    d->gouraud_sub_ground_desc.depth_test = true;
+    d->gouraud_sub_ground_desc.depth_write_off = true;
     d->gouraud_sub_ztest_desc = (rhi_pipeline_desc){
         .vert_spv = "quad.vert.spv",
         .frag_spv = "quad.frag.spv",
@@ -6343,7 +6368,7 @@ typedef struct { size_t desc, pipe; } nr_eager_row;
 /* The first batch before the HUD families, in create order. */
 static const nr_eager_row k_eager_first[] = {
     NR_EAGER_ROW(blit), NR_EAGER_ROW(vram), NR_EAGER_ROW(gouraud), NR_EAGER_ROW(gouraud_blend),
-    NR_EAGER_ROW(gouraud_sub), NR_EAGER_ROW(gouraud_sub_ztest), NR_EAGER_ROW(gouraud_sub_fade),
+    NR_EAGER_ROW(gouraud_sub), NR_EAGER_ROW(gouraud_sub_ground), NR_EAGER_ROW(gouraud_sub_ztest), NR_EAGER_ROW(gouraud_sub_fade),
     NR_EAGER_ROW(prepass), NR_EAGER_ROW(prepass_depth), NR_EAGER_ROW(prepass_tex),
     NR_EAGER_ROW(gouraud_add), NR_EAGER_ROW(gouraud_noz), NR_EAGER_ROW(portal_mask),
     NR_FILTERED_ROW(scene_tex), NR_FILTERED_ROW(scene_tex_blend), NR_FILTERED_ROW(scene_tex_add),
@@ -6490,6 +6515,7 @@ static int nr_eager_twins(rhi_device *dev, const nr_eager_descs *d, nr_eager_set
         { &d->hd_cutout_desc, p->hd_cutout_pipe, 1 }, { &d->hd_cutout_mark_desc, p->hd_cutout_mark_pipe, 1 },
         { &d->gouraud_fill_desc, p->gouraud_fill_pipe, 1 },
     };
+    _Static_assert(sizeof cover_src / sizeof cover_src[0] <= NR_COVER_TWINS, "every row needs a slot for its twin");
     *o->cover_n = cover_family_create(dev, cover_src,
                                       (int)(sizeof cover_src / sizeof cover_src[0]), o->cover);
     const nr_shell_src shell_src[] = {
@@ -6677,7 +6703,7 @@ int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
     /* The game-neutral options carry the flag, the global scopes and [saved];
      * a [game.*] or [disc.*] scope is not known before the pick. */
     const bool affine = opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE;
-    rhi_set_tex_filter(nr_filter_of_options(opts));   /* the walk's views take the current filter */
+    rhi_set_tex_forms(nr_filter_of_options(opts));   /* the walk's views take the current filter */
     s_ahead.event = SDL_RegisterEvents(1);
     const int keys = rhi_precompile_ahead_start(dev, affine, nr_ahead_wake);
     s_ahead.on = keys >= 0;
@@ -6862,7 +6888,7 @@ static void pipe_variant_boot(const openpete_options_t *opts)
     s_wireframe = s_wireframe_pending = (opts->wireframe != 0);
     op_live_set(&s_wireframe_want, s_wireframe_pending);
     rhi_set_wireframe(s_wireframe);
-    /* --texture-filter (fragment and terrain vertex spec-constant 10). Live
+    /* --texture-filter (fragment and terrain vertex spec-constant 31). Live
      * changes queue via openpete_native_set_texture_filter. */
     nr_filter_boot(opts);
 }
@@ -7099,6 +7125,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     s_pipes.gouraud_pipe = P.gouraud_pipe;
     s_pipes.gouraud_blend_pipe = P.gouraud_blend_pipe;
     s_pipes.gouraud_sub_pipe = P.gouraud_sub_pipe;
+    s_pipes.gouraud_sub_ground_pipe = P.gouraud_sub_ground_pipe;
     s_pipes.gouraud_sub_ztest_pipe = P.gouraud_sub_ztest_pipe;
     s_pipes.gouraud_sub_fade_pipe = P.gouraud_sub_fade_pipe;
     s_pipes.prepass_pipe = P.prepass_pipe;
@@ -8568,17 +8595,10 @@ static void tercache_clip_params(const nr_view *view, openpete_tercache_clip *ou
 
 /* ---- depth-aware shadow decal: the shared WORLD-opaque depth pre-pass ------ */
 
-/* Camera reconstruction params from the game (openpete_native_render.h); the
- * shadow feeder refreshes them every extract (incl. the sub-tick re-extract, so
- * they track the interpolated camera). Each ring slot snapshots them at
- * publish; the delayed history does not, so a compose of it reads the live
- * copy: a 1-present staleness moves the reconstruction by the camera's
- * per-present delta (a few world units), far under the wall_height threshold. */
-static openpete_shadow_decal_params s_shadow_decal OP_GUARDED_BY(sim);
 /* Documented at the declaration. */
 void openpete_native_set_shadow_decal_params(const openpete_shadow_decal_params *p) OP_REQUIRES(sim)
 {
-    if (p) s_shadow_decal = *p; else s_shadow_decal.valid = 0;
+    if (p) s_shadow_fans.cam = *p; else s_shadow_fans.cam.valid = 0;
 }
 
 /* Documented at the declaration. */
@@ -8587,6 +8607,13 @@ int openpete_native_add_shadow_footprint(const openpete_shadow_footprint *f) OP_
     if (s_shadow_fans.n >= OPENPETE_SHADOW_FANS) return -1;
     s_shadow_fans.fan[s_shadow_fans.n] = *f;
     return s_shadow_fans.n++;
+}
+
+void openpete_native_shadow_footprint_on_ground(int fan, float reach, float floor) OP_REQUIRES(sim)
+{
+    if (fan < 0 || fan >= s_shadow_fans.n) return;
+    s_shadow_fans.fan[fan].foot_low[0] = floor;
+    s_shadow_fans.fan[fan].foot_low[3] = reach;
 }
 
 /* Per-present pre-pass state consumed by draw_native_scene's SUBTRACT group:
@@ -9551,7 +9578,7 @@ static bool ensure_terrain_key_targets(void)
 typedef struct { int first, count; psx_material mat; } keytex_span_t;
 
 #define s_ktex_idx ((int *)s_cz_ktex.data)
-static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n);
+static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n, const nr_filter_choice* filter);
 
 /* The screen boxes of this scene's keyed additive glow fans. The player's
  * ordering key rasters only inside them: a player texel displaces the actor
@@ -9935,7 +9962,7 @@ static int pack_keyrun_batch(const nr_view *view, const scene_tri_t* scene, int 
     }
     *out_untex = m;
     NR_PROF_BEGIN("key.sort");
-    tex_mat_sort(scene, s_ktex_idx, tex_n);
+    tex_mat_sort(scene, s_ktex_idx, tex_n, NULL);
     NR_PROF_END();
     for (int i = 0; i < tex_n && m + 3 <= s_cz_verts; i++) {
         const scene_tri_t* T = &scene[s_ktex_idx[i]];
@@ -10236,7 +10263,7 @@ static int key_batches_classify(const scene_tri_t* scene, int scene_n, int rank_
 static void key_batch_textured(const nr_clip_map *map, const scene_tri_t* scene, int b, key_batch_t* kb, int* idx, int n)
 {
     NR_PROF_BEGIN("key.sort");
-    tex_mat_sort(scene, idx, n);
+    tex_mat_sort(scene, idx, n, NULL);
     NR_PROF_END();
     for (int i = 0; i < n && kb->m + 3 <= s_cz_verts; i++) {
         const scene_tri_t* T = &scene[idx[i]];
@@ -10735,8 +10762,8 @@ static int pack_moby_shell_batch(const nr_view *view, const scene_tri_t* scene, 
 
 /** @brief Whether a scene face is a front-shell intruder candidate: a blended face drawn after the ACTOR group, or an opaque moby or player face.
  *
- * Blended: every blended face but the shadow decals (drawn before the ACTOR
- * group) and the screen-space HUD and overlay layers. Opaque: the actor,
+ * Blended: every blended face but the players' shadows (the decals drawn before
+ * the ACTOR group, and their share on see-through ground) and the screen-space HUD and overlay layers. Opaque: the actor,
  * cutscene-actor and player faces; terrain is not a candidate, since it is
  * what the shell paints over. The intruder pass discards the faces of the
  * moby that owns the shell texel.
@@ -10748,7 +10775,7 @@ static int shell_intruder_face(const scene_tri_t* st)
     if (st->blend == 0)
         return c == OPENPETE_SCENE_ACTOR || c == OPENPETE_SCENE_ACTOR_FRONT ||
                c == OPENPETE_SCENE_PLAYER;
-    return c != OPENPETE_SCENE_SHADOW && c != OPENPETE_SCENE_HUD &&
+    return c != OPENPETE_SCENE_SHADOW && c != OPENPETE_SCENE_SHADOW_GROUND && c != OPENPETE_SCENE_HUD &&
            c != OPENPETE_SCENE_HUD3D && c != OPENPETE_SCENE_HUD_PANEL &&
            c != OPENPETE_SCENE_OVERLAY;
 }
@@ -11345,9 +11372,8 @@ static void native_terrain_key_pass(const nr_view *view, int vw, int vh)
          * contest off for this target only, keyed faces resolve at true
          * depth), and say so; a silent skip would read as coverage. */
         extern unsigned openpete_frame;
-        fprintf(stderr, "[keypass f=%u] key VB could not grow (base=%d + m=%d+%d+%d+%d): "
-                        "contest OFF for this target\n",
-                openpete_frame, s_tk_base, m, mm, am, rr);
+        OPL_WARN_F("native", "key pass f=%u: the key VB could not grow (base=%d + m=%d+%d+%d+%d): contest off for this target",
+                   openpete_frame, s_tk_base, m, mm, am, rr);
         m = mm = am = rr = pm = 0;
     }
     /* The five batches sit back to back from the bump offset, in this order. */
@@ -11673,10 +11699,11 @@ void nr_bind_plain_pipe(rhi_pipeline* p)
  * key sets of its stock pipeline. Binding them here keeps every call site
  * correct without per-site handling. Any other pipeline is bound alone.
  * @param draw The picture's draw state.
- * @param p Pipeline to bind. */
-static void bind_scene_pipe(const nr_draw *draw, rhi_pipeline* p)
+ * @param p Pipeline to bind.
+ * @param form The form of it, the filter of the surface drawn (nr_filter_form). */
+static void bind_scene_form(const nr_draw *draw, rhi_pipeline* p, int form)
 {
-    rhi_bind_pipeline(s_nr.dev, p);
+    rhi_bind_pipeline_form(s_nr.dev, p, form);
     const nr_cover_twin* const tw = nr_cover_entry(p);
     if (tw) bind_cover_block(draw, 5, tw->rim);
     if (nr_is_snap_pipe(p)) bind_snap_table(draw);
@@ -11687,6 +11714,12 @@ static void bind_scene_pipe(const nr_draw *draw, rhi_pipeline* p)
     }
     bind_key_images(st);
 }
+
+/** @brief Bind a pipeline for scene drawing in form 0 (bind_scene_form): one that draws no texel of VRAM, or whose draws bind the form they need themselves (draw_tex_runs).
+ *
+ * @param draw The picture's draw state.
+ * @param p Pipeline to bind. */
+static void bind_scene_pipe(const nr_draw *draw, rhi_pipeline* p) { bind_scene_form(draw, p, 0); }
 
 static rhi_ubo* s_shfoot_ubo;
 /** @brief Bind the scene's player fan blocks at set 2 of the shadow decal pipe.
@@ -11796,7 +11829,7 @@ static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int vert
 
 /** @brief Bind the player shadow decal pipe (shadow_decal.frag) with its push block and footprint block.
  *
- * Binds gouraud_sub_pipe with the opaque depth @p dd at set 0, then pushes
+ * Binds @p pipe with the opaque depth @p dd at set 0, then pushes
  * the camera reconstruction, the depth-rule thresholds, the key-contest
  * flag, the depth's lookup affine and this pass's fragment-coordinate
  * affine, and binds the scene's player fan blocks at set 2.
@@ -11804,10 +11837,11 @@ static void shadow_draw_note(const char *kind, const decal_depth_t *dd, int vert
  * census views; otherwise mode 1 (the depth rule) runs when the game
  * supplied valid parameters and mode 0 (the plain fan) when it did not.
  * @param draw The picture's draw state.
- * @param dd The opaque depth (shadow_decal_depth). */
-static void bind_player_shadow_decal(const nr_draw *draw, const decal_depth_t *dd)
+ * @param dd The opaque depth (shadow_decal_depth).
+ * @param pipe gouraud_sub_pipe, or its depth-tested twin for see-through ground. */
+static void bind_player_shadow_decal(const nr_draw *draw, const decal_depth_t *dd, rhi_pipeline *pipe)
 {
-    bind_scene_pipe(draw, s_pipes.gouraud_sub_pipe);
+    bind_scene_pipe(draw, pipe);
     rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);
     const openpete_shadow_decal_params* sp = ps_shadow();
     shadow_decal_pc pc;
@@ -12499,12 +12533,18 @@ static int hud_paint_cmp(const void* pa, const void* pb) {
 }
 
 static const scene_tri_t* s_txsort_scene;   /* qsort context (set per call) */
+static OPENPETE_THREAD_LOCAL const nr_filter_choice* s_txsort_filter;   /* the same, of the sorting thread */
 /** @brief Order two scene triangle indices by material for qsort.
  *
  * Compares tpage_y, tpage_x, clut_y, clut_x, bpp and the HQ fade words in
- * that priority, then the provenance tag while tag_split_on holds. The tag term must match the run
- * break in draw_tex_runs. Ties compare equal. Reads the scene through
- * s_txsort_scene.
+ * that priority, then the provenance tag while tag_split_on holds, then the
+ * filter form. The tag and form terms must match the run
+ * break in draw_tex_runs. The form comes last: faces that lie in one plane are
+ * settled by the order they are drawn in, since the depth test passes on
+ * equal, so a form ahead of the material would move whole materials past one
+ * another, and one channel's filter would change pixels of faces it does not
+ * filter. Ties compare equal. Reads the scene through s_txsort_scene and the
+ * choice of forms through s_txsort_filter.
  * @param pa Pointer to an int scene index.
  * @param pb Pointer to an int scene index.
  * @return Negative, zero or positive as a sorts before, with or after b. */
@@ -12525,25 +12565,36 @@ static int tex_mat_cmp(const void* pa, const void* pb) {
      * many runs). Inert => byte-identical batching without mods. */
     if (tag_split_on() && a->tag != b->tag)
         return a->tag < b->tag ? -1 : 1;
-    return 0;
+    return nr_filter_form(s_txsort_filter, a->tag) - nr_filter_form(s_txsort_filter, b->tag);
 }
 
 /* Material sort, counting-sort form. Comparison-sorting ~15k tri indices per
  * present costs ~750us of every compose; the key space is actually a few
  * dozen distinct materials, so this interns each tri's material to a bucket
  * (one hash probe per tri), orders the UNIQUE materials with the comparator
- * semantics above (tpage_y, tpage_x, clut_y, clut_x, bpp[, tag] - the packed
- * key preserves exactly that priority), and scatters - O(n + m log m).
+ * semantics above (tpage_y, tpage_x, clut_y, clut_x, bpp[, tag][, form] - the
+ * packed key and tag preserve exactly that priority), and scatters -
+ * O(n + m log m).
  * Stable within a material (submission order), which qsort never guaranteed;
  * grouping and cross-material order match tex_mat_cmp exactly. Falls back to
  * qsort if the bucket table overflows (pathological material count). */
 #define TXMAT_BUCKETS 1024   /* power of two; distinct materials per scene ~dozens */
-typedef struct { uint64_t key, hq; uint32_t tag; int count, offset, used; } txmat_bucket_t;
+typedef struct { uint64_t key, hq, tag; int count, offset, used; } txmat_bucket_t;   /* tag: txmat_tag */
 static txmat_bucket_t s_txmat_b[TXMAT_BUCKETS];
 #define s_txmat_of  ((uint16_t *)s_cz_txof.data)    /* tri -> bucket slot */
 #define s_txmat_out ((int *)s_cz_txout.data)        /* scatter target */
 
-/** @brief Order two material-bucket slots by key, then tag, for qsort.
+/** @brief Return the last sort key of a triangle's material: its tag, 0 while the tag is no key, and below it the filter form where the forms divide the runs.
+ * @param filter The form of each kind of surface where they differ, else NULL.
+ * @param with_tag Nonzero while the tag is a key (tag_split_on).
+ * @param tag The triangle's provenance tag.
+ * @return The key. */
+static inline __attribute__((always_inline)) uint64_t txmat_tag(const nr_filter_choice* filter, int with_tag, uint32_t tag) {
+    const uint64_t key = with_tag ? tag : 0u;
+    return filter ? key << 8 | (uint64_t)nr_filter_form(filter, tag) : key;
+}
+
+/** @brief Order two material-bucket slots by key, then tag and filter form, for qsort (tex_mat_cmp).
  *
  * Reads the buckets through s_txmat_b.
  * @param pa Pointer to a uint16_t bucket slot.
@@ -12554,28 +12605,30 @@ static int txmat_bucket_cmp(const void* pa, const void* pb) {
     const txmat_bucket_t* b = &s_txmat_b[*(const uint16_t*)pb];
     if (a->key != b->key) return a->key < b->key ? -1 : 1;
     if (a->hq  != b->hq)  return a->hq  < b->hq  ? -1 : 1;
-    if (a->tag != b->tag) return a->tag < b->tag ? -1 : 1;
-    return 0;
+    return (a->tag > b->tag) - (a->tag < b->tag);
 }
 
 /** @brief Reorder scene indices so triangles of one material are contiguous, in material-key order.
  *
  * Interns each triangle's material (packed tpage_y, tpage_x, clut_y, clut_x,
- * bpp, then the HQ fade words, plus the tag while tag_split_on holds) into a 1024-bucket open-
+ * bpp, then the HQ fade words, then txmat_tag) into a 1024-bucket open-
  * addressing table, sorts the distinct materials by key, then scatters the
  * indices, stable within a material. The packed key gives the same grouping and
  * order as tex_mat_cmp for fields within VRAM extents. When the table reaches
  * TXMAT_BUCKETS - 1 materials it falls back to qsort with tex_mat_cmp. Uses
  * static tables and the scratch runs s_cz_txof and s_cz_txout, so it is not
- * reentrant.
+ * reentrant. Inlined for a constant NULL as well (tex_mat_sort): that copy does
+ * nothing for the form.
  * @param scene Scene triangles.
  * @param idx Scene indices, reordered in place.
- * @param n Number of indices; at most 1 does nothing. */
-static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n)
+ * @param n Number of indices; at most 1 does nothing.
+ * @param filter The form of each kind of surface where they differ, else NULL. */
+static inline __attribute__((always_inline)) void tex_mat_sort_by(const scene_tri_t* scene, int* idx, int n,
+                                                                  const nr_filter_choice* filter)
 {
     if (n <= 1) return;
     const int with_tag = tag_split_on();
-    static uint16_t slots[TXMAT_BUCKETS];   /* used slot list */
+    uint16_t slots[TXMAT_BUCKETS];   /* used slot list */
     int m = 0;
     for (int i = 0; i < n; i++) {
         const scene_tri_t* t = &scene[idx[i]];
@@ -12586,9 +12639,9 @@ static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n)
                        ((uint64_t)(uint32_t)t->clut_y  << 22) |
                        ((uint64_t)(uint32_t)t->clut_x  << 11) |
                         (uint64_t)(uint32_t)t->bpp;
-        uint32_t tag = with_tag ? t->tag : 0;
+        const uint64_t tag = txmat_tag(filter, with_tag, t->tag);
         const uint64_t hq = ((uint64_t)t->hqfog_a << 32) | t->hqfog_b;
-        uint64_t h = (key ^ ((uint64_t)tag * 0x9E3779B97F4A7C15ull) ^ hq) *
+        uint64_t h = (key ^ (tag * 0x9E3779B97F4A7C15ull) ^ hq) *
                      0x9E3779B97F4A7C15ull >> 48;
         int s = (int)(h & (TXMAT_BUCKETS - 1));
         for (;;) {
@@ -12598,6 +12651,7 @@ static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n)
                 if (m >= TXMAT_BUCKETS - 1) {   /* table full: comparison sort */
                     for (int j = 0; j < m; j++) s_txmat_b[slots[j]].used = 0;
                     s_txsort_scene = scene;
+                    s_txsort_filter = filter;
                     qsort(idx, (size_t)n, sizeof(int), tex_mat_cmp);
                     return;
                 }
@@ -12620,6 +12674,17 @@ static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n)
         s_txmat_out[s_txmat_b[s_txmat_of[i]].offset++] = idx[i];
     memcpy(idx, s_txmat_out, (size_t)n * sizeof(int));
     for (int j = 0; j < m; j++) s_txmat_b[slots[j]].used = 0;
+}
+
+/** @brief Reorder scene indices by material (tex_mat_sort_by).
+ * @param scene Scene triangles.
+ * @param idx Scene indices, reordered in place.
+ * @param n Number of indices.
+ * @param filter The form of each kind of surface where they differ, else NULL. */
+static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n, const nr_filter_choice* filter)
+{
+    if (filter) tex_mat_sort_by(scene, idx, n, filter);
+    else tex_mat_sort_by(scene, idx, n, NULL);
 }
 
 /* ---- HD texture replacement ---------------------------------------------
@@ -12918,6 +12983,7 @@ typedef struct late_ent {
 static late_ent* s_late_head;
 static bool      s_late_async;       /* the live present of a non-synchronous run is recording */
 static bool      s_late_enumerating; /* an enable's enumeration is queueing */
+static _Atomic bool s_twins_out;     /* a material's pipelines were made plain ahead of its filtered twin (nr_twins_catch_up); thread-roles: the display owner's */
 /* Late-compile counts, reported at shutdown. */
 static struct {
     unsigned queued, installed, failed, stale_gen, requeued, duplicate, cancelled;
@@ -12926,8 +12992,8 @@ static struct {
     unsigned groups_held;          /* composes a postfx group waited for a member  */
     unsigned enables, enum_slots, enum_queued, enum_pending;
     unsigned enum_before_draw, enum_after_draw;
-    unsigned twin_waits;           /* enumerated slots left empty: their filtered twin was not built */
-    const char* owed[16]; int n_owed;  /* entered mods to enumerate again (late_queue_entered) */
+    unsigned plain_ahead;          /* material pipelines asked for before their filtered twin was built */
+    unsigned twin_requests;        /* rebuilds requested for twins that came later   */
     unsigned waits;                /* synchronous waits on a pending slot           */
 } s_late;
 
@@ -13077,9 +13143,8 @@ static bool late_install_one(late_ent* e) {
     if (p) s_late.installed++;
     else {
         s_late.failed++;
-        fprintf(stderr, "[native] late compile: pipeline build FAILED for %s (kind %d) - "
-                        "it draws the stock path\n",
-                e->ref.owner ? e->ref.owner : "?", e->ref.kind);
+        OPL_WARN_F("native", "late compile: pipeline build FAILED for %s (kind %d): it draws the stock path",
+                   e->ref.owner ? e->ref.owner : "?", e->ref.kind);
     }
     const unsigned pres = (unsigned)(rhi_frame_serial(s_nr.dev) - e->serial0);
     const double ms = (double)(SDL_GetTicksNS() - e->t0_ns) / 1e6;  /* clock-guard: wall: late-compile latency for the census */
@@ -13227,55 +13292,65 @@ static void late_shutdown(void) {
     if (s_late.enables)
         OPL_INFO_F("native", "late enable path: %u mod(s) entered, %u slots enumerated (%u queued, "
                    "%u already pending, %u already installed); of the queued and pending, %u "
-                   "installed before their first draw, %u after drawing stock; %u waits for a filtered twin",
+                   "installed before their first draw, %u after drawing stock",
                    s_late.enables, s_late.enum_slots, s_late.enum_queued, s_late.enum_pending,
                    s_late.enum_slots - s_late.enum_queued - s_late.enum_pending,
-                   s_late.enum_before_draw, s_late.enum_after_draw, s_late.twin_waits);
+                   s_late.enum_before_draw, s_late.enum_after_draw);
+    if (s_late.plain_ahead)
+        OPL_INFO_F("native", "late filtered twins: %u material pipeline(s) asked for ahead of theirs, %u rebuild(s) requested "
+                   "for twins that came, %s still out", s_late.plain_ahead, s_late.twin_requests, s_twins_out ? "some" : "none");
 }
 
-/** @brief Compile-pool task: build a claimed twin record (openpete_mods_twin_build). */
+/** @brief Compile-pool task: build a claimed record of filtered modules (openpete_mods_form_build). */
 static void nr_twin_task(void* tag) {
-    openpete_mods_twin_build((struct openpete_mod_twin*)tag);
+    openpete_mods_form_build((struct openpete_mod_form*)tag);
 }
 
-/** @brief Return whether a material's filtered twins are built, starting their build when nobody has.
+/** @brief Return whether a material's modules for the engine's texture filter are built, starting their build when nobody has.
  *
  * As nr_chain_compiled: with @p now the build runs here, or this waits for
  * the pool task that holds it; otherwise it is queued on the compile pool
  * and no glslang runs on this thread.
- * @param t The record, or NULL for a material without twins.
+ * @param t The material's head, or NULL for a material without twins.
  * @param now Nonzero to finish the build before returning.
  * @return 1 when built, 0 when not yet. */
 static int nr_twin_built(struct openpete_mod_twin* t, int now) {
-    if (openpete_mods_twin_state(t) == OPENPETE_MOD_TWIN_READY) return 1;
-    if (openpete_mods_twin_claim(t)) {
-        if (now) openpete_mods_twin_build(t);
-        else rhi_compile_pool_submit_task(s_nr.dev, nr_twin_task, t);
+    struct openpete_mod_form* const f = openpete_mods_twin_form(t, NULL, NULL, NULL);
+    if (openpete_mods_form_state(f) == OPENPETE_MOD_FORM_READY) return 1;
+    if (openpete_mods_form_claim(f)) {
+        if (now) openpete_mods_form_build(f);
+        else rhi_compile_pool_submit_task(s_nr.dev, nr_twin_task, f);
     } else if (now) {
         rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
     }
-    return openpete_mods_twin_state(t) == OPENPETE_MOD_TWIN_READY;
+    return openpete_mods_form_state(f) == OPENPETE_MOD_FORM_READY;
 }
 
-/** @brief Return the filtered module that takes the place of the fragment module one draw-site request uses.
+/** @brief Return the twin profile of the fragment module one draw-site request uses.
  *
- * @param mg Resolved or enumerated mod material, its twins built.
- * @param q The request.
- * @param n Receives the word count, 0 for none.
- * @return The words, or NULL: a portal sky is untextured and has none. */
-static const uint32_t* nr_material_twin(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q, size_t* n) {
-    *n = 0;
-    if (q->kind == NR_MAT_SKY) return NULL;
-    return openpete_mods_twin_words(mg->twin, q->kind == NR_MAT_PORTAL ? OPENPETE_MOD_TWIN_PORTAL
-                                            : q->kind == NR_MAT_ACTOR  ? OPENPETE_MOD_TWIN_ACTOR
-                                                                       : OPENPETE_MOD_TWIN_STOCK, n);
+ * @param q The request; not a portal sky, which is untextured and has no twin.
+ * @return OPENPETE_MOD_TWIN_STOCK, _PORTAL or _ACTOR. */
+static int nr_twin_profile(const nr_mat_req* q) {
+    return q->kind == NR_MAT_PORTAL ? OPENPETE_MOD_TWIN_PORTAL
+         : q->kind == NR_MAT_ACTOR  ? OPENPETE_MOD_TWIN_ACTOR : OPENPETE_MOD_TWIN_STOCK;
+}
+
+/** @brief Hand the rhi the filtered module that takes the place of the fragment module one draw-site request uses (rhi_stage_twin_put); one that failed to compile hands nothing.
+ *
+ * @param t The material's head, its record for the engine's filter built.
+ * @param q The request. */
+static void nr_twin_put(struct openpete_mod_twin* t, const nr_mat_req* q) {
+    size_t n = 0;
+    const int profile = nr_twin_profile(q);
+    const uint32_t* words = openpete_mods_form_words(openpete_mods_twin_form(t, NULL, NULL, NULL), profile, &n);
+    (void)rhi_stage_twin_put(s_nr.dev, openpete_mods_twin_stage(t, profile), 0u, words, n, RHI_SPEC_MOD_TWIN);
 }
 
 /* The variant last requested of the rhi (rhi_rebuild_request). */
 static rhi_pipe_variant s_variant_req;
 static bool             s_variant_req_set;
 
-/** @brief Return whether the description of a mod material pipeline made now must name its filtered twin.
+/** @brief Return whether a mod material pipeline made now must have its filtered twin.
  *
  * The filter requested decides beside the one wanted: while a rebuild to a
  * filter that covers model faces is in flight, the wanted one can change
@@ -13284,7 +13359,7 @@ static bool             s_variant_req_set;
  * twin (variant_filter_now), so no pipeline is left out either way.
  * @return Nonzero when it must. */
 static int nr_twin_wanted(void) {
-    return rhi_tex_filter_on_models(s_variant_req.filter) || rhi_tex_filter_models_wanted();
+    return rhi_tex_forms_on_models(s_variant_req.tex) || rhi_tex_filter_models_wanted();
 }
 
 /** @brief Return a mod material's pipeline for one draw-site request, building it into its slot when the slot is empty.
@@ -13307,8 +13382,9 @@ static int nr_twin_wanted(void) {
  * build queued on the open pipeline batch leaves the slot NULL until the
  * batch ends, and a late compile leaves it pending. While a texture filter
  * covers model faces, or is about to (nr_twin_wanted), the
- * description names the fragment module's filtered twin, and a request whose
- * twins are not built yet is pending without a change to its slot.
+ * rhi is handed the fragment module's filtered twin first. One whose twins are
+ * not built yet, or failed, is made without: it draws the material as its author
+ * made it, with the nearest texel, until its twin comes (nr_twins_catch_up).
  * @param mg Resolved or enumerated mod material.
  * @param q The request.
  * @return The slot's content: an rhi_pipeline*, PFX_PIPE_FAILED,
@@ -13349,12 +13425,13 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
         };
     }
     md.filter_twin = q->kind != NR_MAT_SKY;
+    if (md.filter_twin) md.frag_stage = openpete_mods_twin_stage(mg->twin, nr_twin_profile(q));
     if (md.filter_twin && nr_twin_wanted()) {
-        if (!nr_twin_built(mg->twin, late_sync())) {
-            s_late.twin_waits += s_late_enumerating;
-            return OPENPETE_POSTFX_PIPE_PENDING;
+        if (nr_twin_built(mg->twin, late_sync())) nr_twin_put(mg->twin, q);
+        else {
+            s_twins_out = true;
+            s_late.plain_ahead += !*slot;
         }
-        md.frag_twin_words = nr_material_twin(mg, q, &md.frag_twin_n);
     }
     const int chain = mg->chain_module >= 0;
     const openpete_lazy_ref ref = { .kind = chain ? OPENPETE_LAZY_CHAIN : OPENPETE_LAZY_MATERIAL,
@@ -13363,9 +13440,8 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
                                     .generation = mg->generation, .point = -1, .owner = mg->owner };
     if (openpete_native_lazy_pipe(&md, mg->vert_spv, mg->vert_words, frag, frag_n, slot, &ref) < 0 &&
         *slot == PFX_PIPE_FAILED)
-        fprintf(stderr, "[native] material: pipeline build FAILED for %s "
-                        "(kind %d, blend %d, portal slot %d, mark %d)\n",
-                mg->owner, (int)q->kind, b, q->pslot, q->mark);
+        OPL_WARN_F("native", "material: pipeline build FAILED for %s (kind %d, blend %d, portal slot %d, mark %d)",
+                   mg->owner, (int)q->kind, b, q->pslot, q->mark);
     return *slot;
 }
 
@@ -13736,6 +13812,7 @@ typedef struct {
     int          tri0, ntri;
     uint32_t     vert0;
     psx_material m;
+    int          form;   /* the pipeline form of its surface's filter (nr_filter_form) */
 } tex_run;
 
 /** @brief Return the scene triangle at position t of a textured draw run.
@@ -13745,25 +13822,70 @@ static const scene_tri_t* tex_run_tri(const tex_run* r, int t) {
     return &r->scene[s_txscene[r->tri0 + t]];
 }
 
+/** @brief Count a run's triangles by channel and by the filter of the pipeline bound for them, in a run with a table of filters (nr_filter_noting).
+ * @param scene Scene triangles.
+ * @param tri0 The run's first entry of s_txscene.
+ * @param ntri Its triangles. */
+static void tex_run_note(const scene_tri_t* scene, int tri0, int ntri) {
+    if (!nr_filter_noting() || ntri <= 0) return;
+    const int filter = rhi_bound_tex_filter(s_nr.dev);
+    nr_filter_note_run(scene[s_txscene[tri0]].tag, filter);
+    for (int t = 0; t < ntri; t++) {
+        const scene_tri_t* st = &scene[s_txscene[tri0 + t]];
+        nr_filter_note_tri(st->tag, filter, st->blend > 0, !(st->tf[1] >> OPENPETE_BOUND_KIND_SHIFT & 3u));
+    }
+}
+
 /** @brief Return whether triangle s1 continues the textured draw run that s0 heads.
  *
  * It does when it has the same material (texture page, CLUT, bit depth
  * and HQ fade words); the same provenance tag while the tag split is armed, in
  * lockstep with tex_mat_cmp's tag term, since coalescing across tags would
- * undo the split the sort made; and, with @p split_blend, the same blend
+ * undo the split the sort made; the same filter form, since a run draws with
+ * one; and, with @p split_blend, the same blend
  * class and texel STP selection, so a run never straddles two blend
  * equations or two texel selections.
+ * @param filter The form of each kind of surface.
  * @param s0 Run head.
  * @param s1 Candidate triangle.
  * @param split_blend Nonzero when the bucket draws each blend class and
  *        STP selection through its own pipe.
  * @return 1 when @p s1 joins the run, else 0. */
-static int tex_run_continues(const scene_tri_t* s0, const scene_tri_t* s1, int split_blend) {
+static inline __attribute__((always_inline)) int tex_run_continues(const nr_filter_choice* filter, const scene_tri_t* s0,
+                                                                   const scene_tri_t* s1, int split_blend) {
     if (s1->tpage_x != s0->tpage_x || s1->tpage_y != s0->tpage_y ||
         s1->clut_x != s0->clut_x || s1->clut_y != s0->clut_y || s1->bpp != s0->bpp) return 0;
     if (s1->hqfog_a != s0->hqfog_a || s1->hqfog_b != s0->hqfog_b) return 0;
     if (tag_split_on() && s1->tag != s0->tag) return 0;
+    if (nr_filter_form(filter, s1->tag) != nr_filter_form(filter, s0->tag)) return 0;
     return !split_blend || (s1->blend == s0->blend && s1->stp_sel == s0->stp_sel);
+}
+
+/** @brief Return how many entries of s_txscene the run headed by one of them takes in.
+ * @param filter The form of each kind of surface where they differ, else NULL.
+ * @param scene Scene triangles.
+ * @param at The run head's entry.
+ * @param left Entries from the head to the bucket's end.
+ * @param split_blend As tex_run_continues takes it.
+ * @return The count, at least 1. */
+static inline __attribute__((always_inline)) int tex_run_length_by(const nr_filter_choice* filter, const scene_tri_t* scene,
+                                                                   int at, int left, int split_blend) {
+    const scene_tri_t* const s0 = &scene[s_txscene[at]];
+    int run = 1;
+    while (run < left && tex_run_continues(filter, s0, &scene[s_txscene[at + run]], split_blend)) run++;
+    return run;
+}
+
+/** @brief Return the length of a textured run (tex_run_length_by), with a copy of the loop that asks for no form.
+ * @param filter The form of each kind of surface where they differ, else NULL.
+ * @param scene Scene triangles.
+ * @param at The run head's entry.
+ * @param left Entries from the head to the bucket's end.
+ * @param split_blend As tex_run_continues takes it.
+ * @return The count, at least 1. */
+static int tex_run_length(const nr_filter_choice* filter, const scene_tri_t* scene, int at, int left, int split_blend) {
+    return filter ? tex_run_length_by(filter, scene, at, left, split_blend)
+                  : tex_run_length_by(NULL, scene, at, left, split_blend);
 }
 
 /** @brief Return the material a textured run headed by s pushes.
@@ -13976,6 +14098,8 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
  * are psx_scene.vert and psx_scene.frag, forked from sdk/shaders/. The
  * material UBO binds the engine block and the instance slot's mod block.
  * Afterwards @p restore and VRAM are rebound for the caller's stock draws.
+ * The material draws in the form of the run's own channel, since one material
+ * can stand on several, and @p restore comes back in it.
  * When @p restore is a portal twin (nr_cover_entry) the run draws through
  * the material's portal profile with the cover planes at set 7, so it keeps
  * the twin's discard; a material without one leaves the run to the twin.
@@ -14007,7 +14131,8 @@ static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark,
     const int actor = !portal && nr_material_actor(&mg, restore, blend_class);
     rhi_pipeline* pipe = material_run_pipe(&mg, ov_mark, blend_class, portal, actor);
     if (!pipe) return 0;
-    bind_scene_pipe(draw, pipe);
+    bind_scene_form(draw, pipe, r->form);
+    tex_run_note(r->scene, r->tri0, r->ntri);
     if (portal) bind_cover_block(draw, 7, portal == 2);
     rhi_bind_texture_set(s_nr.dev, s_nr.vram_tex, 0);
     rhi_texture* pack_bound = s_nr.mat_pack_dummy;
@@ -14033,7 +14158,7 @@ static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark,
         rhi_push_constants(s_nr.dev, &mh, sizeof mh);
         rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
     }
-    bind_scene_pipe(draw, restore);   /* HD-path restore discipline */
+    bind_scene_form(draw, restore, r->form);   /* HD-path restore discipline */
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     return 1;
 }
@@ -14102,7 +14227,7 @@ static void draw_fb_snapshot_run(const nr_draw *draw, const tex_run* r, int idx,
     rhi_bind_vram(s_nr.dev, tex);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
-    bind_scene_pipe(draw, self);
+    bind_scene_form(draw, self, r->form);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
 }
 
@@ -14255,8 +14380,29 @@ static void draw_modtex_run(const nr_draw *draw, const tex_run* r, rhi_pipeline*
     rhi_bind_vram(s_nr.dev, tex);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
-    bind_scene_pipe(draw, self);
+    bind_scene_form(draw, self, r->form);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
+}
+
+/** @brief Draw a run that does not take its texels from VRAM through the bucket's own pipeline: a mod material's, a framebuffer snapshot's or a mod texture's.
+ *
+ * @param draw The picture's draw state.
+ * @param r The run.
+ * @param allow_override Material-override mode of draw_tex_runs, 0, 1 or 2.
+ * @param blend_class The group's blend class.
+ * @param want_replace Nonzero when texture-pack replacements apply.
+ * @param hd_pipe Pipe for snapshot and mod-texture runs, or NULL.
+ * @param self The bucket's pipeline, bound in the run's form and left so.
+ * @return 1 when the run is such a one, 0 when the caller draws it. */
+static int draw_other_run(const nr_draw *draw, const tex_run* r, int allow_override, int blend_class,
+                          int want_replace, rhi_pipeline* hd_pipe, rhi_pipeline* self)
+{
+    const scene_tri_t* s0 = tex_run_tri(r, 0);
+    if (allow_override && draw_run_material(draw, r, allow_override == 2, blend_class, want_replace, self)) return 1;
+    if (s0->bpp == OPENPETE_FB_SNAPSHOT_BPP) draw_fb_snapshot_run(draw, r, s0->tpage_x, s0->tpage_y, hd_pipe, self);
+    else if (s0->bpp == 32) draw_modtex_run(draw, r, hd_pipe, self);
+    else return 0;
+    return 1;
 }
 
 /** @brief Draw one textured bucket, coalescing adjacent same-material triangles into runs.
@@ -14285,6 +14431,9 @@ static void draw_modtex_run(const nr_draw *draw, const tex_run* r, rhi_pipeline*
  * hd_pipe with their own image; with texture-pack replacements active,
  * matched triangles draw their replacement through hd_pipe, deferred and
  * sorted by texture for the cutout pipes.
+ *
+ * Each run binds its pipeline in the form of its surface's texel filter
+ * (tex_run.form) where that is another object than the one bound.
  * @param draw The picture's draw state.
  * @param first_vert First vertex of the bucket in scene_vb.
  * @param vert_count Vertices in the bucket.
@@ -14304,41 +14453,32 @@ static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, i
     rhi_pipeline* const hd_stock = nr_shell_stock_of(hd_pipe);
     const int hd_defer_ok = hd_stock == s_pipes.hd_cutout_pipe ||
                             hd_stock == s_pipes.hd_cutout_mark_pipe;
-    const int ov_mark = (allow_override == 2);
     tp_flags_init();
     const int want_replace = hd_pipe && texture_pack_replacements_active();
     const int split_blend = npipes > 1;
-    rhi_pipeline* self = pipes[0];              /* bound by the caller */
+    rhi_pipeline* self = pipes[0];              /* bound by the caller, in form 0 */
+    int bound = 0;                              /* the form self is bound in */
+    const nr_filter_choice* const filter = split_blend ? NULL : draw->filter;   /* the 2D layer takes no filter */
+    const nr_filter_choice* const split = split_blend ? NULL : draw->split;
     int base = (first_vert - tx_start) / 3, ntri = vert_count / 3, i = 0;
     while (i < ntri) {
         const scene_tri_t* s0 = &scene[s_txscene[base + i]];
-        int run = 1;
-        while (i + run < ntri &&
-               tex_run_continues(s0, &scene[s_txscene[base + i + run]], split_blend))
-            run++;
+        const int run = tex_run_length(split, scene, base + i, ntri - i, split_blend);
         const tex_run r = { scene, base + i, run, (uint32_t)(first_vert + i * 3),
-                            tex_run_material(s0) };
+                            tex_run_material(s0), nr_filter_form(filter, s0->tag) };
         rhi_pipeline* const pipe = tex_run_pipe(pipes, npipes, s0);
-        if (pipe != self) {
-            bind_scene_pipe(draw, pipe);
+        if (pipe != self || !rhi_pipeline_forms_same(pipe, r.form, bound)) {
+            bind_scene_form(draw, pipe, r.form);
             rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
-            self = pipe;
         }
+        self = pipe;
+        bound = r.form;
         texsel_draw_forensics(s0, allow_override, run);
-        if (allow_override && draw_run_material(draw, &r, ov_mark, blend_class, want_replace, self)) {
+        if (draw_other_run(draw, &r, allow_override, blend_class, want_replace, hd_pipe, self)) {
             i += run;
             continue;
         }
-        if (s0->bpp == OPENPETE_FB_SNAPSHOT_BPP) {
-            draw_fb_snapshot_run(draw, &r, s0->tpage_x, s0->tpage_y, hd_pipe, self);
-            i += run;
-            continue;
-        }
-        if (s0->bpp == 32) {
-            draw_modtex_run(draw, &r, hd_pipe, self);
-            i += run;
-            continue;
-        }
+        if (filter) tex_run_note(scene, r.tri0, run);
         /* Registry query - validation (RESOLVE_LOG), dump (DUMP_DIR),
          * replacement. Identity is PER TRI (a run-union
          * box varies with per-frame clipping and tile composition); adjacent
@@ -14396,7 +14536,7 @@ static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, i
                         rhi_bind_vram(s_nr.dev, tex);
                         rhi_push_constants(s_nr.dev, &pc, sizeof pc);
                         rhi_draw(s_nr.dev, (uint32_t)(g * 3), r.vert0 + (uint32_t)(t * 3));
-                        bind_scene_pipe(draw, self);
+                        bind_scene_form(draw, self, bound);
                         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
                         m_pushed = 0;           /* push constants were overwritten */
                     }
@@ -15313,7 +15453,7 @@ static int blended_world_tri(const scene_tri_t* s) {
     if (c == OPENPETE_SCENE_HUD || c == OPENPETE_SCENE_HUD3D) return 0;
     if (s->textured) { if (c == OPENPETE_SCENE_PORTAL_GUARD) return 0; }
     else if (c == OPENPETE_SCENE_HUD_PANEL) return 0;
-    if (bl == 3 && c == OPENPETE_SCENE_SHADOW) return 0;
+    if (bl == 3 && (c == OPENPETE_SCENE_SHADOW || c == OPENPETE_SCENE_SHADOW_GROUND)) return 0;
     return 1;
 }
 
@@ -15459,6 +15599,34 @@ static void bw_tercache_slots(const scene_tri_t* scene, int base, int ntri, int 
     }
 }
 
+/** @brief Find where the terrain feed ends in the blended-world block.
+ * @param scene Scene triangles.
+ * @param base Offset of the block in s_txscene.
+ * @param ntri Triangle count of the block.
+ * @return The index of the first triangle emitted after the feed; @p ntri without one. */
+static int bw_ground_end(const scene_tri_t* scene, int base, int ntri) {
+    const int replay = scene_present_replay();
+    int i = 0;
+    while (i < ntri && bw_ter_phase(scene, s_txscene[base + i], replay) != 2) i++;
+    return i;
+}
+
+/** @brief Draw the players' shadows on see-through ground.
+ *
+ * The decal stage with the depth test on. Without an opaque depth the
+ * SUBTRACT group's fallback has drawn the plain fan, and nothing is added.
+ * @param draw The picture's draw state.
+ * @param first First vertex of the SHADOW_GROUND bucket.
+ * @param count Its vertices. */
+static void bw_draw_shadow_ground(const nr_draw *draw, int first, int count) {
+    decal_depth_t dd;
+    if (!s_pipes.gouraud_sub_ground_pipe || !shadow_decal_depth(draw, &dd)) return;
+    bind_player_shadow_decal(draw, &dd, s_pipes.gouraud_sub_ground_pipe);
+    shadow_draw_note("ground", &dd, count);
+    rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
+    rhi_draw(s_nr.dev, (uint32_t)count, (uint32_t)first);
+}
+
 /** @brief Whether a blended-world triangle draws through the blended ACTOR snap twin.
  * @param t Scene triangle.
  * @param snap_on Nonzero when the composed scene carries contact planes.
@@ -15503,49 +15671,95 @@ static void bw_snapb_census(const scene_tri_t* scene, int base, int ntri, int sn
             ps_frame(), snap_on, tab->ne, actor, keyed, listed);
 }
 
-/** @brief Draw the blended world block in emission order, one draw per run of one class and texturing mode.
+/* The blended-world block as draw_blended_world received it, and where the
+ * terrain cache's classes draw in it (bw_tercache_slots). */
+typedef struct {
+    const nr_draw *draw;
+    const scene_tri_t* scene;
+    int tx_start, first_vert;
+    int snap_on, tercache_on;
+    int pos[BW_TC_CLASSES];
+} bw_block;
+
+/* Which triangles of a range bw_draw_range draws. */
+enum { BW_ALL, BW_NO_FLAME, BW_FLAME };
+
+/** @brief Whether a range's draw leaves a triangle out.
+ * @param s The triangle.
+ * @param which BW_ALL, BW_NO_FLAME or BW_FLAME.
+ * @return 1 when it does. */
+static int bw_left_out(const scene_tri_t* s, int which) {
+    return which != BW_ALL && ((s->tag >> 28) == 4u) != (which == BW_FLAME);
+}
+
+/** @brief Draw a range of the blended world block in emission order, one draw per run of one class and texturing mode.
  *
- * This replaces one fixed class draw after another. The guest links these
- * classes into the ordering table
- * interleaved -- at the tracer mesh the subtractive pass is chained ahead of
- * the additive pass over the same quads -- and the equations do not commute
- * once a channel clamps, so a fixed class order composites something the GPU
- * never produced. The block is packed in emission order; each maximal run of
- * one class and one texturing mode is one bind and one draw range. A run also
- * ends where a terrain-cache class draws (bw_tercache_slots). Every run takes
- * the portal cover discard (bw_draw_run).
+ * The guest links these classes into the ordering table interleaved -- at the
+ * tracer mesh the subtractive pass is chained ahead of the additive pass over
+ * the same quads -- and the equations do not commute once a channel clamps, so
+ * a fixed class order composites something the GPU never produced. Each maximal
+ * run is one bind and one draw range. A run also ends where a terrain-cache
+ * class draws. Every run takes the portal cover discard (bw_draw_run).
+ * @param b The block.
+ * @param from The range's first triangle.
+ * @param to One past its last.
+ * @param which Which of its triangles: BW_ALL, BW_NO_FLAME or BW_FLAME.
+ * @param cls The first cache class not drawn yet; the classes whose place lies before @p to are drawn.
+ * @return The first class left. */
+static int bw_draw_range(const bw_block* b, int from, int to, int which, int cls) {
+    const int base = (b->first_vert - b->tx_start) / 3;
+    int i = from;
+    while (i < to) {
+        for (; cls < BW_TC_CLASSES && b->pos[cls] == i; cls++) bw_draw_tercache(b->draw, cls, b->tercache_on);
+        const int stop = cls < BW_TC_CLASSES && b->pos[cls] < to ? b->pos[cls] : to;
+        const scene_tri_t* s0 = &b->scene[s_txscene[base + i]];
+        if (bw_left_out(s0, which)) { i++; continue; }
+        const int bl = s0->blend, textured = s0->textured, snap = bw_snap_tri(s0, b->snap_on);
+        int run = 1;
+        while (i + run < stop) {
+            const scene_tri_t* sn = &b->scene[s_txscene[base + i + run]];
+            if (sn->blend != bl || sn->textured != textured || bw_left_out(sn, which) ||
+                bw_snap_tri(sn, b->snap_on) != snap) break;
+            run++;
+        }
+        bw_draw_run(b->draw, b->scene, b->tx_start, b->first_vert + i * 3, run * 3, bl, textured, snap);
+        i += run;
+    }
+    return cls;
+}
+
+/** @brief Draw the blended world block in emission order (bw_draw_range).
+ *
+ * Players' shadows on see-through ground draw where the terrain feed ends, ahead
+ * of the effects emitted after it. The flame, which the game emits before the
+ * feed, draws behind that place, so that neither such a shadow nor water that
+ * averages dims a flame in front of it. It does so without a shadow too: else it
+ * would change as a shadow comes onto the ground. What else precedes the feed may
+ * lie under the ground and stays there.
  * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
  * @param first_vert First vertex of the blended world block.
  * @param vert_count Vertices in the block.
  * @param tercache_on Nonzero when the terrain cache draws its blended
- *        classes inside this pass. */
+ *        classes inside this pass.
+ * @param shadow_first First vertex of the SHADOW_GROUND bucket.
+ * @param shadow_count Its vertices. */
 static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, int tx_start,
-                               int first_vert, int vert_count, int tercache_on) {
+                               int first_vert, int vert_count, int tercache_on,
+                               int shadow_first, int shadow_count) {
     const int base = (first_vert - tx_start) / 3, ntri = vert_count / 3;
-    const int snap_on = bw_snap_live();
-    bw_snapb_census(scene, base, ntri, snap_on);
-    int pos[BW_TC_CLASSES];
-    for (int k = 0; k < BW_TC_CLASSES; k++) pos[k] = ntri;
-    if (tercache_on) bw_tercache_slots(scene, base, ntri, pos);
-    int c = 0, i = 0;
-    while (i < ntri) {
-        for (; c < BW_TC_CLASSES && pos[c] == i; c++) bw_draw_tercache(draw, c, tercache_on);
-        const int stop = c < BW_TC_CLASSES ? pos[c] : ntri;
-        const scene_tri_t* s0 = &scene[s_txscene[base + i]];
-        const int bl = s0->blend, textured = s0->textured, snap = bw_snap_tri(s0, snap_on);
-        int run = 1;
-        while (i + run < stop) {
-            const scene_tri_t* sn = &scene[s_txscene[base + i + run]];
-            if (sn->blend != bl || sn->textured != textured ||
-                bw_snap_tri(sn, snap_on) != snap) break;
-            run++;
-        }
-        bw_draw_run(draw, scene, tx_start, first_vert + i * 3, run * 3, bl, textured, snap);
-        i += run;
-    }
+    bw_block b = { .draw = draw, .scene = scene, .tx_start = tx_start, .first_vert = first_vert,
+                   .snap_on = bw_snap_live(), .tercache_on = tercache_on };
+    bw_snapb_census(scene, base, ntri, b.snap_on);
+    for (int k = 0; k < BW_TC_CLASSES; k++) b.pos[k] = ntri;
+    if (tercache_on) bw_tercache_slots(scene, base, ntri, b.pos);
+    const int end = bw_ground_end(scene, base, ntri);
+    int c = bw_draw_range(&b, 0, end, BW_NO_FLAME, 0);
     for (; c < BW_TC_CLASSES; c++) bw_draw_tercache(draw, c, tercache_on);
+    if (shadow_count > 0) bw_draw_shadow_ground(draw, shadow_first, shadow_count);
+    bw_draw_range(&b, 0, end, BW_FLAME, BW_TC_CLASSES);
+    bw_draw_range(&b, end, ntri, BW_ALL, BW_TC_CLASSES);
 }
 
 /** @brief Count the draw ranges one order costs over a scene's blended-world triangles.
@@ -15558,8 +15772,9 @@ static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, in
  * @param sc Scene triangles.
  * @param n Triangle count.
  * @param ordered Nonzero for emission order, zero for the fixed class order.
+ * @param filter The form of each kind of surface.
  * @return The number of draw ranges. */
-static int bw_draw_ranges(const scene_tri_t* sc, int n, int ordered) {
+static int bw_draw_ranges(const scene_tri_t* sc, int n, int ordered, const nr_filter_choice* filter) {
     int draws = 0;
     for (int bl = 1; bl <= 4; bl++)
         for (int tex = 0; tex < 2; tex++) {
@@ -15572,7 +15787,7 @@ static int bw_draw_ranges(const scene_tri_t* sc, int n, int ordered) {
                 /* An untextured run is one draw whatever its materials; a
                  * textured one splits where draw_tex_runs splits. */
                 const int broke = prev < 0 || (ordered && t != prev + 1) ||
-                                  (tex && !tex_run_continues(&sc[prev], &sc[t], 0));
+                                  (tex && !tex_run_continues(filter, &sc[prev], &sc[t], 0));
                 if (broke) draws++;
                 prev = t;
             }
@@ -15736,11 +15951,12 @@ static void bw_rank_sort(const scene_tri_t* scene, int* idx, int n) {
  * @param b Bucket index.
  * @param scene Scene triangles.
  * @param idx The bucket's scene indices, reordered in place.
- * @param n Number of indices. */
-static void tx_bucket_order(int b, const scene_tri_t* scene, int* idx, int n) {
+ * @param n Number of indices.
+ * @param filter The form of each kind of surface. */
+static void tx_bucket_order(int b, const scene_tri_t* scene, int* idx, int n, const nr_filter_choice* filter) {
     if (b == 0 || b == 2 || b == 3 || b == 9 || b == 12) {
         NR_PROF_BEGIN("cmp.sort");
-        tex_mat_sort(scene, idx, n);
+        tex_mat_sort(scene, idx, n, filter);
         NR_PROF_END();
         return;
     }
@@ -15775,6 +15991,7 @@ static void blend_order_dump(const scene_tri_t* sc, int n) {
     }
     if (bo != 1 || ps_frame() < bof) return;
     if (ps_frame() >= bol) bo = -1;   /* past the range: one dump left */
+    const nr_filter_plan drawn = nr_filter_drawn();
     int runs = 0, tris = 0, i = 0;
     fprintf(stderr, "[blendorder f=%u] n=%d\n", ps_frame(), n);
     while (i < n) {
@@ -15791,7 +16008,7 @@ static void blend_order_dump(const scene_tri_t* sc, int n) {
     }
     fprintf(stderr, "[blendorder f=%u] runs=%d tris=%d draws_ordered=%d "
                     "draws_fixed=%d\n", ps_frame(), runs, tris,
-            bw_draw_ranges(sc, n, 1), bw_draw_ranges(sc, n, 0));
+            bw_draw_ranges(sc, n, 1, &drawn.choice), bw_draw_ranges(sc, n, 0, &drawn.choice));
 }
 
 /** @brief Print one scene triangle as an `[sd]` line, the scene dump's record.
@@ -16117,10 +16334,10 @@ static void draw_portal_rim_fill(const nr_draw *draw, int count, int holefill_on
  * order; k_utc_bucket maps each to its ut_first/ut_count slot. */
 enum { UTC_OVERLAY, UTC_HUD_PANEL, UTC_HUD3D, UTC_PORTAL_GUARD, UTC_WORLD_FILL,
        UTC_ACTOR_FRONT, UTC_WORLD_RIM, UTC_FILL_RIM, UTC_OVER_OVERLAY, UTC_OVER_PANEL,
-       UTC_UNDER_PANEL, UTC_N };
+       UTC_UNDER_PANEL, UTC_SHADOW_GROUND, UTC_N };
 static const int k_utc_bucket[UTC_N] = { 7, 8, 9, 10, 12, 14, 16, 17,
                                           UT_BUCKET_OVER_OVERLAY, UT_BUCKET_OVER_PANEL,
-                                          UT_BUCKET_UNDER_PANEL };
+                                          UT_BUCKET_UNDER_PANEL, 13 };
 /* Untextured bucket slots of draw_native_scene (ut_first / ut_count). */
 #define UT_BUCKETS 24
 
@@ -16152,6 +16369,7 @@ static int utc_class(const scene_tri_t *st)
     case OPENPETE_SCENE_HUD3D:        return UTC_HUD3D;
     case OPENPETE_SCENE_PORTAL_GUARD: return UTC_PORTAL_GUARD;
     case OPENPETE_SCENE_WORLD_FILL:   return UTC_WORLD_FILL;
+    case OPENPETE_SCENE_SHADOW_GROUND: return UTC_SHADOW_GROUND;
     case OPENPETE_SCENE_ACTOR_FRONT:
         return opaque ? UTC_ACTOR_FRONT : -1;
     default:                          return -1;
@@ -17183,7 +17401,7 @@ static void cz_emit_textured(compose_t* c)
             if (b == 11 && !c->scene[t].textured && s_bw_deferred[t]) continue;
             s_txscene[c->txtri++] = t;
         }
-        tx_bucket_order(b, c->scene, &s_txscene[run_start], c->txtri - run_start);
+        tx_bucket_order(b, c->scene, &s_txscene[run_start], c->txtri - run_start, c->draw.split);
         c->txg_count[b] = (c->tx_start + c->txtri * 3) - c->txg_first[b];
     }
     NR_PROF_END();   /* cmp.build_tex */
@@ -17337,7 +17555,7 @@ static void words_plant_before(void)
         s_words_plant.mode = !e ? -1 : !strcmp(e, "late") ? 1 : !strcmp(e, "force") ? 2 : -1;
     }
     if (s_words_plant.mode > 0)
-        rhi_announce_tex_filter(s_words_plant.composes ? RHI_TEX_FILTER_NEAREST : RHI_TEX_FILTER_SCENE_BOUND);
+        rhi_announce_tex_forms(rhi_tex_forms_one(s_words_plant.composes ? RHI_TEX_FILTER_NEAREST : RHI_TEX_FILTER_SCENE_BOUND));
 }
 
 /** @brief Plant the announcement between a compose's reserve and its pack, and note what the words' run holds.
@@ -17345,7 +17563,7 @@ static void words_plant_before(void)
 static void words_plant_after(compose_t *c)
 {
     if (s_words_plant.mode <= 0) return;
-    rhi_announce_tex_filter(RHI_TEX_FILTER_SCENE_BOUND);
+    rhi_announce_tex_forms(rhi_tex_forms_one(RHI_TEX_FILTER_SCENE_BOUND));
     if (s_words_plant.mode == 2) c->words = 1;
     s_nr.words_filter = 1;   /* the bound-words line's reader takes words without a filter for a fault */
     s_words_plant.composes++;
@@ -17358,7 +17576,7 @@ static void words_plant_after(compose_t *c)
 static void words_plant_check(const compose_t *c)
 {
     if (s_words_plant.mode <= 0) return;
-    rhi_announce_tex_filter(RHI_TEX_FILTER_NEAREST);
+    rhi_announce_tex_forms(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST));
     if ((unsigned)c->txtri * 3u <= s_words_plant.room) return;
     s_words_plant.over++;
     s_words_plant.overrun += s_nr.words_presents != s_words_plant.uploads;
@@ -17765,7 +17983,7 @@ static void bound_dump(const scene_tri_t *scene, int n)
  * order: the layered groups' untextured buckets with their material spans,
  * the untextured HUD buckets, the single-category buckets OVERLAY,
  * HUD_PANEL, HUD3D and PORTAL_GUARD, SKY with its spans, WORLD_FILL, the
- * retired slot 13 (empty), ACTOR_FRONT, the inner-rim buckets and the
+ * players' shadows on see-through ground, ACTOR_FRONT, the inner-rim buckets and the
  * over-fade and under-player 2D buckets, the portal masks and sky colours,
  * the textured block (buckets 0 to 14), and the fade and freeze quads. A
  * full buffer truncates the layout's tail. */
@@ -17794,8 +18012,6 @@ static void compose_pack(compose_t* c, uint32_t freeze)
     cz_emit_deferring(c, CS_SKY, CS_DSKY, UT_BUCKET_SKY, UT_BUCKET_SKY,
                       ut_mat_spans_ok(UT_BUCKET_SKY, 0, OPENPETE_SCENE_SKY), 0, FACE_UV_NONE);
     cz_emit_utc(c, UTC_WORLD_FILL, UTC_WORLD_FILL + 1);
-    c->ut_first[13] = c->n;   /* retired slot: blend-3 content outside the decals is blended-world */
-    c->ut_count[13] = 0;
     cz_emit_utc(c, UTC_ACTOR_FRONT, UTC_N);
     c->pmask_n = c->psky_n = c->pseg_n = 0;
     cz_emit_portal(c, 0);
@@ -17931,7 +18147,7 @@ static void cz_step_group_ut(compose_t* c, int gi)
     if (gi != 1) {
         bind_scene_pipe(&c->draw, g->utex);
     } else if (shadow_decal_depth(&c->draw, &dd)) {
-        bind_player_shadow_decal(&c->draw, &dd);
+        bind_player_shadow_decal(&c->draw, &dd, s_pipes.gouraud_sub_pipe);
         shadow_draw_note("player", &dd, c->ut_count[g->utb]);
     } else {
         bind_scene_pipe(&c->draw, s_pipes.gouraud_sub_ztest_pipe);
@@ -18005,7 +18221,8 @@ static void cz_draw_moby_decal(const compose_t* c, const decal_depth_t* dd)
             if (ds) { dpipe = ds; dslot_ok = 1; }
         }
     }
-    bind_scene_pipe(&c->draw, dpipe);
+    bind_scene_form(&c->draw, dpipe, nr_filter_form(c->draw.filter, m0->tag));
+    tex_run_note(c->scene, base, c->txg_count[1] / 3);
     rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);           /* set 0 */
     pc.key_contest = shadow_decal_bind_keys();              /* set 1 */
     if (dslot_ok) nr_material_bind(&c->draw, &dmg, 0, 0);
@@ -18121,12 +18338,12 @@ static void cz_step_tercache_fill(compose_t* c, int gi)
     openpete_tercache_draw(OPTC_DRAW_FILL, &aff, s_nr.vram_tex, 0, nr_tercache_keys());
 }
 
-/** @brief Draw the four blended world classes in the scene's emission order, with the terrain cache's blended classes inside the terrain feed's span (draw_blended_world). */
+/** @brief Draw the four blended world classes in the scene's emission order, with the terrain cache's blended classes inside the terrain feed's span and the players' shadows on see-through ground behind it (draw_blended_world). */
 static void cz_step_blended_world(compose_t* c, int gi)
 {
     (void)gi;
     draw_blended_world(&c->draw, c->scene, c->tx_start, c->txg_first[11], c->txg_count[11],
-                       openpete_tercache_frame_open());
+                       openpete_tercache_frame_open(), c->ut_first[13], c->ut_count[13]);
 }
 
 /** @brief Draw one portal sky run's colours: its material segments where a selector claimed them, stock elsewhere.
@@ -18549,11 +18766,16 @@ static bool draw_native_scene(const nr_view *view)
     c.backdrop_defer = backdrop_defer_on();
     cz_group_pipes(&c);
     c.draw.view = view;
+    const nr_filter_plan filter = nr_filter_drawn();
+    c.draw.filter = &filter.choice;
+    c.draw.split = nr_filter_split(&filter.choice);
     words_plant_after(&c);
     compose_pack(&c, scene_freeze);
     words_plant_check(&c);
     bound_census(&c);
+    const uint32_t draws = rhi_draw_calls(s_nr.dev), binds = rhi_bind_calls(s_nr.dev);
     compose_draw(&c);
+    nr_filter_note_present(rhi_draw_calls(s_nr.dev) - draws, rhi_bind_calls(s_nr.dev) - binds);
     return true;
 }
 
@@ -18920,7 +19142,7 @@ int openpete_native_get_wireframe(void) { return s_wireframe; }
 /** @brief Give the pipelines one material or combined module already has their filtered twins, building the twins first.
  *
  * A material without a pipeline needs nothing: the one it gets while the
- * filter is wanted names its twins (nr_material_pipe). A late compile still
+ * filter is wanted finds its twins (nr_material_pipe). A late compile still
  * out was queued without them, so it is waited for.
  * @param mg The material or module.
  * @param q Its draw-site requests.
@@ -18937,12 +19159,8 @@ static int nr_twins_give(const openpete_mod_material_gpu_t* mg, const nr_mat_req
     }
     if (!have) return 1;
     if (!nr_twin_built(mg->twin, now)) return 0;
-    for (int k = 0; k < nq; k++) {
-        size_t n = 0;
-        const uint32_t* words = nr_material_twin(mg, &q[k], &n);
-        rhi_pipeline* p = nr_pipe_of(*nr_material_slot(mg, &q[k]));
-        if (p && words) (void)rhi_pipeline_twin_set(s_nr.dev, p, words, n);
-    }
+    for (int k = 0; k < nq; k++)
+        if (nr_pipe_of(*nr_material_slot(mg, &q[k]))) nr_twin_put(mg->twin, &q[k]);
     return 1;
 }
 
@@ -18972,6 +19190,18 @@ static int nr_twins_settle(int now) {
     return done;
 }
 
+/** @brief Give the materials that were made plain ahead of their filtered twins those that have come, and request the shown filters again for the pipelines they concern.
+ *
+ * The pipelines draw what they have until the rebuild swaps, between two
+ * presents.
+ * @param now Nonzero to finish every build before returning. */
+static void nr_twins_catch_up(bool now) {
+    if (s_twins_out) s_twins_out = !nr_twins_settle(now);
+    if (!rhi_stage_twins_owed(s_nr.dev)) return;
+    s_late.twin_requests++;
+    rhi_rebuild_request(s_nr.dev, s_variant_req, now);
+}
+
 /** @brief Return whether two pipeline variants are equal.
  *
  * @param a A variant.
@@ -18979,7 +19209,7 @@ static int nr_twins_settle(int now) {
  * @return true when every field matches. */
 static bool variant_same(rhi_pipe_variant a, rhi_pipe_variant b) {
     return a.affine == b.affine && a.notex == b.notex && a.wireframe == b.wireframe &&
-           a.truescope == b.truescope && a.filter == b.filter;
+           a.truescope == b.truescope && rhi_tex_forms_same(a.tex, b.tex);
 }
 
 /** @brief Take the variant a rebuild swap installed as the drawn one: the getters return it from here on; each change is logged.
@@ -18997,7 +19227,6 @@ static void variant_shown(const rhi_rebuild_stats* st) {
     if ((int)v.truescope != s_moby_truescope)
         OPL_INFO_F("native", "moby key contest -> %s (pipelines re-baked)",
                    v.truescope ? "true-depth scoped" : "og compound painter (A/B)");
-    nr_filter_shown(v.filter);
     const bool wire_changed = (int)v.wireframe != s_wireframe;
     s_texmap_affine = v.affine;
     op_live_set(&s_texmap_drawn_pub, s_texmap_affine);
@@ -19019,18 +19248,18 @@ static void variant_request_init(void) {
     s_variant_req = (rhi_pipe_variant){ .affine = s_texmap_affine != 0, .notex = s_notex != 0,
                                         .wireframe = s_wireframe != 0,
                                         .truescope = s_moby_truescope != 0,
-                                        .filter = (uint8_t)nr_filter_drawn() };
+                                        .tex = nr_filter_drawn().tex };
     s_variant_req_set = true;
 }
 
-/** @brief Return the texel filter a request may name now: the wanted one, except that the first filter covering model faces waits until the mod materials have their twins (nr_twins_settle).
+/** @brief Return the texel filters a request may name now: the wanted ones, except that the first covering model faces wait until the mod materials have their twins (nr_twins_settle).
  *
- * @param want The wanted filter.
- * @param now true finishes the twins here, so the wanted filter is returned.
- * @return @p want, or the last requested filter while a twin is still out. */
-static uint8_t variant_filter_now(uint8_t want, bool now) {
-    if (!rhi_tex_filter_on_models(want) || rhi_tex_filter_on_models(s_variant_req.filter)) return want;
-    return nr_twins_settle(now) ? want : s_variant_req.filter;
+ * @param want The wanted filters.
+ * @param now true finishes the twins here, so the wanted filters are returned.
+ * @return @p want, or the last requested filters while a twin is still out. */
+static rhi_tex_forms variant_filter_now(rhi_tex_forms want, bool now) {
+    if (!rhi_tex_forms_on_models(want) || rhi_tex_forms_on_models(s_variant_req.tex)) return want;
+    return nr_twins_settle(now) ? want : s_variant_req.tex;
 }
 
 /** @brief Plant the filter's changes ahead of a capture's latch: on at the first capture, on again at the second, which waits for the rebuild. */
@@ -19051,26 +19280,36 @@ static void flip_plant_latch(void) {
 
 /** @brief Request a variant when it differs from the last request, then install a finished rebuild.
  *
- * A filter that covers model faces is requested once the mod materials'
+ * Texel filters that cover model faces are requested once the mod materials'
  * filtered twins are built (variant_filter_now); the old picture stays until
- * then.
+ * then. Under one, a material that came later gets its twins as they are built
+ * (nr_twins_catch_up). The choice of filter for each kind of surface becomes
+ * the drawn one in the call that installs the last pipeline it names, before
+ * anything of the present is drawn, so the picture never holds two choices.
+ * One that needs no new pipeline is drawn from this call on.
  * @param want The variant to draw.
  * @param sync true waits for the rebuild's compiles, so the swap lands in this call. */
 static void variant_request(rhi_pipe_variant want, bool sync) {
     variant_request_init();
-    want.filter = variant_filter_now(want.filter, sync);
-    s_nr.words_filter |= rhi_tex_filter_on_models(want.filter);
+    const int held = nr_filter_held();
+    want.tex = held == NR_FILTER_TWIN_OUT ? s_variant_req.tex : variant_filter_now(want.tex, sync);
+    s_nr.words_filter |= rhi_tex_forms_on_models(want.tex);
     if (!variant_same(want, s_variant_req)) {
         s_variant_req = want;
-        rhi_rebuild_request(s_nr.dev, want, sync && s_flip_plant.step != 1);
+        rhi_rebuild_request(s_nr.dev, want, sync && s_flip_plant.step != 1 && held != NR_FILTER_IN_FLIGHT);
+    } else if (rhi_tex_forms_on_models(want.tex)) {
+        nr_twins_catch_up(sync);
     }
+    if (rhi_tex_forms_same(want.tex, nr_filter_queued())) nr_filter_ask();
     if (s_flip_plant.step == 1) {   /* planted: the capture composes with the rebuild in flight and the filter off */
         openpete_native_set_texture_filter(0);
         s_flip_plant.step = 2;
         return;
     }
+    if (held == NR_FILTER_RELEASED) rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
     rhi_rebuild_stats st;
-    if (rhi_rebuild_poll(s_nr.dev, &st)) variant_shown(&st);
+    if (held != NR_FILTER_IN_FLIGHT && rhi_rebuild_poll(s_nr.dev, &st)) variant_shown(&st);
+    if (!rhi_rebuild_pending(s_nr.dev)) nr_filter_show();
 }
 
 /** @brief Latch every present-read live setting from its wanted value, once per present, before the present's first reader.
@@ -19123,7 +19362,7 @@ static void variant_apply_pending(void) {
     const rhi_pipe_variant want = { .affine = s_texmap_pending != 0, .notex = s_notex_pending != 0,
                                     .wireframe = s_wireframe_pending != 0,
                                     .truescope = truescope_wanted() != 0,
-                                    .filter = (uint8_t)nr_filter_queued() };
+                                    .tex = nr_filter_queued() };
     variant_request(want, openpete_interp_deterministic());
     rhi_precompile_walk_step(s_nr.dev);
     rhi_pipeline_lto_step(s_nr.dev, openpete_interp_deterministic());
@@ -19143,7 +19382,7 @@ static void truescope_apply_pending(void) {
                                         .notex = s_notex_pending != 0,
                                         .wireframe = s_wireframe_pending != 0,
                                         .truescope = truescope_wanted() != 0,
-                                        .filter = (uint8_t)nr_filter_queued() };
+                                        .tex = nr_filter_queued() };
         variant_request(want, true);
         return;
     }
@@ -20491,7 +20730,9 @@ static int nr_chain_compiled(int m, int now) {
  * the compile pool in the live present (nr_chain_compiled). Until
  * then the previously installed set, or none, stays: the walks treat the
  * new members as absent. A set with a failed compile or pipeline never
- * installs. */
+ * installs. Under a texture filter that covers model faces a set that replaces
+ * another waits for its filtered twins too, so that no face loses the filter
+ * for a while; the first one draws plain until they come. */
 static void nr_chain_install(void) {
     const int m = openpete_mods_material_chain_pending();
     if (m < 0 || !nr_chain_compiled(m, late_sync())) return;
@@ -20501,6 +20742,9 @@ static void nr_chain_install(void) {
     const int nq = mg.frag_words ? nr_scene_reqs(&mg, q) : 0;
     const int decal = openpete_mods_material_chain_decal_gpu(m, 0, &dg) == 0;
     int ready = 1, failed = 0;
+    if (openpete_mods_material_chain_installed() && nr_twin_wanted() &&
+        (!nr_twin_built(nq ? mg.twin : NULL, late_sync()) || !nr_twin_built(decal ? dg.twin : NULL, late_sync())))
+        return;
     for (int k = 0; k < nq + decal; k++) {
         static const nr_mat_req dq = { NR_MAT_DECAL, 0, 0, 0 };
         const openpete_mod_material_gpu_t* d = k < nq ? &mg : &dg;
@@ -20708,8 +20952,8 @@ static void* nr_postfx_pipe(void** slot, const char* frag_name, const uint32_t* 
         .postfx = true,
     };
     if (openpete_native_lazy_pipe(&pd, NULL, 0, words, n, slot, ref) < 0)
-        fprintf(stderr, "[native] postfx: pipeline build FAILED for %s - pass disabled\n",
-                ref->owner ? ref->owner : "?");
+        OPL_WARN_F("native", "postfx: pipeline build FAILED for %s: pass disabled",
+                   ref->owner ? ref->owner : "?");
     return *slot;
 }
 
@@ -21092,31 +21336,19 @@ static unsigned nr_precompile_chains(void (*pump)(void*)) {
 
 /** @brief Enumerate one entered mod's postfx passes and materials, queueing every empty slot.
  *
- * @param id The mod.
- * @param again Nonzero for a later pass over a mod that waited: of its slots
- *        only the ones queued now are counted, the others were before.
- * @return Nonzero when a slot was left empty because its filtered twin is not built. */
-static int late_queue_mod(const char* id, int again) {
-    const unsigned waits = s_late.twin_waits, queued = s_late.enum_queued, pending = s_late.enum_pending;
-    unsigned slots = 0;
+ * @param id The mod. */
+static void late_queue_mod(const char* id) {
     for (int i = 0; i < openpete_mods_postfx_enum_count(); i++) {
         openpete_postfx_pass_t pass;
         if (openpete_mods_postfx_enum_at(i, &pass) != 0 || strcmp(pass.owner, id) != 0) continue;
         nr_postfx_mod_pipe(&pass);
-        slots++;
+        s_late.enum_slots++;
     }
     for (int i = 0; i < openpete_mods_material_enum_count(); i++) {
         openpete_mod_material_gpu_t mg;
         if (openpete_mods_material_enum_at(i, NULL, NULL, &mg) != 0 || strcmp(mg.owner, id) != 0) continue;
-        slots += nr_precompile_material(i, NULL);
+        s_late.enum_slots += nr_precompile_material(i, NULL);
     }
-    const unsigned waited = s_late.twin_waits - waits;
-    if (again) {
-        s_late.enum_pending = pending;
-        slots = s_late.enum_queued - queued;
-    } else slots -= waited;
-    s_late.enum_slots += slots;
-    return waited != 0;
 }
 
 /** @brief Queue the current variant of every lazy slot of the mods a live toggle entered since the last present.
@@ -21124,26 +21356,20 @@ static int late_queue_mod(const char* id, int again) {
  * Each entered mod's postfx passes and materials are enumerated as the
  * precompile enumerates them (nr_precompile_material), enabled or not; an
  * empty slot is set pending and queued, a slot already pending or installed
- * (a draw reached it first) is left as it is. A mod with a slot left empty
- * because its filtered twin is still compiling stays in s_late.owed and is
- * enumerated again at the next present, until none is left empty. The mods
+ * (a draw reached it first) is left as it is. The mods
  * entered now are held back from this present's compose
  * (openpete_mods_hold_owners), released at its end, so their passes first
  * draw at the next present. Live present only, under the registry read side. */
 static void late_queue_entered(void) {
-    const int was = s_late.n_owed, cap = (int)(sizeof s_late.owed / sizeof s_late.owed[0]);
-    const int n = openpete_mods_take_entered(s_late.owed + was, cap - was);
-    if (was + n <= 0) return;
+    const char* ids[16];
+    const int n = openpete_mods_take_entered(ids, (int)(sizeof ids / sizeof ids[0]));
+    if (n <= 0) return;
     /* The entered mods' passes and materials first draw at the next present,
      * by when their compiles have had a present to return. */
-    if (n > 0) openpete_mods_hold_owners(s_late.owed + was, n);
+    openpete_mods_hold_owners(ids, n);
     s_late.enables += (unsigned)n;
-    s_late.n_owed = 0;
     s_late_enumerating = true;
-    for (int m = 0; m < was + n; m++) {
-        const char* id = s_late.owed[m];
-        if (late_queue_mod(id, m < was)) s_late.owed[s_late.n_owed++] = id;
-    }
+    for (int m = 0; m < n; m++) late_queue_mod(ids[m]);
     s_late_enumerating = false;
 }
 
@@ -21607,13 +21833,13 @@ static uint32_t scene_select_clear(void) OP_REQUIRES(sim) {
     }
     return scene_clear_word();
 }
-/** @brief The shadow decal parameters of the composed scene: the slot's snapshot, or the live block inline. */
-static const openpete_shadow_decal_params *ps_shadow(void) { return s_ps_slot ? &s_ps_slot->shadow : ps_live()->shadow; }
 /** @brief The composed scene's player shadow fans, selected like ps_cover.
  * @return The list of the slot, or of the live source's selection. */
 static const nr_shadow_fans *ps_shadow_fans(void) {
     return s_ps_slot ? &s_ps_slot->shadow_fans : ps_live()->shadow_fans;
 }
+/** @brief The camera the composed scene's shadow decals reconstruct the terrain with: its own, never a later scene's. */
+static const openpete_shadow_decal_params *ps_shadow(void) { return &ps_shadow_fans()->cam; }
 /** @brief Return the player shadow fans of the live scene a compose selects, with scene_select_view's arms.
  * @return The list of the kept game scene, the history snapshot, the moved slot or the accumulator. */
 static const nr_shadow_fans *scene_select_shadow_fans(void) OP_REQUIRES(sim) {
@@ -21700,7 +21926,6 @@ static const nr_pack_fog *ps_pack_fog(void)
 static const scene_live_t *ps_live(void)
 {
     static const int no_geom[8];
-    static const openpete_shadow_decal_params no_shadow;
     static const nr_shadow_fans no_fans;
     static const openpete_occl_camera no_cam;
     static const bw_order_t no_bw;
@@ -21708,7 +21933,7 @@ static const scene_live_t *ps_live(void)
     static const nr_snap_table no_snap;
     static const scene_live_t none = { .cover = &no_cover, .snap = &no_snap,
                                        .frame = 0xFFFFFFFFu, .key = 0xFFFFFFFFu,
-                                       .geom = no_geom, .shadow = &no_shadow,
+                                       .geom = no_geom,
                                        .shadow_fans = &no_fans, .occl_cam = &no_cam,
                                        .bw = &no_bw };
     static _Atomic(int) s_unwrapped;
@@ -21739,7 +21964,6 @@ static const scene_live_t *ps_live_begin(scene_live_t *lv) OP_REQUIRES(sim)
     lv->geom = s_geom_in;
     lv->ovl = s_mod_overlay_verts;
     lv->ovl_n = s_mod_overlay_n;
-    lv->shadow = &s_shadow_decal;
     lv->shadow_fans = scene_select_shadow_fans();
     lv->occl_cam = &s_occl_cam_live;
     lv->bw = &s_bw;
@@ -21820,7 +22044,7 @@ static void slot_note_census(scene_slot_t *sl) {
 /** @brief Copy the live per-present compose inputs other than the scene's triangles and words into a slot.
  *
  * The inputs are the VBL, the feed key, the draw-environment clear, the display and clip
- * geometry, the mod overlay, the shadow decal's camera, the occlusion
+ * geometry, the mod overlay, the occlusion
  * camera, the blended-world order, the freeze-backdrop mode, the walk
  * census, the mod present context and the interned material slots: every
  * value a compose reads through the ps_* accessors while s_ps_slot points
@@ -21840,7 +22064,6 @@ static void slot_capture_inputs(scene_slot_t *sl) OP_REQUIRES_SHARED(sim) {
     }
     sl->ovl_n = sl->ovl_cap >= s_mod_overlay_n ? s_mod_overlay_n : 0;
     if (sl->ovl_n > 0) memcpy(sl->ovl, s_mod_overlay_verts, (size_t)sl->ovl_n * sizeof(openpete_hud_vert));
-    sl->shadow = s_shadow_decal;
     sl->occl_cam = s_occl_cam_live;
     sl->bw = s_bw;
     sl->freeze_retained = s_freeze_retained;
@@ -22209,6 +22432,11 @@ int openpete_native_render_scene_to_stage(int slot, int stage, uint64_t record_p
 int openpete_native_present_stage_acquire(void)
 {
     if (!s_nr.enabled || s_nr.headless || !s_nr.dev) return 0;
+    /* In acquire-first order no render runs until an acquire succeeds, so the
+     * size is followed here too. Otherwise the RHI, not told that a changed
+     * size is a fullscreen toggle's, refuses every acquire for a drag's settle
+     * window, and the display stands still. */
+    nr_window_follow_size();
     rhi_set_present_blocking(s_nr.dev, true);
     const int ok = rhi_present_stage_acquire(s_nr.dev) ? 1 : 0;
     rhi_set_present_blocking(s_nr.dev, false);
@@ -23281,7 +23509,7 @@ static void hold_bd_give(int k)
 static int freeze_bd_from_slot(int ds)
 {
     if (ds < 0) return 0;
-    if (s_ring[ds].bounded || !rhi_tex_filter_on_models(nr_filter_drawn())) return 1;
+    if (s_ring[ds].bounded || !rhi_tex_forms_on_models(nr_filter_drawn().tex)) return 1;
     s_bdl.bare++;
     return !hold_bd_gen();
 }
@@ -23298,7 +23526,8 @@ static int ring_bd_keep(void)
 
 /** @brief Return a number that moves whenever a setting the compose reads while it draws a kept scene has changed.
  *
- * The sum of two counts that only rise, so it moves when either does: the
+ * The sum of counts that only rise, so it moves when one does: the choice of
+ * texel filters, the
  * pipeline variants installed (texture filter, texture mapping, notex,
  * wireframe and the moby key contest; counted at the install, since the
  * request comes while the old pipelines still draw) and the live edits of
@@ -23313,7 +23542,7 @@ static int ring_bd_keep(void)
  * @return The number. */
 static unsigned freeze_bd_look(void)
 {
-    return s_nr.variants_shown + knob_registry_env_epoch();
+    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch();
 }
 
 /** @brief Size the displayed-world reference to the live backdrop's extent when OPENPETE_FREEZE_BD_DUMP names a directory.
@@ -24786,7 +25015,7 @@ void openpete_native_render_snapshot_fb_window(void) OP_REQUIRES(sim)
          * every capture retries at the tick rate. */
         s_failures++;
         if ((s_failures & (s_failures - 1)) == 0)
-            OPL_INFO_F("fbsnap", "snapshot %d: compose failed, image dropped, resolve retried "
+            OPL_WARN_F("fbsnap", "snapshot %d: compose failed, image dropped, resolve retried "
                        "at the next capture (%u failure(s))", failed[i], s_failures);
     }
     { static int s_census = -1;
@@ -25492,6 +25721,7 @@ void openpete_native_render_shutdown(void)
     fprintf(stderr, "bound-words: presents=%u verts=%u models_filter=%d refused=%u\n",
             s_nr.words_presents, s_nr.words_verts, s_nr.words_filter, s_nr.words_refused);
     words_plant_report();
+    nr_filter_report();
     if (s_flip_plant.step > 0)
         fprintf(stderr, "filter-flip-plant: step=%d made=%u\n", s_flip_plant.step, s_flip_plant.made);
     if (s_frz.settled || s_frz.flips)
@@ -25597,6 +25827,7 @@ void openpete_native_render_shutdown(void)
     rhi_destroy_pipeline(s_nr.dev, s_pipes.terrain_key_tex_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_rank_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.moby_rank_cutout_pipe);
+    rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_ground_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_ztest_pipe);
     rhi_destroy_pipeline(s_nr.dev, s_pipes.gouraud_sub_fade_pipe);
     nr_overlays_destroy(s_nr.dev);

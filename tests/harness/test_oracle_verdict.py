@@ -45,8 +45,8 @@ class Verdicts(unittest.TestCase):
             self.assertNotIn("verdict: PASS", ov.verdict_line(result))
 
     def test_every_check_has_a_fault(self):
-        """No check is without a fault that turns it red; the card's are below, and the complaints' never is."""
-        aimed = {check for _, check, _ in oracle_fake.SPOILS.values()} | {"card", "complaints"}
+        """No check is without a fault that turns it red; the card's are below."""
+        aimed = {check for _, check, _ in oracle_fake.SPOILS.values()} | {"card"}
         self.assertEqual({name for name, _, _ in ov.CHECKS}, aimed)
 
     def test_exit_code(self):
@@ -115,12 +115,21 @@ class Verdicts(unittest.TestCase):
             "gte", "tolerated", "clock", "load-windows", "schedule", "scan-watch", "native-feed", "terrain-cache", "sector-filled",
             "runahead", "ident-audit", "windowed", "re-extract", "ram-guard", "card"})
 
-    def test_a_list_named_by_a_windows_path(self):
-        """openpete.exe names the list by its whole path, which may hold blanks; a list of another name still fails."""
-        for key, held in (("C:\\some one\\strict", True), ("\\\\wsl.localhost\\U\\strict", True), ("C:\\strict\\other", False), ("C:\\not-strict", False)):
+    def test_a_list_of_another_name(self):
+        """The list is named by its file alone; any other name fails, a cut Windows path among them."""
+        for key, held in (("strict", True), ("\\\\wsl", False), ("C:\\some one\\strict", False), ("not-strict", False)):
             want, log = oracle_fake.healthy()
             result = ov.judge(want, log.replace("ratchet: key=strict ", f"ratchet: key={key} "))
             self.assertEqual([f["check"] for f in result["findings"]], [] if held else ["tolerated"], key)
+
+    def test_two_pipes_out_of_step(self):
+        """What the program prints beside its log may stand anywhere among the log's last lines, as on Windows."""
+        want, log = oracle_fake.healthy()
+        beside = re.search(r"^openpete-exit: .*\n", log, re.M)[0]
+        rest = log.replace(beside, "")
+        for text in (re.sub(r"^(psxtrace: summary: )", lambda m: beside + m[1], rest, flags=re.M), re.sub(r"^(psxtrace: verifier end: )", lambda m: beside + m[1], rest, flags=re.M), rest + beside):
+            self.assertNotEqual(text, log)
+            self.assertEqual(ov.judge(want, text)["findings"], [])
 
     def test_long_logs(self):
         """A log of very many empty lines, or with one very long line, is judged in the time its length asks for."""
@@ -131,7 +140,7 @@ class Verdicts(unittest.TestCase):
             raise TimeoutError
         was = signal.signal(signal.SIGALRM, late)
         try:
-            for text in ("\n" * 200000 + log, log + "\0" * 500000 + "\n"):
+            for text in ("\n" * 200000 + log, "\0" * 500000 + "\n" + log):
                 signal.alarm(10)
                 self.assertEqual(ov.judge(want, text)["verdict"], "PASS")
         finally:
@@ -142,7 +151,8 @@ class Verdicts(unittest.TestCase):
         """Without a list no region may differ, whatever its class and however rarely, in a full and in a short run."""
         for reached in (None, 21):
             want, log = oracle_fake.healthy(reached=reached)
-            result = ov.judge(want, log.replace("psxtrace: summary", "psxtrace: region row: g_Spu 1 7 7 00000000000000aa\npsxtrace: summary"))
+            result = ov.judge(want, log.replace("psxtrace: summary", "psxtrace: region row: g_Spu 1 7 7 00000000000000aa\npsxtrace: summary")
+                              .replace("hash_mismatches=0 first_div_frame=0", "hash_mismatches=1 first_div_frame=7").replace("compared, 0 hash", "compared, 1 hash"))
             self.assertEqual([(f["check"], "g_Spu 1 7 7" in f["text"]) for f in result["findings"]], [("tolerated", True)])
 
     def test_numbers_that_cannot_be_read(self):
@@ -172,14 +182,14 @@ class Verdicts(unittest.TestCase):
     def test_module(self):
         """The module that ran is the one beside the program."""
         want, log = oracle_fake.healthy()
-        for ran in ("e" * 64, "-"):
-            self.assertEqual({f["check"] for f in ov.judge(dict(want, module_ran=ran), log)["findings"]}, {"module"})
+        for ran, own in (("e" * 64, want["module"]), ("-", want["module"]), ("-", "-"), ("e" * 63, "e" * 63), ("", "")):
+            self.assertEqual({f["check"] for f in ov.judge(dict(want, module_ran=ran, module=own), log)["findings"]}, {"module"}, (ran, own))
 
     def test_replay_numbers(self):
         """Every number of every replay line is compared; a row or a file that is not there, or is broken, is red."""
         for row in ("stock", "clock"):
             want, log = oracle_fake.healthy(row)
-            for line in ov.replay.LINE.findall(log) + ov.replay.READ.findall(log):
+            for line in ov.replay.LINE.findall(log) + ov.replay.READ.findall(log) + [x for _, form in ov.replay.PLACED for x in form.findall(log)]:
                 bare = re.sub(r" from \S+$", "", line)
                 for m in ov.replay.NUMBER.finditer(bare):
                     other = bare[:m.end() - 1] + ("1" if m[0][-1] != "1" else "2") + bare[m.end():]
@@ -213,14 +223,176 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(ov.judge(dict(want, gte=True), log)["verdict"], "FAIL")
         self.assertEqual(ov.judge(want, oracle_fake.SPOILS["sidecar-cut"][2](log))["verdict"], "FAIL")
 
-    def test_complaints_are_shown(self):
-        """The errors and warnings of a green run are printed, one line a kind with its count."""
+    def test_complaints(self):
+        """An error or a warning is a finding, one a kind with its count, whatever its subject; the one that names the stop is of the stop's kind."""
         want, log = oracle_fake.healthy()
-        log += "  1.0000 [error] native: broken 1\n  2.0000 [error] native: broken 2\n 13.0000 [warn ] bus: load\n  1.0000 [info ] fine\n"
+        def found(lines, errors, warnings, log=log):
+            """Return (kind, text) of the findings on LINES put before the end of LOG."""
+            said = log.replace("said 0 error(s) and 0 ", f"said {errors} error(s) and {warnings} ")
+            result = ov.judge(want, said.replace("music: summary", "".join(f"  1.0000 {line}\n" for line in lines) + "music: summary"))
+            return [(f["kind"], f["text"]) for f in result["findings"] if f["check"] == "complaints"]
+        got = found(["[error] native: broken 1", "[error] native: broken 2", "[warn ] bus: load", "[info ] fine: 1 failed"], 2, 1)
+        self.assertEqual(got, [("", "the run says 2 time(s): [error] native: broken 1"), ("", "the run says 1 time(s): [warn] bus: load")])
+        device = "[error] psyx: [SPUAL_DeviceOpenThread] - audio device open: FAILED after 9.5 ms: ALC_OUT_OF_MEMORY"
+        self.assertEqual(len(found([device], 1, 0)), 1)
+        # One more than said is a finding beside the line itself, and one said and not shown is one alone.
+        self.assertEqual([text for _, text in found(["[error] cd: lost"], 0, 0)][0], "the run said 0 error(s) and 0 warning(s), and the log shows 1 and 0")
+        self.assertEqual([text for _, text in found([], 0, 1)], ["the run said 0 error(s) and 1 warning(s), and the log shows 0 and 0"])
+        self.assertEqual([f["text"] for f in ov.judge(want, re.sub(r".*log: said.*\n", "", log))["findings"]], ["the run says 0 times how many errors and warnings it wrote"])
+        # A warning lost and an error doubled leave the sum alone.
+        self.assertEqual(found([device, device], 1, 1)[0], ("", "the run said 1 error(s) and 1 warning(s), and the log shows 2 and 0"))
+        got = found([f"[error] part{chr(97 + n)}: broken" for n in range(24)], 24, 0)
+        self.assertEqual((len(got), got[-1][1]), (21, "and 4 more kinds of errors and warnings"))
+
+    def test_the_loop_of_a_windowed_run_comes_late(self):
+        """That the loop came late for the wall clock is no complaint of the windowed row, in this one sentence, as a warning, and counted; in every other row it is."""
+        slip = "[warn ] pacer: sim slip: host stalled 196.4 ms (dropped 11 VBL period(s) of wall time)"
+        for row, lines, said, texts in (
+                ("windowed", [slip, slip], "0 error(s) and 2 ", []), ("windowed", [slip], "0 error(s) and 0 ", ["the run said"]),
+                ("windowed", [slip + " again"], "0 error(s) and 1 ", ["the run says 1"]), ("windowed", [slip.replace("warn ", "error")], "1 error(s) and 0 ", ["the run says 1"]),
+                ("windowed", [slip, "[warn ] cd: lost"], "0 error(s) and 2 ", ["the run says 1 time(s): [warn] cd: lost"]), ("stock", [slip], "0 error(s) and 1 ", ["the run says 1"])):
+            want, log = oracle_fake.healthy(row)
+            log = log.replace("said 0 error(s) and 0 ", "said " + said).replace("music: summary", "".join(f"  1.0000 {line}\n" for line in lines) + "music: summary")
+            found = [f["text"] for f in ov.judge(want, log)["findings"]]
+            self.assertEqual(len(found), len(texts), (row, lines, found))
+            self.assertTrue(all(f.startswith(t) for f, t in zip(found, texts)), found)
+
+    def said_of_mods(self, row, lines, errors=0):
+        """Return the findings and the notes about mods of a run of ROW whose log holds LINES, ERRORS of them errors."""
+        want, log = oracle_fake.healthy(row)
+        log = log.replace("said 0 error(s) and 0 ", f"said {errors} error(s) and {len(lines) - errors} ").replace("music: summary", "".join(f"  1.0000 {line}\n" for line in lines) + "music: summary")
         result = ov.judge(want, log)
-        self.assertEqual(result["verdict"], "PASS")
-        self.assertEqual([n for n in result["notes"] if n.startswith("the run says")],
-                         ["the run says 2 time(s): [error] native: broken 1", "the run says 1 time(s): [warn ] bus: load"])
+        return [f["text"] for f in result["findings"]], [n for n in result["notes"] if n.startswith("mods: ")]
+
+    ADVICE = ("mods: raw-probe uses raw-tier addresses: unstable across engine/decomp updates and region-pinned",
+              'mod:raw-probe: "func_80012480" is a legacy raw alias (function has been renamed) - resolved to 0x80012480; update the mod to the stable name',
+              "mod:raw-probe: override at 0x8007AE08 in the overlay window binds every overlay with a function there (api pin 6, below 7): deprecated; bind one overlay with override_ovl",
+              'mod:raw-probe: override_addr(0x80012480) from a mod built for every game (openpete_mod_game "*"): on spyro-2 it binds what this game has there, a different function on another game',
+              "mod:raw-probe: override targets PSX render function func_80012480 (0x80012480): the native renderer (--renderer vk) draws the world from gamestate and does not rasterize the PSX"
+              " ordering table, so visual changes here won't appear under vk. Draw via the mod draw API for native visuals, or run --renderer psycross to see this path.",
+              "mods: raw-probe: 12.34 ms/tick average over the last window (budget 5.0) - this mod is slowing the sim thread",
+              "mod:raw-probe: shutdown hook (exit) took 900 ms, over the 250 ms budget: signal the mod's threads and join them without waiting on more work")
+
+    def test_advice_about_mods(self):
+        """Advice to a mod's author is no complaint of a run that was given mods: each sentence whole, as a warning; in every other row it is one."""
+        self.assertEqual(len(self.ADVICE), len(ov.MOD_ADVICE))
+        for text in self.ADVICE:
+            line = f"[warn ] {text}"
+            self.assertEqual(self.said_of_mods("mods", [line])[0], [], text)
+            for row, lines, errors in (("stock", [line], 0), ("windowed", [line], 0), ("mods", [line.replace("warn ", "error")], 1), ("mods", [line + "; more"], 0), ("mods", [f"[warn ] so {text}"], 0)):
+                found = self.said_of_mods(row, lines, errors)[0]
+                self.assertEqual(len(found), 1, (row, lines, found))
+                self.assertTrue(found[0].startswith("the run says 1 time(s): "), found)
+        found, notes = self.said_of_mods("mods", [f"[warn ] {self.ADVICE[0]}", f"[warn ] {self.ADVICE[0].replace('raw-probe', 'anchor-link')}"])
+        self.assertEqual((found, notes), ([], ["mods: openpete warns 2 time(s) of a mod that overrides by a fixed address: anchor-link, raw-probe"]))
+
+    def test_a_mod_that_did_not_run(self):
+        """What says that a mod was not loaded, or lost something, stays a complaint beside the advice."""
+        for text in ('mods: enabled.txt names "raw-probe" but there is no mods/raw-probe/ folder (or <id>.zip) here - skipped (mods dir: x)', 'mods: "raw-probe" (version 1) is not loaded: another game',
+                     "mods: raw-probe: [[material]] row 1: channel 3 unsupported on spyro-1 - skipped", "mod:raw-probe: config.toml: \"a\" is an array - unsupported, ignored"):
+            found = self.said_of_mods("mods", [f"[warn ] {self.ADVICE[0]}", f"[warn ] {text}"])[0]
+            self.assertEqual(len(found), 1, (text, found))
+            self.assertIn(text[:40], found[0])
+
+    def test_the_advice_is_what_openpete_says(self):
+        """Each sentence is in the loader's sources, its values apart, so that a changed text fails here and not in a landing."""
+        said = ""
+        for name in ("mod_loader.c", "mod_chain.c"):
+            said += re.sub(r'"\s*\n\s*"', "", (ROOT / "core/mods" / name).read_text())
+        for text in self.ADVICE:
+            words = text.split(": ", 1)[1] if text.startswith("mod:") or text.startswith("mods: raw-probe:") else text.split("raw-probe ", 1)[1]
+            for part in re.split(r"0x[0-9A-F]{8}|\d+\.\d+|\b\d+\b|func_\w+|raw-probe: |\(exit\)|spyro-2|\"", words):
+                if len(part) > 12:
+                    self.assertIn(part.strip(), said.replace('\\"', '"'), text)
+
+    def test_complaints_at_a_stop(self):
+        """Only the line of the failure the verifier names, and the schedule's own behind it, are the stop's, once each."""
+        want, log = oracle_fake.healthy()
+        place, read = "at frame=7 region=2 (g_Spu)", "CdRead 4 beyond the sidecar's 3 reads (1 sectors to 0x80010000)"
+        log = log.replace("reason=psxtrace-eof", "reason=psxtrace-divergence")
+        log = re.sub(r"^(psxtrace: schedule: consumed .*)$", lambda m: f"  1.0000 [info ] {m[1]}; FAILED: {read}", log, flags=re.M)
+        log = log.replace("music: summary", f"psxtrace:   hard fail: non-transient {place}\nmusic: summary")
+        stop, other = f"[error] psxtrace: DIVERGED (non-transient) {place} op=0x01 oracle=0x02 (record 8)", "[error] cd: lost"
+        def kinds(lines, log=log):
+            """Return the kinds of the findings on LINES, all of them errors, in LOG."""
+            said = log.replace("said 0 error(s)", f"said {len(lines)} error(s)").replace("music: summary", "".join(f"  1.0000 {line}\n" for line in lines) + "music: summary")
+            return [f["kind"] for f in ov.judge(want, said)["findings"] if f["check"] == "complaints"]
+        beyond = f"[error] psxtrace: schedule: {read}"
+        self.assertEqual(kinds([stop, beyond]), ["stopped", "stopped"])
+        self.assertEqual(kinds([stop, other]), ["stopped", ""])
+        self.assertEqual(kinds([stop, stop]), ["stopped", ""])
+        self.assertEqual(kinds([stop.replace("frame=7", "frame=1")]), [""])
+        self.assertEqual(kinds([stop.replace("(non-transient)", "(memory)")]), [""])
+        self.assertEqual(kinds([stop + "; and more"]), [""])
+        self.assertEqual(kinds([stop, beyond.replace("CdRead 4", "CdRead 3")]), ["stopped", ""])
+        self.assertEqual(kinds([stop], log.replace("reason=psxtrace-divergence", "reason=psxtrace-eof")), [""])
+        for two in ("{other}\n{one}", "{one}\n{other}"):
+            both = two.format(one="psxtrace:   hard fail: non-transient " + place, other="psxtrace:   hard fail: memory at frame=1 region=0 (x)")
+            self.assertEqual(kinds([stop], log.replace("psxtrace:   hard fail: non-transient " + place, both)), [""], two)
+
+    def test_the_stop_is_one_event(self):
+        """The divergence is said once, at the last record consumed, and the verifier's end, its reason and the schedule's failure agree with it."""
+        want, log = oracle_fake.healthy()
+        want.update(exit_code=2)
+        reason = "non-transient at frame=39 region=0 (crt0_heap)"
+        line = f"  1.0000 [error] psxtrace: DIVERGED ({reason.split(' at ')[0]}) at {reason.split(' at ')[1]} op=0x0000000000000001 oracle=0x0000000000000002 (record 40)\n"
+        read = "CdRead 4 beyond the sidecar's 3 reads (1 sectors to 0x80010000)"
+        failed = f"  1.0000 [error] psxtrace: schedule: {read}\n"
+        log = re.sub(r"psxtrace: trace exhausted .*\n", failed + line, log).replace("reason=psxtrace-eof", "reason=psxtrace-divergence")
+        log = re.sub(r"^(psxtrace: schedule: consumed .*)$", lambda m: f"  1.0000 [info ] {m[1]}; FAILED: {read}", log, flags=re.M)
+        log = log.replace("verifier end: clean (hard_failed=0", "verifier end: failed (hard_failed=1").replace("said 0 error", "said 2 error")
+        log = log.replace("psxtrace: verifier end:", "  1.0000 [info ] psxtrace: verifier end:")
+        log = log.replace("music: summary", f"psxtrace:   hard fail: {reason}\nmusic: summary")
+        def of(text, check="stop"):
+            """Return the findings of CHECK on TEXT."""
+            return [f["text"] for f in ov.judge(want, text)["findings"] if f["check"] == check]
+        self.assertEqual((of(log), of(log, "records"), {f["kind"] for f in ov.judge(want, log)["findings"] if f["check"] == "complaints"}), ([], [], {"stopped"}))
+        for a, b in ((line, ""), (line, line * 2), ("(record 40)", "(record 1)"), ("oracle=0x0000000000000002", "oracle=0x0000000000000001"),
+                     ("verifier end: failed (hard_failed=1", "verifier end: clean (hard_failed=1"), ("verifier end: failed (hard_failed=1", "verifier end: failed (hard_failed=2"),
+                     (failed, ""), ("hard fail: non-transient", "hard fail: total-only"), ("hard fail: non-transient at frame=39", "hard fail: non-transient at frame=38")):
+            self.assertIn(a, log)
+            self.assertNotEqual(of(log.replace(a, b)), [], (a, b))
+        # Alike everywhere, and not where the run stopped.
+        self.assertNotEqual(of(log.replace("frame=39", "frame=99999")), [])
+        # The text of the stop is a stored number: what no line contradicts is still another stop.
+        stop = ("ended", "stop")
+        self.assertEqual(ov.replay.read_log(log)[stop], line.split("DIVERGED ")[1].strip() + "; " + read)
+        self.assertNotEqual(ov.replay.read_log(log.replace("sectors to 0x80010000)", "sectors to 0x80010000); earlier read failed"))[stop], ov.replay.read_log(log)[stop])
+
+    def test_findings_no_other_check_makes(self):
+        """A log that agrees with itself on an early end, on records not compared or on another end is refused by the check of that fact."""
+        want, log = oracle_fake.healthy()
+        whole = "consumed 40 records, 40 compared"
+        cases = (
+            (log.replace("records=40 frames_compared=40", "records=21 frames_compared=21").replace(whole, "consumed 21 records, 21 compared"), "the run consumed 21 of 40 records"),
+            (log.replace("records=40 frames_compared=40", "records=40 frames_compared=1").replace(whole, "consumed 40 records, 1 compared"),
+             "of 40 records 1 were compared, 0 not compared and 0 passed over"),
+            (oracle_fake.drop("trace exhausted")(log).replace("reason=psxtrace-eof", "reason=crash"), "the run ended with reason crash, not psxtrace-eof"))
+        for text, finding in cases:
+            self.assertNotEqual(text, log)
+            self.assertIn(finding, [f["text"] for f in ov.judge(want, text)["findings"]])
+
+    def test_the_policy_is_stored(self):
+        """The policy of the VBLANK deltas is a stored number of its own."""
+        _, log = oracle_fake.healthy("clock")
+        log, key = oracle_fake.differing(log), ("ended", "vbl deltas policy")
+        self.assertEqual([ov.replay.read_log(text)[key] for text in (log, log.replace("policy=report", "policy=log"))], ["report", "log"])
+
+    def test_paths_with_a_space(self):
+        """The file a line was read from is no part of its name or its numbers, whatever the file is called."""
+        line = "psxtrace: gte: 40 reference rows from {}.gte"
+        said = {ov.replay.PATH.sub("", line.format(p)) for p in ("golden.bin", "/tmp/a/golden.bin", "/home/Jane Doe 2/golden.bin", r"C:\Users\Jane Doe\x 7.bin", "tests/my golden/x.bin")}
+        self.assertEqual(said, {"psxtrace: gte: 40 reference rows"})
+        kept = "psxtrace: schedule: queries: 5 answered from the reference's rows, 7 of the reference's unmade"
+        self.assertEqual(ov.replay.PATH.sub("", kept), kept)
+
+    def test_a_short_run_before_the_first_stream(self):
+        """A run cut before the game sent the drive a command says nothing of streams; a whole one has to."""
+        want, log = oracle_fake.healthy(reached=21)
+        bare = re.sub(r"cdrom: controller streams.*\n", "", log)
+        self.assertEqual(ov.judge(want, bare)["verdict"], "TRUNCATED")
+        want, log = oracle_fake.healthy()
+        self.assertEqual({f["check"] for f in ov.judge(want, re.sub(r"cdrom: controller streams.*\n", "", log))["findings"]}, {"replay"})
 
     def test_what_was_added_is_named(self):
         """The verdict line and the verdict's file name what the caller added to the row."""
@@ -327,9 +499,14 @@ class Lists(unittest.TestCase):
                        "causes": {"voice-end": "a voice ends early"}, **{cls: {d[cls]: "voice-end"} if cls in d else {} for cls in tolerated.CLASSES}}
 
     def judge(self, log=None):
-        """Write the list and return the verdict on LOG."""
+        """Write the list and return the verdict on LOG, its sums made to fit its rows: what a case changes is the list's to find."""
         self.file.write_text(tolerated.format_list(self.listed))
-        return ov.judge(self.want, log or self.log)
+        log = log or self.log
+        rows = [(int(n), int(rec)) for n, rec in re.findall(r"psxtrace: region row: \S+ (\d+) (\d+) ", log)]
+        log = re.sub(r"hash_mismatches=\d+ first_div_frame=\d+", f"hash_mismatches={sum(n for n, _ in rows)} first_div_frame={min((r for _, r in rows), default=0)}", log)
+        log = re.sub(r"compared, \d+ hash mismatches", f"compared, {sum(n for n, _ in rows)} hash mismatches", log)
+        log = re.sub(r"(vbl deltas: policy=\w+ mismatches=)\d+", lambda m: m[1] + str(log.count("psxtrace: vbl row: ")), log)
+        return ov.judge(self.want, log)
 
     def test_exact(self):
         """The listed run passes, and the file reads back as it was written."""
@@ -351,12 +528,18 @@ class Lists(unittest.TestCase):
             self.assertEqual(self.judge(self.log.replace(line, ""))["verdict"], "FAIL", "without " + line)
             self.assertEqual(self.judge(self.log.replace(line, line * 2))["verdict"], "FAIL", "twice " + line)
 
+    def test_a_row_marked_as_not_listed(self):
+        """The verifier's own mark is believed, also on a row that is in the list."""
+        row = "psxtrace: vbl row: " + oracle_fake.DIFFERS["vbl"]
+        found = self.judge(self.log.replace(row, row + " NOT LISTED"))["findings"]
+        self.assertEqual([(f["check"], f["text"]) for f in found], [("tolerated", "ratchet: a row is marked as not listed")])
+
     def test_short_run(self):
         """A short run owes the rows it settled, and a region no more than its listed count."""
         self.want.update(truncate=100, reach=16)
         short = self.log.replace("records=40 frames_compared=40", "records=16 frames_compared=16").replace("gte: records=39", "gte: records=15")
         short = short.replace("reason=psxtrace-eof", "reason=frame-limit").replace("psxtrace: burst row: %s\n" % oracle_fake.DIFFERS["bursts"], "")
-        short = short.replace("5 3 19", "4 3 15")
+        short = re.sub(r"psxtrace: trace exhausted .*\n", "", short.replace("5 3 19", "4 3 15"))
         self.assertEqual(self.judge(short)["findings"], [])
         self.assertEqual(self.judge(short)["verdict"], "TRUNCATED")
         # What begins to differ in its last record is no divergence that stopped it.
@@ -384,7 +567,7 @@ class Lists(unittest.TestCase):
         listed = lambda text: [f["text"] for f in self.judge(text)["findings"] if f["check"] == "tolerated"]  # noqa: E731
         self.assertEqual(listed(log), [])
         self.assertEqual(self.judge(log)["verdict"], "FAIL")
-        for a, b in (("unmade=2", "unmade=3"), ("g_Camera 1 30 30", "g_Camera 2 29 30"), ("psxtrace: vbl row: 11 3 1\n", "")):
+        for a, b in (("unmade=2", "unmade=3"), ("g_Camera 1 30 30", "g_Camera 2 29 30"), ("5 3 19 00000000000000ee", "5 3 19 00000000000000ef"), ("5 3 19", "4 3 19"), ("psxtrace: vbl row: 11 3 1\n", "")):
             self.assertNotEqual(listed(log.replace(a, b)), [], a)
         self.want["tolerated"] = "strict"
         bare = re.sub(r"psxtrace: (gte|vbl|burst) row: .*\n", "", log).replace("key=golden", "key=strict")

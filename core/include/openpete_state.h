@@ -113,10 +113,19 @@ int openpete_state_image_card_held(const uint8_t* img, size_t len, int held[2]);
  * @return 0, or -1 when the image is too short or @p cap too small. */
 int openpete_state_image_ident(const uint8_t* img, size_t len, char* out, size_t cap);
 
-/** @brief Compute the identity a state would carry under this build's state ABI and the given codegen and ROM stamps, as lowercase hex.
+/** @brief Compute the identity a state of the given ROM carries under this build's state ABI, as lowercase hex.
  *
- * The same hash the save header holds, with the stamps supplied instead
- * of the running module's; NULL reads as "?".
+ * The same hash the save header holds, with the stamp supplied instead of
+ * the running module's; NULL reads as "?".
+ * @param rom The ROM stamp, or NULL.
+ * @param out Receives 64 hex digits and a NUL.
+ * @param cap Capacity of @p out, at least 65.
+ * @return 0, or -1 when @p cap is too small. */
+int openpete_state_ident_from_rom(const char* rom, char* out, size_t cap);
+
+/** @brief Compute the identity in the form that also named the codegen stamp, which older files carry, as lowercase hex.
+ *
+ * Under this build's state ABI and the given stamps; NULL reads as "?".
  * @param cg The codegen stamp, or NULL.
  * @param rom The ROM stamp, or NULL.
  * @param out Receives 64 hex digits and a NUL.
@@ -127,7 +136,8 @@ int openpete_state_ident_from_terms(const char* cg, const char* rom, char* out, 
 /** @brief Admit one identity besides this build's at the load check.
  *
  * The caller has verified that identity by recomputing it from another
- * module's stamps (openpete_state_ident_from_terms); a load of a file
+ * module's stamps (openpete_state_ident_from_rom, or _from_terms for an
+ * older file); a load of a file
  * carrying it is logged as admitted. Every other check still applies.
  * @param hex 64 hex digits, or NULL or "" to admit none.
  * @return 0, or -1 when @p hex is malformed (none admitted). */

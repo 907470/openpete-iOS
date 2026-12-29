@@ -100,7 +100,7 @@ which makes them jitter as on the console.
 
 Codebase term: affine texture mapping
 (`--texture-mapping affine`<!-- id: flag:--texture-mapping -->, the
-**TEXTURES** row). Maps textures as the original console did, which bends
+**TEX MAPPING** row). Maps textures as the original console did, which bends
 them across large polygons.
 
 ### Screenshot

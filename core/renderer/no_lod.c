@@ -94,7 +94,7 @@ void openpete_no_lod_set(int on, float fog_scale) {
     else if (!atomic_load(&s_fog_touched))
         op_live_set_f(&s_fog_scale_want, (s_cli_fog_scale > 0.0f) ? s_cli_fog_scale : 1.0f);
     OPL_INFO_F("no-lod", "live toggle -> %s (fog x%.2f)",
-               on ? "EXTENDED" : "ORIGINAL", openpete_fog_scale_wanted());
+               on ? "EXTENDED" : "CLASSIC", openpete_fog_scale_wanted());
 }
 
 int openpete_no_lod_wanted(void) {
@@ -123,7 +123,7 @@ int openpete_fog_mode_pinned(void) {
 void openpete_fog_mode_set(int mode) {
     if (mode < OPENPETE_FOG_AUTO || mode > OPENPETE_FOG_OFF) return;
     op_live_set(&s_fog_pin_want, mode);
-    static const char *const names[] = { "original", "per-pixel", "off" };
+    static const char *const names[] = { "classic", "per-pixel", "off" };
     const int shown = mode != OPENPETE_FOG_AUTO ? mode
                     : (openpete_no_lod_wanted() ? OPENPETE_FOG_PER_PIXEL : OPENPETE_FOG_ORIGINAL);
     OPL_INFO_F("no-lod", "fog -> %s%s", names[shown],

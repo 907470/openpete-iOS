@@ -96,11 +96,27 @@ struct ShadowFan {
     vec4 scr_box;      /* x0, y0, x1, y1 round the linked triangles' scr */
     vec4 foot_box;     /* the same round their wrel x, y */
     vec4 foot_low;     /* x = the lowest camera-relative height (B) takes, y = the
-                        * world height of the fan's ground plane */
+                        * world height of the fan's ground plane, z = 1 for the
+                        * ellipse in place of the ring, w above 0 where
+                        * SHADOW_GROUND triangles carry it over deeper ground:
+                        * the world units they may lie below the ring */
+    vec4 ell_inv;      /* world x, y from the ellipse's centre to s, t, row by row */
+    vec4 ell_at;       /* its centre's x, y; the darkest point's s, t */
 };
 /* The scene's fans (OPENPETE_SHADOW_FANS); a hull triangle's koff names its own. */
 layout(std140, set = 2, binding = 0) uniform ShadowFans { ShadowFan fans[16]; };
 #define uf fans[int(vKoff + 0.5)]
+
+/* The ellipse's darkness at a point of its plane: 1 at the darkest point a, 0 at the
+ * rim, linear along every line between them, so its mean is the ring's, 1/3,
+ * wherever the darkest point stands. False outside. */
+bool ell_weight(vec2 st, vec2 a, out float wa)
+{
+    vec2 d = st - a;
+    float b = dot(a, d), c = 1.0 - dot(a, a);
+    wa = 1.0 - (b + sqrt(b * b + dot(d, d) * c)) / c;
+    return wa > 0.0;
+}
 
 layout(push_constant) uniform PC {
     float col0x, col0y, col0z;   /* camera rotation matrix columns (Q12 int16) */
@@ -288,11 +304,47 @@ bool footprint_near(float dT, vec3 p, float worldUp)
 }
 
 /* Term (B) but for the steepness: p under the ring and no lower than the fan
- * less the margin. wa is the anchor's weight at the receiver's (x, y). */
-bool footprint_holds(vec3 p, out float wa)
+ * less the margin. wa is the anchor's weight at the receiver's (x, y). An
+ * ellipse's prism has a level floor and roof, and its shadow fades out over the
+ * margin before either; what (A) would add beside it on bent ground, where no
+ * flat ellipse lies on the ground, is left out by its empty screen box. */
+bool footprint_holds(vec3 p, float worldUp, out float wa)
 {
+    if (uf.foot_low.z > 0.5) {
+        vec2 d = p.xy - uf.ell_at.xy;
+        bool on = ell_weight(vec2(dot(uf.ell_inv.xy, d), dot(uf.ell_inv.zw, d)), uf.ell_at.zw, wa);
+        wa *= clamp(min(p.z - uf.foot_low.x, uf.hdr.x - worldUp) / uf.hdr.w, 0.0, 1.0);
+        return on;
+    }
     float up;
     return foot_hit(p, wa, up) && p.z >= up - uf.hdr.w;
+}
+
+/* A SHADOW_GROUND triangle is fed nearer by this share of its view-Z
+ * (SHADOW_GROUND_PULL in shadow_ground.c). */
+const float GROUND_PULL = 1.0 / 1024.0;
+
+/* The camera-relative world point at PSX screen point s and view-Z vz. */
+vec3 world_at(vec2 s, float vz)
+{
+    vec3 m = vec3((s - vec2(pc.ofx, pc.ofy)) * vz / pc.h, vz);
+    return vec3(dot(vec3(pc.col2x, pc.col2y, pc.col2z), m), -dot(vec3(pc.col0x, pc.col0y, pc.col0z), m),
+                -dot(vec3(pc.col1x, pc.col1y, pc.col1z), m)) / 4096.0;
+}
+
+/* The shadow on see-through ground: this fragment lies on the ground itself.
+ * It takes the pixels whose opaque ground lies below the shadow's lowest height;
+ * the hull's fragments take the others, so no pixel is darkened twice. */
+void shade_ground(vec2 s, vec3 opaque)
+{
+    float z = gl_FragCoord.z;
+    vec3 p = world_at(s, (DEPTH_REVERSED ? 1.0 / z : 1.0 / (1.0 - z)) / (1.0 - GROUND_PULL));
+    float w, ring, up = p.z + pc.cam_pos_up;
+    if (opaque.z >= uf.foot_low.x || up > uf.hdr.x || !in_box(p.xy, uf.foot_box)) discard;
+    bool on = uf.foot_low.z > 0.5 ? footprint_holds(p, up, w)
+                                  : foot_hit(p, w, ring) && p.z >= ring - uf.foot_low.w;
+    if (!on) discard;
+    outColor = vec4(uf.anchor_rgb.rgb * w, 1.0);
 }
 
 void main()
@@ -328,7 +380,11 @@ void main()
     float height  = worldUp - uf.foot_low.y;   /* terrain height above the shadow's ground */
     vec3  Tw      = vec3(V2, -V0, -V1);       /* camera-relative world point */
 
-    bool nearA = in_box(sOwn, uf.scr_box);
+    if (vColor.a > 0.125 * vQ) {
+        shade_ground(sOwn, Tw);
+        return;
+    }
+    bool nearA = in_box(sOwn, uf.scr_box) && !(uf.foot_low.w > 0.0 && Tw.z < uf.foot_low.x);
     float fanVz = 0.0, wA = 0.0;
     if ((pc.mode > 0.5 && pc.mode < 1.5) || pc.mode > 9.5) {
         /* the rule: 1 = shade, 10 = term marker, 11 = shade with the
@@ -345,7 +401,7 @@ void main()
             keepA = own_plane_keeps(height, nup);
         }
         float wB = 0.0;
-        bool keepB = (mark || !keepA) && nearB && footprint_holds(Tw, wB);
+        bool keepB = (mark || !keepA) && nearB && footprint_holds(Tw, worldUp, wB);
         if (keepB) {
             if (nup < 0.0) nup = terrain_nup(tx, hi);
             keepB = !(nup < pc.steep_nup);

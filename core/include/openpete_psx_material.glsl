@@ -42,8 +42,8 @@
  * pixel, before the runs, with the pixel's own values.
  *
  * base is bounded by 1 in every run. Beside a texel whose colour that bound
- * cuts it can be a little brighter than without the filter, so that the taps'
- * bases blend to the stock picture. op_psx_modulate(), op_psx_shade() and
+ * cuts it can be a little brighter or darker than without the filter, so that the
+ * taps' bases blend to the stock picture. op_psx_modulate(), op_psx_shade() and
  * op_pack_shade() may pass 1 in a run; the engine bounds the blended result.
  *
  * A blended face fades out towards the transparent texels under it: the
@@ -104,7 +104,12 @@
  * defined while a texture filter covers model faces: that module
  * holds the filter (psx_filter_scene.glsl) and draws in place of the plain
  * one, which names no part of it. The retained-terrain half holds its filter
- * behind a specialization constant instead. */
+ * behind a specialization constant instead.
+ *
+ * With OP_FILTER_FORM defined the filter is one a mod supplies
+ * (psx_tap_form.glsl), in either half, the walked one with OP_SCENE_FILT
+ * besides. Its text is included at the end of this file, so it stands behind the
+ * engine's names and ahead of the material. */
 
 #ifndef OPENPETE_PSX_MATERIAL_GLSL
 #define OPENPETE_PSX_MATERIAL_GLSL
@@ -249,6 +254,11 @@ void op_tap_at_(int i)
 
 vec4 op_tap_base_() { return op_pack_shade(); }
 
+#ifdef OP_FILTER_FORM
+#include "psx_tap_form.glsl"
+#include "psx_tap_form_ground.glsl"
+#endif
+
 /* The material's colour under the texture filter, cov its coverage: a run per
  * tap ter_one_shade reads, which past a tile's edge is the neighbouring
  * tile's texel under that tile's page and CLUT (ter_one_sources). */
@@ -281,9 +291,18 @@ vec4 op_ter_runs_(out float cov)
         op_ter_ti_[4] = ti;
         w = ter_one_weights(o.q);
         near = o.past ? 4 : o.d.x + 2 * o.d.y;
+#ifdef OP_FILTER_FORM
+        n = (op_form_quad_ || o.past) && !cover ? 5 : 4;
+#else
         n = o.past && !cover ? 5 : 4;
+#endif
     }
+#if defined(OP_FILTER_FORM) && !OP_FORM_WORDS_
+    const ivec2 nt = op_form_under_(fract(o.q));
+    return op_form_plain_(w, on ? op_form_weights_(fract(o.q), op_form_px_) : w, n, near, nt.x + 2 * nt.y, on, blended, cover, cov);
+#else
     return op_tap_runs_(w, n, near, on, blended, cover, cov);
+#endif
 }
 
 void main()
@@ -291,6 +310,10 @@ void main()
     /* Sector debug tints take precedence over the material: they show what
      * the engine believes, not what a mod paints. */
     ter_texel_grad_init();
+#ifdef OP_FILTER_FORM
+    op_form_px_init_(vUV / vQ);
+    op_form_quad_init_(op_ter_past_());
+#endif
     ter_key_plane_init();
     ter_key_fetch();
     vec4 c;
@@ -300,7 +323,11 @@ void main()
     if (ter_portal_discards()) discard;
     if (ter_key_loses()) discard;
     float op_cov_;
+#if defined(OP_FILTER_FORM) && OP_FORM_WORDS_
+    c = op_ter_form_(op_cov_);
+#else
     c = op_ter_runs_(op_cov_);
+#endif
     if (c.a == 0.0) discard;        /* PSX transparent-texel sentinel */
     if (TER_COVER) c = op_cover_scale_(c, op_cov_, ((vMat.x >> 21) & 3u) == 1u);
     op_out_color = op_src_tint_cache(c);
@@ -632,6 +659,43 @@ void op_tap_at_(int i) { op_run_uv_ = vec2(max(op_tap_t_ + ivec2(i & 1, i >> 1),
 
 vec4 op_tap_base_() { return op_pack_shade(); }
 
+#ifdef OP_FILTER_FORM
+/* A half that defines it has faces in the moby fog band. */
+#define OP_FORM_BAND_ 1
+#define OP_FORM_SHARE_ 1
+/* For a filter without t: whether the runs are in the moby fog band, the second
+ * row's share there, and the current tap's lit colour in that row, a the one in
+ * the face's own. */
+bool op_form_tap_banded_() { return op_band_on_(op_run_color_.a) && !op_hq_ladder_on(op_pc.hq_a, op_pc.hq_b); }
+float op_form_tap_part_() { return float(uint(round(clamp(op_run_color_.a, 0.0, 1.0) * 255.0)) & 15u) / 30.0; }
+void op_form_tap_factors_(vec3 own, vec3 next) { op_band_own_ = own; op_band_next_ = next; op_band_run_ = true; }
+vec3 op_form_tap_next_(vec3 a)
+{
+    const ivec2 ti = ivec2(op_run_uv_);
+    const uint code = uint(round(clamp(op_run_color_.a, 0.0, 1.0) * 255.0));
+    const uint w = op_texel_word(op_vram, ivec2(op_pc.tpage_x, op_pc.tpage_y), ivec2(op_pc.clut_x, op_pc.clut_y + int(code >> 4) - 7), op_pc.bpp, ti.x, ti.y);
+    return w == 0u ? a : op_decode555(w).rgb * op_fade_(op_color().rgb) * (255.0 / 128.0);
+}
+#include "psx_tap_form.glsl"
+#include "psx_filter_counts_n.glsl"
+
+/* What psx_tap_form_scene.glsl reads of the face, beside its bound. */
+#define OP_FS_ON (op_pc.bpp != 0 && op_pc.hd == 0)
+#define OP_FS_UV op_uv()
+#define OP_FS_TEXEL op_texel(uv, op_texel_grad(uv))
+#define OP_FS_RGB op_fade_(op_color().rgb)
+#define OP_FS_ALPHA op_run_color_.a
+#define OP_FS_FOG_A op_pc.hq_a
+#define OP_FS_FOG_B op_pc.hq_b
+#define OP_FS_RAMP op_pc.lad
+#define OP_FS_CLUT_X op_pc.clut_x
+#define OP_FS_CLUT_Y op_pc.clut_y
+#define OP_FS_VZ op_vz_from_depth(gl_FragCoord.z, OP_DEPTH_REVERSED)
+#define u_vram op_vram
+#include "psx_tap_form_scene.glsl"
+#undef u_vram
+#endif
+
 /* The material's colour under the texture filter, cov its coverage: a run per
  * tap op_sf_shade reads (op_sf_taps). */
 vec4 op_scene_runs_(out float cov)
@@ -642,13 +706,28 @@ vec4 op_scene_runs_(out float cov)
     const ivec2 ti = op_texel(uv, op_texel_grad(uv));
     int near;
     const vec4 w = op_sf_taps(uv, ti, op_tap_t_, near);
+#if defined(OP_FILTER_FORM) && !OP_FORM_WORDS_
+    vec4 v = vec4(1.0, 0.0, 0.0, 0.0);
+    if (on) {
+        v = op_form_weights_(op_sf_f_, op_form_px_);
+        if (OP_SCENE_FILTER != OP_SF_FREE) v *= op_sf_counts(op_tap_t_, near);
+    }
+    const ivec2 nt = op_form_under_(op_sf_f_);
+    return op_form_plain_(w, v, on ? 4 : 1, on ? near : 0, nt.x + 2 * nt.y, on, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
+#else
     if (on && op_band_on_(op_run_color_.a)) op_band_rows_(op_sf_shade(uv, ti, op_run_color_.a));
     return op_tap_runs_(w, on ? 4 : 1, on ? near : 0, on, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
+#endif
 }
 #endif
 
 void main()
 {
+#ifdef OP_FILTER_FORM
+#ifdef OP_SCENE_FILT
+    op_form_px_init_(op_uv());      /* ahead of the discards: it needs every lane of the quad */
+#endif
+#endif
 #ifdef OP_PROFILE_ACTOR
     /* The tie-pull depth export of the opaque actor group and the sunk-pickup
      * snap, written before any discard; a discarded fragment writes
@@ -700,7 +779,11 @@ void main()
     }
 #ifdef OP_SCENE_FILT
     float op_cov_;
+#if defined(OP_FILTER_FORM) && OP_FORM_WORDS_
+    vec4 c = op_scene_form_(op_cov_);
+#else
     vec4 c = op_scene_runs_(op_cov_);
+#endif
 #else
     vec4 c = op_material(op_pack_shade());
 #endif
@@ -722,6 +805,13 @@ void main()
  * nothing in a module without a filter. */
 #ifndef OP_CHAIN_STEP
 #define OP_CHAIN_STEP(last)
+#endif
+
+#ifdef OP_FILTER_FORM
+#if !defined(OP_PROFILE_TERRAIN) && !defined(OP_SCENE_FILT)
+#error "a walked profile draws with OP_FILTER_FORM only under OP_SCENE_FILT"
+#endif
+#include "psx_tap_form_text.glsl"
 #endif
 
 #endif /* OPENPETE_PSX_MATERIAL_GLSL */

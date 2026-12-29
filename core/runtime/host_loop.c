@@ -131,7 +131,7 @@ static op_time_t host_vbl_stamp(host_vbl_stamp_t* st, unsigned frame, op_time_t 
 
 /** @brief Snapshot the transform-bearing regions into the interp ring while the game fiber is yielded (consistent RAM), stamped by the VBL clock.
  *
- * No-op inside the ring unless --render-fps exceeds the sim rate.
+ * No-op inside the ring unless --render-fps exceeds the tick rate.
  * @param sim_period_ns The iteration's VBL period. */
 static void tick_interp_capture(op_time_t sim_period_ns) OP_REQUIRES(sim)
 {
@@ -597,7 +597,7 @@ static bool host_unlock_wanted(const host_session_t* S)
 }
 
 /* The mod toggle epoch the host loop last applied. */
-static unsigned s_modset_epoch = 0;
+static unsigned s_modset_epoch OP_GUARDED_BY(sim) = 0;
 
 /** @brief Clear the rewind history, disarm runahead and count a bug-report taint when the enabled mod set changed since the last iteration.
  *
@@ -606,7 +606,7 @@ static unsigned s_modset_epoch = 0;
  * snapshot may predate a freshly enabled mod that declares no runahead
  * capability. Drop both; runahead_apply_live then re-arms runahead through
  * its capability gate against the NEW enabled set. */
-static void host_modset_epoch_poll(void)
+static void host_modset_epoch_poll(void) OP_REQUIRES(sim)
 {
     unsigned ep = openpete_mods_toggle_epoch();
     if (ep == s_modset_epoch) return;
@@ -714,8 +714,8 @@ static void host_tick_outputs(const host_session_t* S, const host_iter_t* it) OP
  * newer than the peek in host_iter_begin, after the present consumed the
  * previous swap-interval flag. Paused with no step pending the loop sleeps
  * 16 ms, since the pacer waits only on an iteration that ticked. The pacer
- * steps its deadlines and sleeps to the next one; unlock or a requested
- * shutdown re-anchors instead of sleeping, so an OS timer cannot hold the
+ * steps its deadlines and sleeps to the next one; unlock, a rewind step or a
+ * requested shutdown re-anchors instead of sleeping, so an OS timer cannot hold the
  * quit.
  * @param S The session: the options, the pause flags and the pacer.
  * @param it The iteration: appends the PAUSED, STEPPED, REWIND and NOT_LIVE pace flags. */
@@ -742,12 +742,12 @@ static void host_pace_tail(host_session_t* S, host_iter_t* it) OP_REQUIRES(sim)
     host_pacer_note_unlock(P, unlock_fps);
     openpete_unlock_fps = unlock_fps ? 1 : 0;
     g_skipSwapInterval = unlock_fps ? 1 : 0;
-    audio_feed_sync(unlock_fps, S->opts->headless, S->paused);
+    audio_feed_sync(unlock_fps, S->opts->headless, S->paused, it->rewound);
 
     if (S->paused && !it->ticked && !unlock_fps)
         SDL_Delay(16);
 
-    host_pacer_advance(P, unlock_fps, it->sim_due, it->ticked,
+    host_pacer_advance(P, unlock_fps, it->sim_due, it->ticked, it->rewound,
                        eager_active(), run_shutdown_flagged());
 
     host_trace_bit(HT_F_TICKED, it->ticked);

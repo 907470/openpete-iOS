@@ -14,6 +14,7 @@
 #include "openpete_config.h"
 #include "openpete_fillpick.h"
 #include "openpete_mods.h"
+#include "openpete_texture_filter.h"
 #include "openpete_game_runtime.h"
 #include "../../core/config/config_schema.h"
 
@@ -28,8 +29,9 @@
 int   openpete_no_lod    = 0;
 float openpete_fog_scale = 1.0f;
 
-int    openpete_fog_mode_pinned(void)          { return -1; }
-void   openpete_fog_mode_set(int mode)         { (void)mode; }
+static int s_fog_pin = -1;   /* OPENPETE_FOG_AUTO */
+int    openpete_fog_mode_pinned(void)          { return s_fog_pin; }
+void   openpete_fog_mode_set(int mode)         { s_fog_pin = mode; }
 void   openpete_fog_scale_set(float v)         { (void)v; }
 void   openpete_no_lod_set(int on)             { (void)on; }
 int    openpete_no_lod_wanted(void)            { return openpete_no_lod; }
@@ -77,7 +79,8 @@ int    openpete_get_vrr(void)                  { return s_vrr_stub; }
 void   openpete_set_vrr(int on)                { s_vrr_stub = on > 0; }
 double openpete_get_tick_scale(void)           { return 1.0; }
 void   openpete_set_tick_scale(double s)       { (void)s; }
-int    openpete_runahead_get(void)             { return 0; }
+int    openpete_runahead_get(void)             { return 0; }   /* a mod holds runahead off */
+int    openpete_runahead_requested(void)       { return 2; }
 void   openpete_runahead_set(int n)            { (void)n; }
 void   openpete_rewind_window_set(int w)       { (void)w; }
 void   openpete_sim_pause_request(int on)      { (void)on; }
@@ -161,6 +164,8 @@ void   openpete_native_set_version_osd(int on) { s_native_version_osd = on ? 1 :
 int    openpete_native_version_osd(void)       { return s_native_version_osd; }
 int    openpete_native_get_texture_mapping(void)   { return s_native_texmap; }
 void   openpete_native_set_texture_mapping(int m)  { s_native_texmap = m ? 1 : 0; }
+void   openpete_texture_filter_hint(char *buf, size_t cap) { snprintf(buf, cap, "%s", ""); }
+int    openpete_texture_filter_try(int go) { (void)go; return 0; }
 int    openpete_native_get_texture_filter(void)    { return s_native_texfilter; }
 void   openpete_native_set_texture_filter(int m)   { s_native_texfilter = m ? 1 : 0; }
 int    openpete_native_get_notex(void)             { return 0; }
@@ -511,6 +516,59 @@ static int row_moved(const knob_desc_t *k) {
     return strcmp(now, k->boot_str) != 0;
 }
 
+/** @brief With runahead held off by a mod (requested 2, applied 0) the row saves the player's 2.
+ * @return 0, or the failures' flag. */
+static int runahead_held_off(void) {
+    const knob_desc_t *rk = find_row("runahead", NULL);
+    char got[KNOB_STR_MAX];
+    if (rk && knob_config_value_str(rk, got, sizeof got) == 0 && strcmp(got, "2") == 0) return 0;
+    return fail("runahead held off by a mod saves the mod's value, not the player's");
+}
+
+/** @brief Return what the row offers now, one value after another with a space between, each with its caption behind a slash. */
+static const char *offered(const knob_desc_t *k) {
+    static char all[600];
+    char v[KNOB_STR_MAX], caption[KNOB_STR_MAX];
+    size_t n = 0;
+    all[0] = '\0';
+    for (int i = 0; knob_choice_at(k, i, v, sizeof v, caption, sizeof caption); i++)
+        n += (size_t)snprintf(all + n, sizeof all - n, "%s%s/%s", i ? " " : "", v, caption);
+    return all;
+}
+
+/** @brief A mod is a value of the texture filter row whether or not it is there, the row offers the mods that are on and the value in force, and none of it reaches the renderer's built-in filter.
+ * @return 0, or the failures' flag. */
+static int texfilter_mods(knob_desc_t *tf) {
+    static const openpete_texture_filter_offer_t k_mods[] = { { "mod:one", "Soft" }, { "mod:two", "two" } };
+    openpete_texture_filter_offers_t o = { .mods = k_mods, .n = 2, .now = { "nearest", "nearest" }, .words = "" };
+    char now[KNOB_STR_MAX], label[80];
+    int rc = 0;
+    openpete_texture_filter_offers_put(&o);
+    if (strcmp(offered(tf), "nearest/nearest bilinear/bilinear mod:one/Soft mod:two/two"))
+        rc |= fail("texture_filter does not offer the mods that are on");
+    if (tf->set_str(tf, "bilinear") != 0 || tf->set_str(tf, "mod:gone") != 0) rc |= fail("texture_filter refused a mod");
+    tf->get_str(tf, now, sizeof now);
+    if (strcmp(now, "mod:gone") || !s_native_texfilter) rc |= fail("texture_filter lost the id of a mod that is not there");
+    if (strcmp(offered(tf), "nearest/nearest bilinear/bilinear mod:one/Soft mod:two/two mod:gone/mod:gone"))
+        rc |= fail("texture_filter does not offer the value in force");
+    if (*openpete_texture_filter_standing(label, sizeof label)) rc |= fail("a choice no sync has looked at has a hint");
+    snprintf(o.now.choice, sizeof o.now.choice, "mod:gone");
+    snprintf(o.now.label, sizeof o.now.label, "gone");
+    o.words = "NOT INSTALLED";
+    openpete_texture_filter_offers_put(&o);
+    if (strcmp(openpete_texture_filter_standing(label, sizeof label), "NOT INSTALLED") || strcmp(label, "gone"))
+        rc |= fail("a mod that is not there has no hint");
+    if (tf->set_str(tf, "mod:two") != 0 || *openpete_texture_filter_standing(label, sizeof label) || strcmp(label, "two"))
+        rc |= fail("the hint of the choice before stands beside the next one");
+    if (strcmp(offered(tf), "nearest/nearest bilinear/bilinear mod:one/Soft mod:two/two"))
+        rc |= fail("texture_filter offers a mod twice");
+    if (tf->set_str(tf, "mod:") != -1 || tf->set_str(tf, "mod:a:b") != -1) rc |= fail("texture_filter took a mod without a possible id");
+    if (tf->set_str(tf, "nearest") != 0 || s_native_texfilter) rc |= fail("texture_filter does not come back from a mod");
+    o.n = 0;
+    openpete_texture_filter_offers_put(&o);
+    return rc;
+}
+
 /** @brief The texture filter is addressed by name alone: a number, a list or an unknown name is refused and changes nothing. Leaves nearest chosen.
  * @return 0, or the failures' flag. */
 static int texfilter_by_name(void) {
@@ -525,7 +583,7 @@ static int texfilter_by_name(void) {
             rc |= fail("texture_filter took a text that names no filter");
     if (tf->set_str(tf, "nearest") != 0 || s_native_texfilter)
         rc |= fail("texture_filter refused \"nearest\"");
-    return rc;
+    return rc | texfilter_mods(tf);
 }
 
 int main(void) {
@@ -679,6 +737,7 @@ int main(void) {
         }
 
         rc |= texfilter_by_name();
+        rc |= runahead_held_off();
 
         /* The SSAA ladder is a factor TABLE, not a 1<<index mapping: an odd
          * rung has to survive the round trip to the flag's vocabulary. */

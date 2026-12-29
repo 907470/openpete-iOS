@@ -130,7 +130,7 @@ uint32_t openpete_interp_reset_generation(void);
 
 /** @brief Enable or disable capture, the queries and the object table.
  *
- * run.c enables it when --render-fps exceeds the sim rate, under offline
+ * The pacer enables it when --render-fps exceeds the tick rate, under offline
  * capture at two or more presents per tick, and for intermediate
  * screenshots, and re-evaluates it when the render rate changes. Capture
  * also needs a successful openpete_interp_init with a non-empty region

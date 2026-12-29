@@ -111,7 +111,8 @@ is absent, and the load logs a warning naming the `sim_mutative` line to
 write instead.
 
 **`state`, `runahead`.** Both default to undeclared. An enabled code mod
-with `runahead` undeclared disables runahead; with `state` undeclared it
+with `runahead` undeclared holds runahead off while it is enabled, the
+player's setting unchanged; with `state` undeclared it
 refuses rewind and timeline jumps, with a one-shot warning. `runahead =
 "host-fx"` declares [tick](glossary.md#tick)-hook side effects outside guest RAM (sounds,
 files), which the engine suppresses during speculative ticks. `state =
@@ -186,6 +187,69 @@ separately and carries no stability promise.
 
 See [Custom levels](levels.md) and
 [Shaders](shaders.md#declare-a-material-in-the-manifest).
+
+### `[prepare]`
+
+A mod whose sources export `openpete_mod_prepare` (`openpete_mod_prepare.h`)
+turns the player's disc into files once, when the game starts, and reads
+them through [`api->prepared_dir`](reference/api.md#api-prepared_dir) at
+entry. The block names what that step reads; a call for anything it does
+not name is refused and fails the step. The files are made again when one
+of the named inputs changes, at the next start: the step never runs during a
+session. A `config` key changed in the Mods tab takes effect then too, or at once
+when files for its new value are already stored. A block without the export, the export
+without the block, a key that is not in the example below, or a block in a
+manifest whose `api` is below 14 disables the mod.
+
+``` toml
+[prepare]
+version  = 1                           # raise it to make the files again; default 1
+files    = ["src/**", "data/tune.wav"] # files of the mod; default: every file under src/
+config   = ["gems.style"]              # config.toml keys; default none
+discs    = ["spyro-1", "spyro-3"]      # default: the running game's
+required = true                        # false: the mod also enters when the step failed
+verify   = false                       # true: check the files' contents at every start
+```
+
+A name in `discs` is the running game or stands in `requires_games` or
+`optional_games`. The list replaces the default, so a step that also reads the
+running game's disc names that game too. Only `.c` files directly in `src/` are
+compiled.
+
+`files` replaces the default too: with `files = ["data/*.png"]` an edit to a
+source no longer makes the files again. Keep `"src/**"` in the list; the log
+warns when a compiled source matches no pattern. `*` and `?` stand for part of
+one name, `**` for any number of folders.
+
+No pattern matches a name that starts with a dot or ends in `~`, which editors
+use for files of their own (a name that ends in `.c` is matched all the same),
+or a file more than 16 folders deep. `api->file_read` refuses such a path, and a
+pattern that spells one fails the step. `files = ["**"]` takes in `config.toml` and
+`mod.toml`, so that a change of any setting makes the files again.
+
+A mod whose step failed stays off for the session, with every mod that
+depends on it, and its row in the Mods tab says why. When the step runs next
+depends on how it ended:
+
+| The step | It runs again |
+| --- | --- |
+| returned `OPENPETE_MOD_PREPARE_FAILED`, or made a call the manifest does not allow | once an input or the openpete version changes |
+| returned `OPENPETE_MOD_PREPARE_RETRY`, or could not read or write a file | at the next start |
+| was skipped by the player, or the game was closed or Windows shut down while it ran | at the next start |
+| ended the game: it crashed, or the game was ended by force while it ran | once an input or the openpete version changes |
+
+A mod that stays off can also be switched on in the Mods tab: the next start
+then runs the step again, provided that `enabled.txt` lists the mod.
+
+With `required = false` the mod enters without files after a failed step,
+at the start and when a setting is applied, and `prepared_dir` returns NULL.
+Its row in the Mods tab says why. Switching it off and on there makes the next
+start run the step again.
+
+The step has 2 seconds to return once `api->cancelled` says 1, which happens
+when the player skips it or quits. It returns `OPENPETE_MOD_PREPARE_RETRY` then;
+the engine ignores the value. A step that takes longer is given up: its
+next call does not return.
 
 ## config.toml
 

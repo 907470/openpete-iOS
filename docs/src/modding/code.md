@@ -542,8 +542,11 @@ The api's own services. A function table one mod offers others is a
 block of the Mods tab, visible while that overlay shows the tab, repainted
 whenever the mod prints again. `notify` reports an event: a toast in the
 game's gold chrome, shown for a few seconds regardless of any overlay.
-`notify` renders with the game's glyph set (`0-9`, `A-Z`, space, and
-`% / ? + ^ . ' :`; other characters render as a space), wraps a long
+`notify` renders with the game's own font. All three have `0-9`, `A-Z`,
+space, `.`, `-` and `:`; Spyro 1 also has `% / ? '`, and Spyro 2 and
+Spyro 3 have `!` and `,`. A character the font lacks is replaced by a near
+one (`_` by `-`) or left out (an apostrophe, `%`); `# $ * < > @ ^` and
+characters outside ASCII render as a space. It wraps a long
 text at spaces onto at most 10 lines and ends the last line in `...` when
 text remains (or when the text exceeds 255 bytes), coalesces toasts that
 share a key, is rate-limited per mod, and is a no-op on runahead and

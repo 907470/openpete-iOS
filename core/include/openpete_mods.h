@@ -161,6 +161,36 @@ int openpete_mods_prepare(const openpete_options_t* opts,
                           openpete_mods_progress_fn progress,
                           openpete_mods_run_task_fn run_task);
 
+/* The screen openpete_mods_prepare_steps shows and asks. */
+typedef struct openpete_mods_prepare_ui {
+    openpete_mods_progress_fn progress;
+    int  (*quit)(void);            /* the player asked to quit: every step stops */
+    void (*skippable)(int on);     /* a mod's step starts or has ended: offer to skip it */
+    int  (*skipped)(void);         /* the player asked to skip the step that was offered last */
+} openpete_mods_prepare_ui_t;
+
+/** @brief Find or make the files of every boot mod whose manifest has a [prepare] block, before openpete_mods_init.
+ *
+ * Discovers, parses and sorts the mods, which openpete_mods_init then takes
+ * over, looks for each such mod's stored result, and runs the step of those
+ * without one, one at a time, in load order. A mod whose step fails, is
+ * skipped or does not stop when asked is loaded and stays off for the session, with
+ * the mods that need it; its row in openpete_mods_menu_info says why. Without such a mod neither
+ * callback runs. A signal or a closed console during a step cancels it, and
+ * the process then ends here.
+ * @param opts Parsed options.
+ * @param ui The screen, or NULL.
+ * @param run_task Runs the pass, or NULL to run it inline. */
+void openpete_mods_prepare_steps(const openpete_options_t* opts, const openpete_mods_prepare_ui_t* ui,
+                                 openpete_mods_run_task_fn run_task);
+
+/** @brief Report whether the code of a prepare step that was given up still runs.
+ *
+ * Its thread lives until the process ends, which then has to go through
+ * openpete_crash_terminate_now.
+ * @return 1 while it does. */
+int openpete_mods_prepare_abandoned(void);
+
 /** @brief Compile every source mod in the resolved mods root, for the --compile-mods utility mode.
  *
  * Runs before any game is identified and reads no game descriptor. The SDK
@@ -668,6 +698,11 @@ typedef struct {
                            * parked */
     uint32_t reload_addr; /* the parked override's guest address when
                            * reload_deferred is 1 */
+    const char* held;     /* why the mod is loaded but may not enter: its
+                           * prepared files, or a mod it needs, are missing;
+                           * "" for none */
+    const char* without;  /* why the mod runs without its prepared files, which
+                           * its manifest allows; "" for none */
 } openpete_mods_menu_info_t;
 /** @brief Fill the Mods panel row for loaded mod i.
  *
@@ -922,6 +957,24 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick);
  * canonical tick count. The paused game fiber is parked between ticks.
  * @param cpu Live game CPU, for the toggle hook. */
 void openpete_mods_toggle_drain_paused(CPUState* cpu);
+
+struct knob_desc;
+/** @brief Report whether a mod's host-control write is in force on a STRING row, and whose; any thread.
+ *
+ * @param k The row.
+ * @param mod Receives the mod's id.
+ * @param mcap Its size.
+ * @param own Receives the player's own value, which comes back when the mod goes off.
+ * @param ocap Its size.
+ * @return 1 while the row holds a mod's value, else 0 with nothing written. */
+int openpete_mods_hc_set_by(const struct knob_desc* k, char* mod, size_t mcap, char* own, size_t ocap);
+
+/** @brief Put the texture filter table of the choice and the mods as they are in force (openpete_texture_filter.h).
+ *
+ * Runs after everything a tick boundary changed, in the drain of a paused
+ * game, and at the end of openpete_mods_init, ahead of the first pipelines.
+ * Returns at once when nothing that a table depends on was touched. */
+void openpete_mods_filters_boundary(void);
 /** @brief Run the exit pass: every mod's shutdown hook in reverse load order, then close the mod api.
  *
  * Runs once; a later call returns at once. For each mod, last-loaded
@@ -1901,6 +1954,17 @@ const uint32_t* openpete_mods_shader_spv_terrain(int handle, size_t* words);
  * @param words Receives the word count; may be NULL.
  * @return The words, or NULL. */
 const uint32_t* openpete_mods_shader_spv_portal(int handle, size_t* words);
+/** @brief Return whether one profile's module of a material fragment is proven to hand back its texel's alpha unchanged on every path and never to drop the pixel.
+ *
+ * Read from the module the profile binds (mod_spv_alpha.h), prebuilt modules
+ * included. The profiles are separate compiles, so ask for the one bound: a
+ * draw that falls back to the stock profile asks for stock. 0 says "not
+ * proven": the material may leave out a pixel its texel paints, or paint one
+ * its texel leaves out.
+ * @param handle Fragment shader handle.
+ * @param profile 0 stock, 1 terrain, 2 portal, 3 actor.
+ * @return 1 when proven, 0 otherwise, for a handle or profile out of range, and for a profile with no module. */
+int openpete_mods_shader_alpha_kept(int handle, int profile);
 struct openpete_mod_link_member;
 /** @brief Return a material fragment shader's prepared composition member for one profile (mod_mat_link.h).
  *
@@ -1934,6 +1998,14 @@ int openpete_mods_shader_link_resolve(int handle);
  *
  * @param mod_id Owning mod id. */
 void openpete_mods_shader_remove_owner(const char* mod_id);
+/** @brief Return the path of a file that the engine keeps for a shader of a mod, such as its compile log, making the directory it stands in.
+ *
+ * @param mod_dir The mod's directory.
+ * @param path The shader's mod-relative path.
+ * @param suffix What follows the shader's name, such as ".log".
+ * @param out Receives `<mod_dir>/.build/shaders/<path with _ for /><suffix>`.
+ * @param cap Its size. */
+void openpete_mods_shader_cache_path(const char* mod_dir, const char* path, const char* suffix, char* out, size_t cap);
 /** @brief Compute the hot-reload watch key of a mod's shaders/ directory.
  *
  * SHA-256 over the name and content of every `.vert`, `.frag`, `.glsl`,
@@ -2110,43 +2182,103 @@ typedef struct openpete_mod_cdata {
     void**      gpu;
 } openpete_mod_cdata_t;
 
-/* The filtered twins of a material's walked fragment modules
- * (core/mods/mod_twin.h): the same source compiled with the texture filter in,
- * drawn in the module's place while the filter covers model faces. Profiles:
- * a decal material and a combined decal module have the first alone. */
+/* The forms of a fragment stage's modules (core/mods/mod_twin.h): the same
+ * source compiled with a texture filter in, drawn in the module's place while
+ * that filter covers the face. A head stands for the plain modules of a
+ * material, of a combined module set or of one stage of the engine, a record
+ * for their forms under one filter: the engine's bilinear (NULL) or one of a
+ * mod. Profiles: a decal material, a combined decal module and a stage of the
+ * engine have the first alone, and only a mod's filter has a form for the
+ * ground, whose plain module holds the engine's. */
 #define OPENPETE_MOD_TWIN_STOCK    0
 #define OPENPETE_MOD_TWIN_PORTAL   1
 #define OPENPETE_MOD_TWIN_ACTOR    2
-#define OPENPETE_MOD_TWIN_PROFILES 3
-/* A twin record's build. */
-#define OPENPETE_MOD_TWIN_NONE     0   /* nobody asked for it yet */
-#define OPENPETE_MOD_TWIN_BUILDING 1
-#define OPENPETE_MOD_TWIN_READY    2
+#define OPENPETE_MOD_TWIN_TERRAIN  3
+#define OPENPETE_MOD_TWIN_PROFILES 4
+/* A record's build. */
+#define OPENPETE_MOD_FORM_NONE      0   /* nobody asked for it yet, or its modules were let go */
+#define OPENPETE_MOD_FORM_BUILDING  1
+#define OPENPETE_MOD_FORM_READY     2
+#define OPENPETE_MOD_FORM_NO_MEMORY 3   /* memory ran out: it can be claimed again */
+/* What became of one profile. */
+enum {
+    OPENPETE_FORM_WAITS = 0,        /* not built                                                   */
+    OPENPETE_FORM_MADE,             /* there is a module                                           */
+    OPENPETE_FORM_PLAIN,            /* there is nothing to make: the profile has no module, or none with this filter */
+    OPENPETE_FORM_FILTER_REFUSED,   /* a stage of the engine fails with the filter in it: no face can have it */
+    OPENPETE_FORM_PAIR_REFUSED,     /* this material fails with this filter; either draws without the other */
+    OPENPETE_FORM_NO_MEMORY         /* says nothing about either                                   */
+};
 struct openpete_mod_twin;
-/** @brief Return a twin record's build state; a NULL record (a material without twins) is ready.
+struct openpete_mod_form;
+struct openpete_filter;
+/** @brief Return a head's record for a filter, making it on first use.
  *
- * @param t The record, or NULL.
- * @return OPENPETE_MOD_TWIN_NONE, _BUILDING or _READY. */
-int  openpete_mods_twin_state(const struct openpete_mod_twin* t);
-/** @brief Claim a twin record's build: true for the one caller that is to run or queue openpete_mods_twin_build.
+ * Any thread. The record lives as long as its head.
+ * @param t The head, or NULL for a stage without.
+ * @param filter The filter, or NULL for the engine's bilinear.
+ * @param mod The filter's mod id, for log lines; NULL for the engine's.
+ * @param mod_dir The mod's directory, where a stage of the engine has its cache; NULL for the engine's.
+ * @return The record; NULL without a head; one that stays at OPENPETE_MOD_FORM_NO_MEMORY when there is no memory for it. */
+struct openpete_mod_form* openpete_mods_twin_form(struct openpete_mod_twin* t, const struct openpete_filter* filter,
+                                                  const char* mod, const char* mod_dir);
+/** @brief Return the head of a stage of the engine for the filters of mods.
  *
  * Any thread.
- * @param t The record, or NULL.
+ * @param frag_spv The .spv a pipeline's description names as its fragment stage.
+ * @return The head, or NULL for a stage that draws no filtered face, or without memory. */
+struct openpete_mod_twin* openpete_mods_stage_twin(const char* frag_spv);
+/** @brief Return a record's build state; NULL (a stage without forms) is ready.
+ *
+ * @param f The record, or NULL.
+ * @return OPENPETE_MOD_FORM_NONE, _BUILDING, _READY or _NO_MEMORY. */
+int  openpete_mods_form_state(const struct openpete_mod_form* f);
+/** @brief Claim a record's build: true for the one caller that is to run or queue openpete_mods_form_build.
+ *
+ * Any thread. The claim keeps the record alive until the build returns,
+ * whatever becomes of its shader.
+ * @param f The record, or NULL.
  * @return 1 when claimed, 0 when already claimed, built or NULL. */
-int  openpete_mods_twin_claim(struct openpete_mod_twin* t);
-/** @brief Compile a claimed twin record's modules through the shader compile cache and publish them; a profile that fails is logged and has none.
+int  openpete_mods_form_claim(struct openpete_mod_form* f);
+/** @brief Compile a claimed record's modules through the shader compile cache and publish them; a profile that fails is logged and has none.
  *
- * Any thread. The claim keeps the record alive until this returns, whatever
- * becomes of its shader.
- * @param t The record. */
-void openpete_mods_twin_build(struct openpete_mod_twin* t);
-/** @brief Return one profile's filtered module of a built twin record.
+ * Any thread.
+ * @param f The record. */
+void openpete_mods_form_build(struct openpete_mod_form* f);
+/** @brief Return what became of one profile of a record, and so whose failure one is.
  *
- * @param t The record, or NULL.
- * @param profile OPENPETE_MOD_TWIN_STOCK, _PORTAL or _ACTOR.
+ * @param f The record, or NULL.
+ * @param profile OPENPETE_MOD_TWIN_*.
+ * @return OPENPETE_FORM_*. */
+int  openpete_mods_form_outcome(const struct openpete_mod_form* f, int profile);
+/** @brief Return the id that stands for one profile's plain module of a head, for a store of what is made from that module.
+ *
+ * No other module of the process ever has it, one with the same words
+ * included, whose constant tables may differ.
+ * @param t The head, or NULL.
+ * @param profile OPENPETE_MOD_TWIN_*.
+ * @return The id, 0 without a head. */
+uint64_t openpete_mods_twin_stage(const struct openpete_mod_twin* t, int profile);
+/** @brief Return one profile's module of a built record.
+ *
+ * @param f The record, or NULL.
+ * @param profile OPENPETE_MOD_TWIN_*.
  * @param n Receives the word count, 0 for none.
- * @return The words, valid as long as the record's shader, or NULL. */
-const uint32_t* openpete_mods_twin_words(const struct openpete_mod_twin* t, int profile, size_t* n);
+ * @return The words, valid until openpete_mods_forms_trim lets them go or the record's shader is gone; or NULL. */
+const uint32_t* openpete_mods_form_words(const struct openpete_mod_form* f, int profile, size_t* n);
+/** @brief Return whether one profile's form is proven to keep the alpha and drop no pixel, as openpete_mods_shader_alpha_kept.
+ *
+ * @param f The record, or NULL.
+ * @param profile OPENPETE_MOD_TWIN_*.
+ * @return 1 when proven, 0 otherwise and while the record is not built. */
+int openpete_mods_form_alpha_kept(const struct openpete_mod_form* f, int profile);
+/** @brief Free the modules of every record whose filter is not in use; one chosen again is read from the cache.
+ *
+ * On the thread that reads the words, under the registry's read lock. A
+ * record that is being built and one that holds a refusal are left alone.
+ * @param use The filters in use; the engine's always is.
+ * @param n Their count. */
+void openpete_mods_forms_trim(const struct openpete_filter* const* use, int n);
 
 /* Material selectors (declarative and per-instance) - draw-time resolve
  * for the batcher.
@@ -2179,7 +2311,7 @@ typedef struct {
     void** pipeline_actor_slot[OPENPETE_MATERIAL_ACTOR_PIPES];
     /* The moved tables of the stock, portal and actor fragment profiles. */
     openpete_mod_cdata_t frag_cdata, frag_portal_cdata, frag_actor_cdata;
-    struct openpete_mod_twin* twin;   /* the modules' filtered twins, or NULL for a stage without */
+    struct openpete_mod_twin* twin;   /* the head of the modules' forms (openpete_mods_twin_form), or NULL for a stage without */
     const char* owner;
     int   uniform_slot;
     unsigned generation;  /* the material's slot generation: moves when its pipelines are retired */
@@ -2394,6 +2526,10 @@ void openpete_mods_material_chain_sync(void);
  *
  * @return The module id. */
 int  openpete_mods_material_chain_pending(void);
+/** @brief Return whether a combined module set is installed, so that draws go through one.
+ *
+ * @return Nonzero when one is. */
+int  openpete_mods_material_chain_installed(void);
 /** @brief Claim a module set's compile: true for the one caller that is to run or queue openpete_mods_material_chain_compile.
  *
  * Any thread.
@@ -2462,6 +2598,12 @@ int  openpete_mods_material_chain_gpu(int module, int vvar, openpete_mod_materia
  *
  * @return The count. */
 int  openpete_mods_material_chain_modules(void);
+/** @brief Return whether a combined module is proven to keep the alpha and drop no pixel, as openpete_mods_shader_alpha_kept: only when every member of the set does in that profile.
+ *
+ * @param module The module id.
+ * @param profile The chain profile (0 stock, 1 portal, OPENPETE_MATERIAL_CHAIN_TERRAIN, _DECAL), or OPENPETE_MATERIAL_CHAIN_PROFILES for the actor module.
+ * @return 1 when proven, 0 otherwise, for an unknown module, one not compiled yet and a profile with no module. */
+int  openpete_mods_material_chain_alpha_kept(int module, int profile);
 /** @brief Describe one module set's decal-contract module and vertex variant as a decal draw's GPU description.
  *
  * @param module The module id.

@@ -20,6 +20,7 @@
 #include "openpete_keymap.h"
 #include "openpete_paths.h"
 #include "openpete_atomic_file.h"
+#include "openpete_value_words.h"
 #include "openpete_text_bom.h"
 
 #include "../../third_party/tomlc99/toml.h"
@@ -290,15 +291,26 @@ static int toml_scalar_to_string(toml_raw_t raw, char *out, size_t cap,
     return -1;
 }
 
+/** @brief Replace a value's former spelling (openpete_value_words.h) by its present one, in place.
+ *
+ * @param id The knob id the value belongs to.
+ * @param val The value as text.
+ * @param cap Size of `val`. */
+static void present_word(const char *id, char *val, size_t cap) {
+    const char *now = openpete_value_word(id, val);
+    if (now != val) snprintf(val, cap, "%s", now);
+}
+
 /** @brief Whether `v` is an accepted spelling of enum knob `k`.
  *
  * Returns 1 for a knob that is not CFG_ENUM or has no vocabulary, else 1 only
- * when `v` equals a vocabulary entry exactly (case-sensitive). */
+ * when `v` equals a vocabulary entry exactly (case-sensitive) or is one of the
+ * spellings the knob takes beside it. */
 static int enum_ok(const cfg_knob_t *k, const char *v) {
     if (k->type != CFG_ENUM || !k->vocab) return 1;
     for (int i = 0; k->vocab[i]; i++)
         if (!strcmp(k->vocab[i], v)) return 1;
-    return 0;
+    return cfg_enum_beside(k, v);
 }
 
 /** @brief Write the vocabulary of `k` into `out` as `a|b|c`.
@@ -312,6 +324,9 @@ static void enum_vocab_str(const cfg_knob_t *k, char *out, size_t cap) {
         if (i) strncat(out, "|", cap - strlen(out) - 1);
         strncat(out, k->vocab[i], cap - strlen(out) - 1);
     }
+    if (!cfg_enum_beside_name(k)) return;
+    strncat(out, "|", cap - strlen(out) - 1);
+    strncat(out, cfg_enum_beside_name(k), cap - strlen(out) - 1);
 }
 
 /** @brief Whether a bare key's value has the type its knob takes, printing the refusal when not.
@@ -553,6 +568,7 @@ static int harvest_base_row(const toml_table_t *tab, const char *key, int tier,
         is_bool = 0;
     }
     if (legacy_bool_value(key, val, sizeof val, &is_bool, bool_val)) return 0;
+    present_word(key, val, sizeof val);
     if (!base_value_typed(k, val, is_bool, where, key))
         return value_refused(where, key, val);
 
@@ -681,6 +697,7 @@ static int harvest_args_row(const toml_table_t *tab, const char *key, int tier,
         c->valueless = 1;
         return 0;
     }
+    if (k) present_word(k->id, val, sizeof val);
     if (k && !enum_ok(k, val)) {
         char vocab[128];
         enum_vocab_str(k, vocab, sizeof vocab);
@@ -1119,7 +1136,8 @@ static void saved_keys_copy(const toml_table_t *keys) {
  *
  * A renamed key (g_renamed) is stored under its new name with its value
  * translated, so a later save writes the new spelling and not both; each one
- * is counted in `*migrated`.
+ * is counted in `*migrated`. A value's former spelling is stored as its
+ * present one, which the next save writes.
  * @param tab The [saved] table.
  * @param migrated Incremented per renamed key. */
 static void saved_zone_copy(const toml_table_t *tab, int *migrated) {
@@ -1135,6 +1153,7 @@ static void saved_zone_copy(const toml_table_t *tab, int *migrated) {
         if (ren && ren->on)
             snprintf(val, sizeof val, "%s", renamed_truth(val, ib, bv) ? ren->on : ren->off);
         if (ren) { key = ren->new_key; (*migrated)++; }
+        present_word(key, val, sizeof val);
         snprintf(s_saved[s_saved_n].id, CFG_KEY_MAX, "%s", key);
         snprintf(s_saved[s_saved_n].value, CFG_VALUE_MAX, "%s", val);
         s_saved_n++;
@@ -1251,6 +1270,7 @@ static void scan_launch(int argc, char **argv, int typed_from) {
         c->has_value = 1;
         snprintf(c->value, sizeof c->value, "%s",
                  (i + 1 < argc && !token_is_flag(argv[i + 1])) ? argv[i + 1] : "");
+        if (ki >= 0) present_word(cfg_schema(NULL)[ki].id, c->value, sizeof c->value);
     }
 }
 
@@ -2033,7 +2053,7 @@ static void report_layout(FILE *out) {
         { "cards", 0 }, { "states", 1 }, { "logs", 0 },
     };
     static const char *const kData[] = { "library", "mods", "assets", "bk2", "screenshots",
-                                         "bugreports" };
+                                         "bugreports", "prepared" };
     char dir[CFG_PATH_MAX];
     fprintf(out, "  layout: %s\n",
             openpete_paths_portable() ? "portable (next to the exe)" : "per-user directories");

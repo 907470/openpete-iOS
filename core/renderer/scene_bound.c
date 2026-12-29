@@ -3,6 +3,7 @@
  * state. */
 #include "openpete_scene_bound.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -66,6 +67,7 @@ static int same_material(const openpete_bound_face *a, const openpete_bound_face
  * their parents, and its root holds the UV box of the group's halves. */
 typedef struct {
     uint32_t up;        /* the parent entry, itself at a root */
+    uint32_t next;      /* the group's entries in a ring */
     uint8_t  lo[2], hi[2];
 } corner_group;
 
@@ -106,19 +108,22 @@ static void group_join(corner_group *g, uint32_t a, uint32_t b)
     a = group_root(g, a); b = group_root(g, b);
     if (a == b) return;
     g[b].up = a;
+    const uint32_t n = g[a].next;
+    g[a].next = g[b].next;
+    g[b].next = n;
     box_grow(&g[a], &g[b]);
 }
 
 /** @brief Return the UV box of one half.
  * @param f The face.
  * @param half The half.
- * @return A box; its parent is 0. */
+ * @return A box; its links are 0. */
 static corner_group half_box(const openpete_bound_face *f, int half)
 {
     const uint8_t *o = k_half[half];
-    corner_group b = { 0u, { f->u[o[0]], f->v[o[0]] }, { f->u[o[0]], f->v[o[0]] } };
+    corner_group b = { 0u, 0u, { f->u[o[0]], f->v[o[0]] }, { f->u[o[0]], f->v[o[0]] } };
     for (int k = 1; k < 3; k++)
-        box_grow(&b, &(corner_group){ 0u, { f->u[o[k]], f->v[o[k]] }, { f->u[o[k]], f->v[o[k]] } });
+        box_grow(&b, &(corner_group){ 0u, 0u, { f->u[o[k]], f->v[o[k]] }, { f->u[o[k]], f->v[o[k]] } });
     return b;
 }
 
@@ -169,9 +174,223 @@ static void half_words(const openpete_bound_face *f, int half, openpete_bound_ha
             | (f->quad ? k_diag[half] : 0u) << OPENPETE_BOUND_DIAG_SHIFT;
 }
 
+/* ---- a reach of two texels --------------------------------------------------
+ *
+ * A filter of 4x4 texels, or of 5x5 without the corners, names texels up to
+ * two past a half. Past an open edge and in the joint box two texels wider
+ * lie texels of the halves round the corners, and beside a thin or pointed one
+ * also texels no half there draws, which hold another picture. A half where
+ * there is none of these, or none that the bilinear filter does not read as
+ * well, has OPENPETE_BOUND_FAR.
+ *
+ * All of it is exact, in whole numbers, a row of texels at a time: what a
+ * triangle draws of a row, and what a rule lets through, is one run. */
+
+/* The texels lo to hi of a row, none where hi < lo. */
+typedef struct { int lo, hi; } texel_run;
+/* What a bound lets through of a row at a reach of two texels and at one. */
+typedef struct { texel_run wide, tight; } bound_runs;
+
+/* A half with area in UV space: its box, and per edge the normal that points
+ * inside and its product with a point of the edge. */
+typedef struct { int u0, u1, v0, v1, nx[3], ny[3], off[3]; } uv_tri;
+
+/* The half itself and those round its corners, a half as often as it meets a
+ * corner; last is the one that drew the texel asked for last. A half with more
+ * round it than fit stays without OPENPETE_BOUND_FAR, which bounds the work a
+ * half takes whatever the model. */
+enum { FAN_HALVES = 48 };
+typedef struct { int n, last[2]; uv_tri t[FAN_HALVES]; } half_fan;
+
+static _Atomic uint32_t s_far_tested;   /* halves asked, for the unit test */
+
+uint32_t openpete_bound_far_tested(void) { return atomic_load(&s_far_tested); }
+
+/** @brief Read a half as a triangle of UV space.
+ * @param f The half's face.
+ * @param half The half.
+ * @param t Receives it.
+ * @return Nonzero when it has area. */
+static int uv_tri_read(const openpete_bound_face *f, int half, uv_tri *t)
+{
+    const uint8_t *o = k_half[half];
+    const int u[3] = { f->u[o[0]], f->u[o[1]], f->u[o[2]] }, v[3] = { f->v[o[0]], f->v[o[1]], f->v[o[2]] };
+    const int area = (u[1] - u[0]) * (v[2] - v[0]) - (v[1] - v[0]) * (u[2] - u[0]), s = area < 0 ? -1 : 1;
+    const corner_group b = half_box(f, half);
+    t->u0 = b.lo[0]; t->u1 = b.hi[0]; t->v0 = b.lo[1]; t->v1 = b.hi[1];
+    for (int e = 0; e < 3; e++) {
+        const int n = (e + 1) % 3;
+        t->nx[e] = (v[e] - v[n]) * s;
+        t->ny[e] = (u[n] - u[e]) * s;
+        t->off[e] = t->nx[e] * u[e] + t->ny[e] * v[e];
+    }
+    return area != 0;
+}
+
+/** @brief Return a / b rounded down.
+ * @param a The dividend.
+ * @param b The divisor, above 0.
+ * @return The quotient. */
+static inline int floor_div(int a, int b) { return a >= 0 ? a / b : -((b - 1 - a) / b); }
+
+/** @brief Keep of a run the texels x with n * x + c at least 0.
+ * @param r The run, updated.
+ * @param n The factor.
+ * @param c The rest. */
+static inline void run_clip(texel_run *r, int n, int c)
+{
+    if (n > 0) {
+        const int x = -floor_div(c, n);
+        if (x > r->lo) r->lo = x;
+    } else if (n < 0) {
+        const int x = floor_div(c, -n);
+        if (x < r->hi) r->hi = x;
+    } else if (c < 0) {
+        r->hi = r->lo - 1;
+    }
+}
+
+/** @brief Return the texels of a row whose square, grown by some half texels on every side, meets a triangle's inside.
+ * @param t The triangle.
+ * @param y The row.
+ * @param grow How many: 0 for the texels it draws, 3 for those a 4x4 filter names from a point in it.
+ * @return The run. */
+static inline texel_run tri_row(const uv_tri *t, int y, int grow)
+{
+    const int g = (grow + 1) / 2;
+    texel_run r = { t->u0 - g, t->u1 + g - 1 };
+    if (y < t->v0 - g || y > t->v1 + g - 1) return (texel_run){ 0, -1 };
+    for (int e = 0; e < 3; e++) {
+        const int nx = t->nx[e], ny = t->ny[e];
+        run_clip(&r, 2 * nx, nx * (nx > 0 ? 2 + grow : -grow) + ny * (2 * y + (ny > 0 ? 2 + grow : -grow)) - 2 * t->off[e] - 1);
+    }
+    return r;
+}
+
+/** @brief Read a half and the halves round its three corners.
+ * @param f The faces.
+ * @param s The half, twice its face's index plus which half.
+ * @param g The corner groups, all joined.
+ * @param q Receives them, the half itself first.
+ * @return 0 when the half has no area or more lie round it than q holds. */
+static int fan_read(const openpete_bound_face *f, int s, const corner_group *g, half_fan *q)
+{
+    q->n = 1; q->last[0] = q->last[1] = 0;
+    if (!uv_tri_read(&f[s / 2], s % 2, &q->t[0])) return 0;
+    for (int k = 0; k < 3; k++) {
+        const uint32_t own = corner_entry(s / 2, s % 2, k);
+        for (uint32_t i = g[own].next; i != own; i = g[i].next) {
+            if (q->n == FAN_HALVES) return 0;
+            q->n += uv_tri_read(&f[i / 6], (int)(i / 3 % 2), &q->t[q->n]);
+        }
+    }
+    return 1;
+}
+
+/** @brief Return whether every texel of a run lies in a second run or is drawn by a half of the fan.
+ * @param r The run.
+ * @param tight The second run.
+ * @param y Their row.
+ * @param q The fan; its last is updated.
+ * @return Nonzero when it is. */
+static inline int run_drawn(texel_run r, texel_run tight, int y, half_fan *q)
+{
+    for (int miss = 0; r.lo <= r.hi && miss < q->n;) {
+        if (r.lo >= tight.lo && r.lo <= tight.hi) {
+            r.lo = tight.hi + 1;
+            continue;
+        }
+        int *last = &q->last[r.lo > tight.hi];
+        const uv_tri *t = &q->t[*last];
+        if (r.lo >= t->u0 && r.lo < t->u1 && y >= t->v0 && y < t->v1) {
+            const texel_run d = tri_row(t, y, 0);
+            if (r.lo >= d.lo && r.lo <= d.hi) {
+                r.lo = d.hi + 1;
+                miss = 0;
+                continue;
+            }
+        }
+        miss++;
+        *last = *last + 1 < q->n ? *last + 1 : 0;
+    }
+    return r.lo > r.hi;
+}
+
+/** @brief Return the texels of a row a half's bound lets through at a reach of two texels and at one, those the half draws itself aside.
+ *
+ * At one a texel past an open edge counts where the square of two texels
+ * round its centre still meets the edge's inside: these are the texels a
+ * bilinear tap can name. At two an open edge asks nothing.
+ * @param t The half.
+ * @param w1 Word 1 of its bound.
+ * @param y The row.
+ * @return The two runs; the narrow one lies in the wide one. */
+static inline bound_runs bound_row(const uv_tri *t, uint32_t w1, int y)
+{
+    const uint32_t past = w1 >> OPENPETE_BOUND_PAST_SHIFT;
+    const int u0 = past & 1u, u1 = past >> 1 & 1u, v0 = past >> 2 & 1u, v1 = past >> 3 & 1u;
+    bound_runs r = { { t->u0 - 2 * u0, t->u1 + 2 * u1 - 1 }, { t->u0 - u0, t->u1 + u1 - 1 } };
+    if (y < t->v0 - 2 * v0 || y > t->v1 + 2 * v1 - 1) return (bound_runs){ { 0, -1 }, { 0, -1 } };
+    for (int e = 0; e < 3; e++) {
+        const int nx = t->nx[e], ny = t->ny[e], centre = nx + ny * (2 * y + 1) - 2 * t->off[e];
+        if (w1 >> (OPENPETE_BOUND_MASK_SHIFT + (unsigned)e) & 1u) {
+            run_clip(&r.tight, 2 * nx, centre + 2 * (abs(nx) + abs(ny)) - 1);
+        } else {
+            run_clip(&r.wide, 2 * nx, centre);
+            run_clip(&r.tight, 2 * nx, centre);
+        }
+    }
+    if (y < t->v0 - v0 || y > t->v1 + v1 - 1) r.tight = (texel_run){ 0, -1 };
+    return r;
+}
+
+/** @brief Cut a run to the texels a 5x5 filter without its corners names from points inside a half.
+ * @param r The run.
+ * @param t The half.
+ * @param y The row.
+ * @return What is left. */
+static texel_run run_named_5x5(texel_run r, const uv_tri *t, int y)
+{
+    texel_run n = { INT_MAX, INT_MIN };
+    for (int d = -2; d <= 2; d++) {
+        const texel_run o = tri_row(t, y + d, 0);
+        const int side = d == -2 || d == 2 ? 1 : 2;
+        if (o.lo > o.hi) continue;
+        if (o.lo - side < n.lo) n.lo = o.lo - side;
+        if (o.hi + side > n.hi) n.hi = o.hi + side;
+    }
+    return (texel_run){ n.lo > r.lo ? n.lo : r.lo, n.hi < r.hi ? n.hi : r.hi };
+}
+
+/** @brief Return whether a filter that reaches two texels may go its full way on a half.
+ * @param f The faces.
+ * @param s The half, twice its face's index plus which half.
+ * @param w1 Word 1 of its bound, edges and sides set.
+ * @param g The corner groups, all joined.
+ * @return OPENPETE_BOUND_FAR when each texel it can then read is one the half
+ *         draws, one a half round its corners draws, or one it reads at the
+ *         reach of one texel; else 0. */
+static uint32_t half_far(const openpete_bound_face *f, int s, uint32_t w1, const corner_group *g)
+{
+    half_fan q;
+    atomic_fetch_add_explicit(&s_far_tested, 1u, memory_order_relaxed);
+    if ((w1 >> OPENPETE_BOUND_MASK_SHIFT & 7u) == 0u) return OPENPETE_BOUND_FAR;
+    if (!fan_read(f, s, g, &q)) return 0u;
+    const uv_tri *t = &q.t[0];
+    for (int y = t->v0 - 2; y < t->v1 + 2; y++) {
+        const bound_runs r = bound_row(t, w1, y);
+        if (run_drawn(r.wide, r.tight, y, &q)) continue;
+        /* Some of the row is nobody's: does a filter name it from inside the half? */
+        const texel_run n = tri_row(t, y, 3);
+        const texel_run named = { n.lo > r.wide.lo ? n.lo : r.wide.lo, n.hi < r.wide.hi ? n.hi : r.wide.hi };
+        if (!run_drawn(named, r.tight, y, &q) || !run_drawn(run_named_5x5(r.wide, t, y), r.tight, y, &q)) return 0u;
+    }
+    return OPENPETE_BOUND_FAR;
+}
+
 static void dump_register(const openpete_bound_face *f, int n, openpete_bound_pair *out);
 
-int openpete_bound_build(const openpete_bound_face *f, int n, openpete_bound_pair *out)
+int openpete_bound_build(const openpete_bound_face *f, int n, int reach, openpete_bound_pair *out)
 {
     for (int s = 0; s < n * 2; s++) half_words(&f[s / 2], s % 2, &out[s / 2].h[s % 2]);
     if (openpete_bound_dump_armed()) dump_register(f, n, out);
@@ -181,7 +400,7 @@ int openpete_bound_build(const openpete_bound_face *f, int n, openpete_bound_pai
     bound_edge *ed = calloc((size_t)n * 6u + 1u, sizeof *ed);
     corner_group *g = calloc((size_t)n * 6u + 1u, sizeof *g);
     if (!head || !ed || !g) { free(head); free(ed); free(g); return 0; }
-    for (int s = 0; s < n * 6; s++) { g[s] = half_box(&f[s / 6], s / 3 % 2); g[s].up = (uint32_t)s; }
+    for (int s = 0; s < n * 6; s++) { g[s] = half_box(&f[s / 6], s / 3 % 2); g[s].up = g[s].next = (uint32_t)s; }
     uint32_t ne = 0;
     for (int s = 0; s < n * 6; s++) {
         const int i = s / 6, h = s / 3 % 2, e = s % 3;
@@ -200,7 +419,9 @@ int openpete_bound_build(const openpete_bound_face *f, int n, openpete_bound_pai
     }
     for (int s = 0; s < n * 2; s++) {
         uint32_t *w = &out[s / 2].h[s % 2].w[1];
-        if (*w) *w |= sides_past(&f[s / 2], s / 2, s % 2, g) << OPENPETE_BOUND_PAST_SHIFT;
+        if (!*w) continue;
+        *w |= sides_past(&f[s / 2], s / 2, s % 2, g) << OPENPETE_BOUND_PAST_SHIFT;
+        if (reach > 1) *w |= half_far(f, s, *w, g);
     }
     free(head);
     free(ed);
@@ -229,6 +450,7 @@ static void sb_unlock(void) OP_RELEASE_CAP(s_sb_lock) OP_NO_THREAD_SAFETY_ANALYS
 typedef struct bound_entry {
     struct bound_entry *next;
     uint32_t addr, pass;  /* the model, and the last pass that returned it */
+    int      reach;       /* what the pairs were built for; 0 when the build ran out of memory, and no search returns them */
     size_t   len;
     const uint8_t *key;   /* past the pairs, in this allocation */
     openpete_bound_pair pair[];
@@ -263,25 +485,25 @@ void openpete_bound_store_pass(void)
     sb_unlock();
 }
 
-const openpete_bound_pair *openpete_bound_store_find(uint32_t addr, const void *key, size_t len)
+const openpete_bound_pair *openpete_bound_store_find(uint32_t addr, const void *key, size_t len, int reach)
 {
     sb_lock();
     bound_entry *e = s_store.bucket[store_bucket(addr)];
-    while (e && (e->addr != addr || e->len != len || memcmp(e->key, key, len) != 0)) e = e->next;
+    while (e && (e->addr != addr || e->len != len || e->reach < reach || memcmp(e->key, key, len) != 0)) e = e->next;
     if (e) e->pass = s_store.pass;
     sb_unlock();
     return e ? e->pair : NULL;
 }
 
 const openpete_bound_pair *openpete_bound_store_add(uint32_t addr, const void *key, size_t len,
-                                                    const openpete_bound_face *f, int n)
+                                                    const openpete_bound_face *f, int n, int reach)
 {
     const size_t pairs = sizeof(openpete_bound_pair) * (size_t)(n > 0 ? n : 1);
     bound_entry *e = malloc(sizeof *e + pairs + len);
     if (!e) return NULL;
     e->addr = addr; e->len = len;
     e->key = memcpy((uint8_t *)e->pair + pairs, key, len);
-    openpete_bound_build(f, n, e->pair);
+    e->reach = openpete_bound_build(f, n, reach, e->pair) ? reach : 0;
     const int b = store_bucket(addr);
     sb_lock();
     store_drop(b, 0, addr);
@@ -303,7 +525,9 @@ int openpete_bound_store_count(void)
 
 int openpete_bound_wanted(void)
 {
-    return rhi_tex_filter_models_wanted() || openpete_kept_world_draw() || openpete_bound_dump_armed();
+    const int reach = rhi_tex_filter_models_wanted();
+    if (reach > 0) return reach;
+    return openpete_kept_world_draw() || openpete_bound_dump_armed();
 }
 
 /* ---- the bound dump ------------------------------------------------------- */

@@ -31,6 +31,28 @@ enum {
     STATE_OP_SUPERSEDED = 3,   /* a waiting load whose state a later save wrote over */
 };
 
+/* A player's save and load requests between two collections, by key and
+ * from the dev overlay. */
+enum { STATE_REQ_SAVE = 1, STATE_REQ_LOAD = 2 };
+
+/** @brief Name the operation one collection's requests ask for.
+ *
+ * A save and a load of the active slot asked for together leave no right
+ * order: the save first loses the state the load was for, the load first
+ * loses the moment the save was for, and a load that has to wait for its
+ * park site lets the save pass it. Neither runs.
+ * @param req The STATE_REQ_* bits of the keys and the overlay.
+ * @param op Receives the operation when there is one.
+ * @return 1 for one operation, 0 for none, -1 for a save and a load. */
+int state_req_op(int req, state_op_kind* op);
+
+/** @brief Return the notification of a slot request's outcome.
+ * @param kind The operation.
+ * @param rc Its outcome, STATE_OP_SITE for a load that goes on waiting.
+ * @param present Nonzero when the slot's file exists.
+ * @return A printf format that takes the slot number, or NULL for a request no player made. */
+const char* state_op_notice(state_op_kind kind, int rc, int present);
+
 /** @brief Report whether a request loads a state. */
 static inline int state_op_is_load(const state_op_t* op) {
     return op->kind == STATE_OP_LOAD_SLOT || op->kind == STATE_OP_LOAD_FILE;

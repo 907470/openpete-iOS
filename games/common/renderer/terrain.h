@@ -256,6 +256,14 @@ typedef struct { int16_t sec; uint8_t pass; uint16_t face; } terrain_snap_fkey;
 int  terrain_snap_capture_listed(const terrain_snap_box* b, int nb, const uint64_t walk[2],
                                  const terrain_snap_fkey* fk, int nfk, const terrain_snap_tri** out,
                                  terrain_snap_census* cen) OP_REQUIRES_SHARED(sim);
+/** @brief terrain_snap_capture_listed for the drawn see-through triangles instead of the opaque ones, with no box that takes the full walk.
+ * @param b The box.
+ * @param fk The listed faces.
+ * @param nfk Their count.
+ * @param out Receives the triangles, valid until the next capture. Sectors the last build walked add those of faces that are not listed.
+ * @return The triangle count, or -1 when terrain_snap_ready does not hold. */
+int  terrain_snap_capture_clear(const terrain_snap_box* b, const terrain_snap_fkey* fk, int nfk,
+                                const terrain_snap_tri** out) OP_REQUIRES(sim);
 
 /* A walk verdict of one terrain face: dropped (a gate or the back-face cull
  * removed it, or its pass or sector did not run), drawn flat, or drawn on
@@ -295,6 +303,20 @@ unsigned terrain_snap_build(void);
  * @param out Receives the faces, valid until the next call.
  * @return The face count, or -1 when terrain_snap_ready does not hold. */
 int  terrain_snap_faces(const float (*wb)[6], int nb, const terrain_snap_face** out) OP_REQUIRES_SHARED(sim);
+/* A face as ground: opaque, see-through and standing still but for keyframes
+ * (ice, glass, still water), or see-through in a sector the game's wave model
+ * moves (water). */
+enum { TERRAIN_GROUND_OPAQUE = 0, TERRAIN_GROUND_CLEAR = 1, TERRAIN_GROUND_WAVES = 2 };
+/** @brief Whether a sector the last build found visible holds a TERRAIN_GROUND_CLEAR face and its bounding sphere meets a world box: whether terrain_snap_faces can list such a face there.
+ * @param wb The box, full-world units: x0, y0, z0, x1, y1, z1.
+ * @return 1 when one does, else 0; 0 when terrain_snap_ready does not hold. */
+int  terrain_snap_clear_near(const float wb[6]) OP_REQUIRES_SHARED(sim);
+/** @brief Read the corners of a face terrain_snap_faces listed.
+ * @param f The face.
+ * @param w Receives its corners in full-world units, at the build's vertex-animation phase; a quad's triangles are 0 1 3 and 1 2 3.
+ * @param kind Receives its TERRAIN_GROUND_*.
+ * @return The corner count, 3 or 4, or 0 when the build does not hold the face. */
+int  terrain_snap_face_corners(const terrain_snap_face* f, double w[4][3], int* kind) OP_REQUIRES_SHARED(sim);
 /** @brief The walk verdict of one terrain face under the last build's camera: the walk's own gate chain (tn_face_classify, tn_face_gate) over the face's corners projected by the build's camera.
  *
  * A sector the build did not find visible, a pass that does not run for it

@@ -24,7 +24,7 @@
  * builtins, header names and fields reached after `.`.
  *
  * Depends on mod_glsl.c (glslang), mod_spv_reflect.c, mod_spv_cdata.c and
- * the SHA-256 helper; no GPU, no loader. mod_shader.c prepares members at
+ * mod_spv_alpha.c and the SHA-256 helper; no GPU, no loader. mod_shader.c prepares members at
  * registration; the mod_material_link test builds modules from the census
  * shaders and fixtures. */
 #ifndef OPENPETE_MOD_MAT_LINK_H
@@ -112,6 +112,7 @@ typedef struct {
     openpete_mod_spv_cdata_t cdata;   /* the moved constant tables                  */
     int       cases;      /* distinct members: the switch's case ids 0..cases-1     */
     int       kills;      /* refused: the dispatcher reaches a discard              */
+    int       alpha_kept; /* proven: every member keeps the alpha and drops no pixel (mod_spv_alpha.h) */
     char      log[512];   /* the failure, when the build failed                     */
 } openpete_mod_link_module_t;
 
@@ -267,6 +268,27 @@ int openpete_mod_link_build_compile(openpete_mod_link_ctx_t* ctx, int contract, 
  * @param words Its word count.
  * @return 1 when refused, 0 otherwise. */
 int openpete_mod_link_discard_refused(int api_pin, const uint32_t* spv, size_t words);
+
+/** @brief Return whether a word is GLSL's own: a keyword, a reserved word, or the name of a builtin type or function.
+ *
+ * @param ctx The link context.
+ * @param s The word, not NUL-terminated.
+ * @param len Its length.
+ * @return 1 when it is, 0 otherwise. */
+int openpete_mod_link_glsl_name(const openpete_mod_link_ctx_t* ctx, const char* s, size_t len);
+
+/** @brief Prefix every identifier of a text that holds no interface block, so that the text can stand in one module with others.
+ *
+ * GLSL's own words, `gl_` names, the names in @p keep, struct member names
+ * and whatever stands after `.` stay as they are. White space and line
+ * breaks stay too, so every line keeps its number.
+ * @param ctx The link context; its names of GLSL alone are read.
+ * @param text The text, without comments, directives and macros.
+ * @param prefix What each prefixed identifier begins with.
+ * @param keep Names left as they are, separated by spaces.
+ * @return The malloc'd text, or NULL on allocation failure. */
+char* openpete_mod_link_prefix(const openpete_mod_link_ctx_t* ctx, const char* text, const char* prefix,
+                               const char* keep);
 
 /** @brief Free a prepared member's text; the struct itself is the caller's.
  *

@@ -242,6 +242,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:launcher.cpp@aN@F@job_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the job_main thread entry binds launcher */ \
     ROW("c:launcher.cpp@aN@F@scan_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the scan_main thread entry binds launcher */ \
     ROW("c:launcher.cpp@aN@F@task_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the task_main thread entry binds launcher */ \
+    ROW("c:launcher_return.cpp@aN@F@exit_deadline_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the thread that ends the process beside a prepare step binds launcher */ \
     ROW("c:log_file.c@F@pump_entry", "arg:_beginthreadex|arg:pthread_create", "logpump") /* thread-roles: the pump_entry thread entry binds logpump */ \
     ROW("c:mod_prepare.c@F@prep_worker_main", "arg:SDL_CreateThreadRuntime", "modprep") /* thread-roles: the mod prepare worker thread entry binds modprep */ \
     ROW("c:music_override.c@F@mo_worker", "arg:SDL_CreateThreadRuntime", "music") /* thread-roles: the mo_worker thread entry binds music */ \
@@ -254,6 +255,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:mod_hostctl_save_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the host-control unit test stands in for the host loop's drain thread */ \
     ROW("c:psxtrace_schedule_test.c@F@run_spu_transfer_case", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which polls the SPU transfer */ \
     ROW("c:cdrom_replay_test.c@F@run_streams", "direct:", "sim") /* thread-roles: the drive replay's unit test stands in for the sim thread, which starts the streams */ \
+    ROW("c:runahead_arm_test.c@F@run_cases", "direct:", "sim") /* thread-roles: the runahead arming's unit test stands in for the sim thread, whose loop arms it */ \
+    ROW("c:shadow_ground_test.c@F@run_cases", "direct:", "sim") /* thread-roles: the shadow ground's unit test stands in for the sim thread, which feeds the scene */ \
     ROW("c:knob_queue_test.c@F@drain_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the knob request queue's unit test stands in for the host loop's drain thread */ \
     ROW("c:record.c@F@rec_thread_main", "arg:SDL_CreateThreadRuntime", "record") /* thread-roles: the rec_thread_main thread entry binds record */ \
     ROW("c:rhi_vulkan.c@F@pcache_save_worker", "arg:SDL_CreateThreadRuntime|direct:", "pcache") /* thread-roles: the pcache_save_worker thread entry binds pcache */ \
@@ -442,6 +445,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:mod_shader.c@F@failed_unlock") /* thread-roles: releases s_failed_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:mod_prepare.c@F@wk_lock") /* thread-roles: acquires s_wk_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_prepare.c@F@wk_unlock") /* thread-roles: releases s_wk_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:mod_prepare_store.cpp@aN@F@store_lock#") /* thread-roles: acquires s_store_lock through SDL_LockMutex */ \
+    ACCESSOR("c:mod_prepare_store.cpp@aN@F@store_unlock#") /* thread-roles: releases s_store_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:mod_link_prefetch.c@F@pf_lock") /* thread-roles: acquires s_pf_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_link_prefetch.c@F@pf_unlock") /* thread-roles: releases s_pf_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:host_rumble.c@F@mod_owner_lock") /* thread-roles: acquires s_mod_owner_lock by spinning on s_mod_owner_busy */ \
@@ -464,6 +469,17 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:freecam.c@F@pose_unlock") /* thread-roles: releases s_pose_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:nr_hdfold.c@F@hdf_lock") /* thread-roles: acquires s_hdf_lock through SDL_LockMutex */ \
     ACCESSOR("c:nr_hdfold.c@F@hdf_unlock") /* thread-roles: releases s_hdf_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:texture_filter_choice.c@F@choice_lock") /* thread-roles: acquires s_choice_lock by spinning on s_choice_busy */ \
+    ACCESSOR("c:texture_filter_choice.c@F@choice_unlock") /* thread-roles: releases s_choice_lock by clearing s_choice_busy */ \
+    ACCESSOR("c:mod_filter_state.c@F@lock") /* thread-roles: acquires s_lock by spinning on s_busy */ \
+    ACCESSOR("c:mod_filter_state.c@F@unlock") /* thread-roles: releases s_lock by clearing s_busy */ \
+    ACCESSOR("c:mod_filter_store.c@F@store_lock") /* thread-roles: acquires s_store_lock by spinning on s_store_busy */ \
+    ACCESSOR("c:mod_filter_store.c@F@store_unlock") /* thread-roles: releases s_store_lock by clearing s_store_busy */ \
+    ACCESSOR("c:mod_filter_mark.c@F@mark_lock") /* thread-roles: acquires s_mark_lock by locking s_mark_mx */ \
+    ACCESSOR("c:mod_filter_mark.c@F@mark_unlock") /* thread-roles: releases s_mark_lock by unlocking s_mark_mx */ \
+    ACCESSOR("c:mod_filter_mark.c@F@file_lock") /* thread-roles: acquires s_file_lock by locking s_file_mx */ \
+    ACCESSOR("c:mod_filter_mark.c@F@file_unlock") /* thread-roles: releases s_file_lock by unlocking s_file_mx */ \
+    ACCESSOR("c:@F@openpete_mod_filter_mark_tick") /* thread-roles: holds s_file_lock over update() when SDL_TryLockMutex gives it s_file_mx, and returns without it */ \
     ACCESSOR("c:launcher_update.cpp@aN@F@up_lock#") /* thread-roles: acquires s_up_lock through SDL_LockMutex */ \
     ACCESSOR("c:launcher_update.cpp@aN@F@up_unlock#") /* thread-roles: releases s_up_lock through SDL_UnlockMutex */
 

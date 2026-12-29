@@ -47,8 +47,8 @@
 #   - the log names the row's game, the leg's own game module, the row's
 #     movie, a level taken when one was asked for, and exactly the mods the
 #     row names;
-#   - each image lies in the leg's own directory, has the row's window size
-#     and stands under the trace line of its own present; the images are
+#   - each image lies in the leg's own directory, has the row's window size, or
+#     its resized= one, and stands under the trace line of its own present; the images are
 #     <count> presents in a row, and no file serves both legs.
 # Before any row runs, the whole manifest is read: an unknown token or
 # variable, a wrong value, a differs= that names no row above it, or a
@@ -67,6 +67,9 @@
 #   arm=direct|ssaa|base|base-ssaa|psycross  the compose arm of every dumped present
 #   shows=scene|vram-fb|psycross-ref         what every dumped present shows
 #   wide          the live layout widens above 1 ([render-res] why=exit wf=)
+#   resized=WxH   the images have that size, not --window's, and the swapchain
+#                 was made again (OPENPETE_RESIZE_AT_VBL): the presents from
+#                 the first VBL on are compared, those of the resize before it not
 #   cache         every dumped present draws retained terrain sectors, as many
 #                 in either leg
 #   precompile    the boot precompile installed pipelines
@@ -131,14 +134,19 @@
 #   empty_base: The --resolution arms draw nothing for an empty scene.
 #   history_composite: The COMPOSITE postfx point leaves the last-present image as the SCENE point wrote it.
 #   postfx_no_depth: A filter reads its own input where the opaque depth belongs.
+#   load_clears: The pass that resumes the window image clears it, which is valid use of the API: the filtered scene is lost under the HUD.
+#   resize_layout_kept: The scene's mapping stays the first window size's.
+#   resize_ssaa_kept: The supersampled target keeps the size of the first window.
+# The faults of a barrier, a layout or an object's life are refused by the
+# validation layer: tests/harness/check_vk_validation.sh lists them.
 # The engagement tokens and the eager counts are proven on synthetic legs by
 # tests/harness/test_live_present_judge.py. The faults of the eager leg are
 # planted on Spyro 1 alone.
 #
 # Not claimed: the place of the mod HUD in the PsyCross arm, where no mod
 # text is laid out, so nothing can show it; the --record, thumbnail and
-# player-screenshot tail; the dev overlay; a resize; a held scene; and any
-# image under eager presentation.
+# player-screenshot tail; the dev overlay; the presents while a resize settles;
+# a held scene; and any image under eager presentation.
 #
 # Comparing vertex buffers between two runs: the sy field of the packed depth
 # pre-pass vertices can differ between two runs of one build. rv_drain finds a

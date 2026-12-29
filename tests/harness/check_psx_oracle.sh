@@ -180,6 +180,9 @@ source scripts/lib/oracle_inputs.sh
 # place, and a flag appended to the wrong one is a silent miss.
 # (scripts/fences/rumble_guard.py enforces this.)
 export OPENPETE_VIBRATION=0
+# OpenAL's own null device, which every machine can open: a sound device that
+# does not open is then an error of the run like any other.
+export ALSOFT_DRIVERS=null
 # A failed thread-role check (openpete_thread_roles.h) aborts the run, so a
 # role or seal violation on a gated path fails the gate instead of a log line.
 export OPENPETE_THREAD_ROLE_FATAL=1
@@ -270,7 +273,7 @@ CONF="${RECIPE:-games/$GAME/oracle.conf}"
 [[ -f "$CONF" ]] || wrong "no recipe: $CONF"
 CAPTURE_RECIPE=()
 [[ -n "$RECIPE" ]] && CAPTURE_RECIPE=(--recipe "$RECIPE")
-GOLDEN=""; REPLAY=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; REFERENCE=earlier; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
+GOLDEN=""; REPLAY=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; EXIT_LIMIT=120; REFERENCE=earlier; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
@@ -519,7 +522,7 @@ VERDICT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-run.XXXXXX")"
 LOG="$VERDICT_DIR/run.log"
 # The temporary log and the card scratch copy go with the run.
 _oracle_cleanup() {
-    [[ -z "${OPENPETE_ORACLE_LOG:-}" || ! -f "$LOG" ]] || cp "$LOG" "$OPENPETE_ORACLE_LOG" || true
+    [[ -z "${OPENPETE_ORACLE_LOG:-}" || ! -f "$LOG" ]] || cp "$LOG" "$OPENPETE_ORACLE_LOG" || echo "[psx-oracle] the log could not be copied to $OPENPETE_ORACLE_LOG" >&2
     [[ -z "$CARD_DIR" ]] || rm -rf "${CARD_DIR:?}"
     [[ -z "$VERDICT_DIR" ]] || rm -rf "${VERDICT_DIR:?}"
     op_scratch_cards_cleanup
@@ -571,9 +574,9 @@ set +e
 # A forwarded --mods-dir is a mod run by intent (the modtest harness and
 # check_mods.sh gate mods against the oracle): the fixture's enabled.txt
 # then selects the mods, as it does outside the gate.
-MODS_OFF=(--mods "")
+MODS_OFF=(--mods "") MODS_GIVEN=0
 for _a in "${PASSTHRU[@]}"; do
-    [[ $_a == --mods-dir || $_a == --mods-dir=* ]] && MODS_OFF=()
+    [[ $_a == --mods-dir || $_a == --mods-dir=* ]] && MODS_OFF=() MODS_GIVEN=1
 done
 # A Windows exe gets every OPENPETE_* variable now set, as the Linux child
 # inherits them: the sandbox, card directory and thread-role report through
@@ -623,11 +626,16 @@ if (( WIN_EXE )); then
 fi
 # The run and its tee are one background job the script waits on, so a
 # TERM, INT or HUP to the script stops them (scripts/lib/own_children.sh);
-# pipefail makes the job's status the binary's. The CR of a Windows exe's
-# CRLF line ends is dropped, so every log match below reads the same text.
+# its status is the binary's. The CR of a Windows exe's CRLF line ends is
+# dropped, so every log match below reads the same text. A run that says its
+# end and is still there EXIT_LIMIT seconds later is stopped and made once
+# more, on the card it began with; the verdict says so, and a second one
+# is a FAIL.
 # --input-lock 1 sits before PASSTHRU: a connected pad never reaches the
 # guest pad buffer, and a forwarded `-- --input-lock 0` still wins.
-op_own_run bash -c 'set -o pipefail; log="$1"; shift; "$@" 2>&1 | tr -d "\r" | tee "$log"' _ "$LOG" \
+[[ -z "$CARD_DIR" ]] || cp "$CARD_DIR/card1.mcr" "$VERDICT_DIR/card1.before"
+for _try in 1 2; do
+op_own_run python3 tools/run_to_its_end.py "$LOG" "$EXIT_LIMIT" \
     "${OP_XVFB[@]}" "${LAUNCH_ENV[@]}" "$BIN" "${MODE[@]}" \
     --no-config \
     "${MODS_OFF[@]}" \
@@ -638,6 +646,11 @@ op_own_run bash -c 'set -o pipefail; log="$1"; shift; "$@" 2>&1 | tr -d "\r" | t
     "${EXTRA[@]}" \
     "${PASSTHRU[@]}"
 rc=$?
+(( _try == 1 )) && grep -aq '^\[psx-oracle\] stopped: ' "$LOG" || break
+echo "[psx-oracle] the run hung at its exit; it is made once more"
+WITH+=("a second try, the first hung at its exit")
+[[ -z "$CARD_DIR" ]] || cp "$VERDICT_DIR/card1.before" "$CARD_DIR/card1.mcr"
+done
 
 set -e
 
@@ -700,7 +713,7 @@ python3 tools/oracle_verdict.py expect "$VERDICT_DIR/expect.json" \
     records="$RECORDS" truncate="$TRUNCATE" reach="$_reach" exit_code="$rc" binary="$(sha256sum < "$BIN" | cut -c1-64)" module="$MODULE" module_ran="$MODULE_RAN" disc="$_disc" \
     gte=1 tolerated="$TOLERATED" \
     clock="$(is "$CLOCK")" replay="$_replay" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
-    windowed="$(is "$WINDOWED")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
+    windowed="$(is "$WINDOWED")" mods="$(is "$MODS_GIVEN")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
     native_feed="$_native" terrain_cache="$_cache" sector_filled="$_filled" \
     runahead="$_runahead" scan_watch="$SCAN_WATCH" ident_audit="$(is "${OPENPETE_IDENT_AUDIT:-}")" \
     card_left="$_card_left" card_reference="$_card_reference" \

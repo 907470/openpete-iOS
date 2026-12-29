@@ -318,6 +318,7 @@ row_save_ref() {
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
     (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
+    (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$ROW" "$GAME" "$SAVE_NAME" "$SAVE_SECTORS" <<'PY'
@@ -385,6 +386,7 @@ row_format_ref() {
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
     (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
+    (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$ROW" "$GAME" "$CLOCK" <<'PY'
@@ -458,6 +460,7 @@ row_full_save_ref() {
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
     (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
+    (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$CARD1_FIXTURE" "$rc" "$ROW" "$GAME" <<'PY'
@@ -542,6 +545,7 @@ row_load_ref() {
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
     (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
+    (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_FIXTURE" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_FIXTURE" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$GAME" "$SAVE_NAME" "$ROW" <<'PY'

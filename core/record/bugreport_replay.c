@@ -1611,7 +1611,7 @@ static int rp_admit_rom(const openpete_options_t* opts)
     return 0;
 }
 
-/** @brief Verify the anchor's identity by recomputing it from the manifest's stamps and admit it when it is not this build's.
+/** @brief Verify the anchor's identity by recomputing it from the manifest's stamps, in either form, and admit it when it is not this build's.
  * @return 0, or -1 (refused). */
 static int rp_admit_ident(void)
 {
@@ -1626,16 +1626,18 @@ static int rp_admit_ident(void)
     }
     free(d);
     const openpete_recomp_module* m = openpete_recomp_module_get();
-    (void)openpete_state_ident_from_terms(m ? m->codegen_stamp : NULL, m ? m->rom_sha256 : NULL, mine,
-                                          sizeof mine);
+    (void)openpete_state_ident_from_rom(m ? m->rom_sha256 : NULL, mine, sizeof mine);
     if (!strcmp(have, mine)) return 0;
     /* The manifest writes a missing stamp as "", the identity hashed "?". */
     const char* cg = j_s(&R.man, "codegen_stamp");
     const char* rom = j_s(&R.man, "rom_stamp");
-    for (int v = 0; v < 4; v++) {
+    /* v 0..3: the form naming the codegen stamp; 4 and 6: the current one. */
+    for (int v = 0; v < 7; v++) {
         char want[80];
-        (void)openpete_state_ident_from_terms((v & 1) && !*cg ? NULL : cg, (v & 2) && !*rom ? NULL : rom,
-                                              want, sizeof want);
+        const char* c = (v & 1) && !*cg ? NULL : cg;
+        const char* r = (v & 2) && !*rom ? NULL : rom;
+        (void)(v < 4 ? openpete_state_ident_from_terms(c, r, want, sizeof want)
+                     : openpete_state_ident_from_rom(r, want, sizeof want));
         if (strcmp(have, want) != 0) continue;
         (void)openpete_state_admit_ident(have);
         return 0;

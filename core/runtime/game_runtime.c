@@ -10,7 +10,7 @@
 #include "openpete_fiber.h"
 #include "openpete_native_render.h"   /* openpete_native_producer_knobs_latch */
 #include "openpete_psx.h"
-#include "psx_runtime_internal.h"
+#include "psx_runtime_host.h"
 
 #include <stdio.h>
 #include <stdlib.h>

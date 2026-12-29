@@ -1504,6 +1504,14 @@ typedef struct {
  * through the decal path discarded every sky-borne puff (height test) and
  * sampled the wrong texture (the range-uniform shadow sprite material). */
 #define OPENPETE_SCENE_SHADOW 12
+/* SHADOW_GROUND - see-through terrain (ice, glass) a player's shadow lies on,
+ * fed once more for the shadow alone (blend 3, untextured, koff its fan's
+ * index). The shadow stage tests the opaque pre-pass, which does not hold such
+ * ground, and the blended world draws over the SHADOW group. These triangles
+ * draw behind the blended terrain and ahead of the flame and of the effects
+ * emitted after the terrain, through the same stage, depth-tested, so the
+ * player and the mobys cover them and a flame in front of them stays bright. */
+#define OPENPETE_SCENE_SHADOW_GROUND 15
 /* ACTOR_FRONT: the dragon-rescue CUTSCENE actors - the mobys the game keeps in
  * g_DragonCutscene (m_RescuedDragonMoby / m_CutsceneDragon / m_CutsceneSpyro).
  * They render like ACTOR (opaque, depth-tested) EXCEPT during a rescue cutscene,
@@ -1911,12 +1919,11 @@ typedef struct {
     float plat_slack;
     int   valid;
 } openpete_shadow_decal_params;
-/** @brief Store the camera reconstruction parameters the shadow decal reads.
+/** @brief Store the camera reconstruction parameters the shadow decals of the scene being built read.
  *
- * Copies *p into the live block; NULL clears its valid field, which draws
- * the fan unmasked. Each scene publish snapshots the block into its ring
- * slot and a compose of that slot reads the snapshot; a compose of the
- * delayed history or the live accumulator reads the live block.
+ * NULL clears the valid field, which draws the fan unmasked. The parameters
+ * travel with the scene's player fans into every copy of the scene, so a
+ * compose reconstructs the terrain with the camera its scene was fed under.
  * @param p Parameters from the game, or NULL to invalidate. */
 void openpete_native_set_shadow_decal_params(const openpete_shadow_decal_params *p) OP_REQUIRES(sim);
 
@@ -1944,7 +1951,17 @@ typedef struct {
     float scr_box[4];     /* x0, y0, x1, y1 round the linked triangles' scr */
     float foot_box[4];    /* x0, y0, x1, y1 round their wrel */
     float foot_low[4];    /* [0]: the lowest wrel height (B) takes; [1]: the world
-                           * height of the fan's ground plane; the rest 0 */
+                           * height of the fan's ground plane; [2]: 1 = the ellipse
+                           * below is drawn in place of the ring; [3]: above 0 =
+                           * SHADOW_GROUND triangles carry the shadow wherever the
+                           * opaque ground lies below [0], down to this many world
+                           * units under the ring */
+    /* The ellipse on the ground: a camera-relative world (x, y) lies in it where
+     * (s, t) = ell_inv * ((x, y) - ell_at.xy) has s^2 + t^2 < 1. ell_inv is row by
+     * row; ell_at[2..3] are the s, t of the darkest point. Its shadow reaches from
+     * foot_low[0] up to caster_up and fades out over `below` before either. */
+    float ell_inv[4];
+    float ell_at[4];
 } openpete_shadow_footprint;
 /* The fans one scene holds: one per player call the tick recorded. The decal's
  * uniform block is this array, inside the 16 KiB every device binds. */
@@ -1958,6 +1975,11 @@ typedef struct {
  * @param f The fan's block.
  * @return The fan's index, or -1 when the scene holds OPENPETE_SHADOW_FANS. */
 int openpete_native_add_shadow_footprint(const openpete_shadow_footprint *f) OP_REQUIRES(sim);
+/** @brief Mark a fan of the scene being built as lying on see-through ground, whose SHADOW_GROUND triangles follow.
+ * @param fan The index openpete_native_add_shadow_footprint returned.
+ * @param reach World units that ground may lie below the fan; above 0.
+ * @param floor The block's new foot_low[0]. */
+void openpete_native_shadow_footprint_on_ground(int fan, float reach, float floor) OP_REQUIRES(sim);
 
 /** @brief Begin a sub-tick or lag re-extract's rebuild of the native scene.
  *
@@ -2004,7 +2026,8 @@ void openpete_native_scene_mark_replay(void) OP_REQUIRES(sim);
  * Latches the producers' settings first (openpete_native_producer_knobs_latch),
  * so call it only where that may run. Any setting latched there counts, an
  * edit of an OPENPETE_* row (knob_registry_env_epoch) does, and so does a
- * texture filter that wants texel bounds the scene was fed without. A setting
+ * texture filter that wants texel bounds, or the retained terrain's neighbour
+ * table, the scene was fed without. A setting
  * only the present reads does not: the next compose of the same scene shows it.
  * @return Nonzero when a re-extract would build another scene. */
 int openpete_native_scene_stale(void) OP_REQUIRES(sim);

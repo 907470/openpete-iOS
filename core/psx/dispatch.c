@@ -12,6 +12,7 @@
 #include "openpete_log.h"
 #include "openpete_paths.h"
 #include "openpete_psx.h"
+#include "psx_runtime_host.h"
 #include "openpete_pace_log.h"
 #include "openpete_psxtrace.h"
 #include "openpete_recomp_module.h"

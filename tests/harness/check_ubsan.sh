@@ -113,7 +113,7 @@ OPENPETE_BIN="$PG_BIN" OPENPETE_ORACLE_LOG="$LOG" \
     tests/harness/check_psx_oracle.sh --game "$GAME" > "$ORACLE" 2>&1
 rc=$?
 [[ "$rc" == 64 ]] && { echo "$TAG: SKIP (oracle harness skipped; see $ORACLE)"; exit 64; }
-grep -E '^\[psx-oracle\] verdict|verdict:' "$ORACLE" | tail -1
+scripts/lib/oracle_call.sh --findings "$ORACLE"
 [[ -f "$LOG" ]] || { echo "$TAG: FAIL (no console log at $LOG)"; exit 1; }
 
 # A strict TU is a generated module source, core/psx/cpu.c or

@@ -78,6 +78,9 @@ wslenv_forward() {
     names="${names}${names:+:}OPENPETE_CARD_GUARD/w"
   [ -n "${OPENPETE_CARD_DIR:-}" ] && [[ ":$names:" != *":OPENPETE_CARD_DIR/"* ]] &&
     names="${names}${names:+:}OPENPETE_CARD_DIR/wp"
+  # A harness that gives OpenAL its null device gives it to a Windows exe too.
+  [ -n "${ALSOFT_DRIVERS:-}" ] && [[ ":$names:" != *":ALSOFT_DRIVERS/"* ]] &&
+    names="${names}${names:+:}ALSOFT_DRIVERS/w"
   # The sandbox root crosses translated, so a Windows exe writes under it and
   # never into %APPDATA%, %LOCALAPPDATA% or its own directory.
   [ -n "${OPENPETE_SANDBOX:-}" ] && [[ ":$names:" != *":OPENPETE_SANDBOX/"* ]] &&

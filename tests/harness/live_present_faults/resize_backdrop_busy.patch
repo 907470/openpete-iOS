@@ -1,0 +1,13 @@
+The backdrop a resize displaced is destroyed while the present before may still draw it.
+Rows: spyro-1:validation-live=FAIL:VUID-vkFreeDescriptorSets-pDescriptorSets-00309
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -8775,7 +8775,6 @@
+     freeze_target_t *f = &s_nr.frozen_tex, *pv = &s_nr.frozen_prev;
+     if (f->tex && f->w == w && f->h == h) {
+         if (pv->tex && f->valid) {
+-            rhi_wait_idle(s_nr.dev);
+             rhi_destroy_texture(s_nr.dev, pv->tex);
+             *pv = (freeze_target_t){0};
+         }

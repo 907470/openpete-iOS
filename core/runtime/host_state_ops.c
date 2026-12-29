@@ -123,8 +123,7 @@ void count_loop_deferral(void) {
  * loop announces, since the OSD queue is fed from it. */
 static SDL_AtomicInt s_state_slot;
 static SDL_AtomicInt s_state_slot_announce;
-/* Save/load requests from the dev overlay, bits consumed by state_ops_collect. */
-enum { STATE_REQ_SAVE = 1, STATE_REQ_LOAD = 2 };
+/* Save/load requests from the dev overlay, STATE_REQ_* bits consumed by state_ops_collect. */
 static SDL_AtomicInt s_state_slot_req;
 /* 1 when the active slot's file exists: set on each slot change and after a
  * save to that slot, read by the dev overlay's Load button. */
@@ -230,21 +229,10 @@ static int state_op_site_wait(state_op_t* op) {
  * @param op The finished request.
  * @param rc Its outcome (state_op_queue.h); STATE_OP_SITE for a load that goes on waiting. */
 static void state_op_toast(const state_op_t* op, int rc) {
-    const char* fmt = NULL;
-    if (op->kind == STATE_OP_SAVE_SLOT)
-        fmt = rc == STATE_OP_DONE ? "STATE SAVED: SLOT %u" : "SAVE FAILED: SLOT %u";
-    else if (op->kind != STATE_OP_LOAD_SLOT)
-        return;
-    else if (rc == STATE_OP_DONE)
-        fmt = "STATE LOADED: SLOT %u";
-    else if (rc == STATE_OP_SITE)
-        fmt = "LOAD WAITS: SLOT %u";
-    else if (rc == STATE_OP_SUPERSEDED)
-        return;   /* the save's own toast names the slot */
-    else
-        fmt = rc == STATE_OP_SITE_REFUSED || openpete_state_slot_present(op->slot)
-                  ? "LOAD REFUSED: SLOT %u" : "LOAD: SLOT %u EMPTY";
-    openpete_osd_notify("host", STATE_SLOT_OSD_KEY, 0, fmt, op->slot);
+    const char* fmt = state_op_notice(op->kind, rc, openpete_state_slot_present(op->slot));
+    if (!fmt) return;
+    /* The save that replaced the state posts its own toast right after. */
+    openpete_osd_notify("host", rc == STATE_OP_SUPERSEDED ? "state.dropped" : STATE_SLOT_OSD_KEY, 0, fmt, op->slot);
 }
 
 /** @brief Log and toast the hotkey slot after a slot switch, with whether a state is saved in it.
@@ -285,19 +273,29 @@ int state_ops_drain(void) OP_REQUIRES(sim) {
     return 1;
 }
 
+/** @brief Queue the slot saves and loads of the keys and the dev overlay since the last collection.
+ *
+ * The save and load keys default to the number row, side by side. The slot
+ * is the one the dev overlay shares.
+ * @param slot The active slot. */
+static void state_slot_collect(unsigned slot) OP_REQUIRES(sim) {
+    const int keys = (hc_edge(OPK_STATE_SAVE, HC_GATE_MENU) ? STATE_REQ_SAVE : 0) |
+                     (hc_edge(OPK_STATE_LOAD, HC_GATE_MENU) ? STATE_REQ_LOAD : 0);
+    state_op_kind kind;
+    const int n = state_req_op(keys | SDL_SetAtomicInt(&s_state_slot_req, 0), &kind);
+    if (n > 0) state_op_push(kind, slot, state_slot_file(slot));
+    if (n >= 0) return;
+    OPL_WARN_F("savestate", "save and load of slot %u asked for together: neither was done", slot);
+    openpete_osd_notify("host", STATE_SLOT_OSD_KEY, 0, "SAVE AND LOAD TOGETHER: SLOT %u KEPT", slot);
+}
+
 void state_ops_collect(const openpete_options_t* opts) OP_REQUIRES(sim) {
     static bool sched_saved = false, sched_loaded = false;
     s_bug_opts = opts;
     if (openpete_bugreport_due(hc_edge(OPK_BUG_REPORT, HC_GATE_MENU)))
         state_op_push(STATE_OP_BUG_REPORT, 0, NULL);
     const unsigned slot = openpete_state_active_slot();
-    const int req = SDL_SetAtomicInt(&s_state_slot_req, 0);
-    /* The save and load keys default to the number row. The slot is the one
-     * the dev overlay shares. */
-    if (hc_edge(OPK_STATE_SAVE, HC_GATE_MENU) || (req & STATE_REQ_SAVE))
-        state_op_push(STATE_OP_SAVE_SLOT, slot, state_slot_file(slot));
-    if (hc_edge(OPK_STATE_LOAD, HC_GATE_MENU) || (req & STATE_REQ_LOAD))
-        state_op_push(STATE_OP_LOAD_SLOT, slot, state_slot_file(slot));
+    state_slot_collect(slot);
     const int key = (int)openpete_feed_key_now();
     if (!sched_saved && opts->state_save_on_frame >= 0 && key >= opts->state_save_on_frame) {
         sched_saved = true;

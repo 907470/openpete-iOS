@@ -1,0 +1,14 @@
+The supersampled target keeps the size of the first window.
+Rows: spyro-1:resize-ssaa=FAIL:pixels spyro-1:ssaa=PASS
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -9047,7 +9047,7 @@
+     const int ask[3] = { win_w, win_h, eff };
+     const bool asked = memcmp(s_nr.ss_ask, ask, sizeof ask) == 0;
+     memcpy(s_nr.ss_ask, ask, sizeof ask);
+-    if (s_nr.ss_rtt && s_nr.ss_w == want_w && s_nr.ss_h == want_h) return;  /* unchanged */
++    if (s_nr.ss_rtt && s_nr.ss_factor == eff) return;  /* unchanged */
+     if (!asked) ss_rtt_replace(win_w, win_h, req, eff, maxdim);   /* else a smaller factor stands for this one */
+     if (rp) { rp->s = s_nr.ss_factor; rp->tw = rp->bw * rp->s; rp->th = rp->bh * rp->s; }
+ }

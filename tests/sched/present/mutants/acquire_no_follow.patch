@@ -1,0 +1,12 @@
+The acquire of a staged present does not follow the window's size: a toggle after a render waits out a drag's settle.
+
+--- a/core/renderer/native_render.c
++++ b/core/renderer/native_render.c
+@@ -22181,7 +22181,6 @@
+      * size is followed here too. Otherwise the RHI, not told that a changed
+      * size is a fullscreen toggle's, refuses every acquire for a drag's settle
+      * window, and the display stands still. */
+-    nr_window_follow_size();
+     rhi_set_present_blocking(s_nr.dev, true);
+     const int ok = rhi_present_stage_acquire(s_nr.dev) ? 1 : 0;
+     rhi_set_present_blocking(s_nr.dev, false);

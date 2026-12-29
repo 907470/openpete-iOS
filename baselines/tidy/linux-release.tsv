@@ -3,7 +3,7 @@
 # config: .clang-tidy 4f639ef1d031
 # key-columns: 3
 # written-by: hook
-# head: 542ccefb197d66ed9937652ec9ef3cd09422463f
+# head: 3c730155605e2486ee990de50659a55eba678a16
 file	check	detail	count	accepted
 core/config/options.c	clang-analyzer-security.insecureAPI.strcpy	Call to function 'strcpy' is insecure as it does not provide bounding of the memory buffer. Replace unbounded copy functions with analogous functions that support length arguments such as 'strlcpy'. CWE-N	1	
 core/diag/crash.c	clang-analyzer-core.NullDereference	Dereference of null pointer (loaded from variable 'p')	1	
@@ -19,7 +19,6 @@ core/mods/mod_config.c	clang-analyzer-security.insecureAPI.strcpy	Call to functi
 core/mods/mod_glsl.c	cert-err33-c	the value returned by this function should be used	2	
 core/mods/mod_mat_link.c	clang-analyzer-core.NonNullParamChecker	Null pointer passed to Nst parameter expecting 'nonnull'	1	
 core/mods/mod_mat_link.c	clang-analyzer-security.insecureAPI.strcpy	Call to function 'strcat' is insecure as it does not provide bounding of the memory buffer. Replace unbounded copy functions with analogous functions that support length arguments such as 'strlcat'. CWE-N	1	
-core/mods/mod_mat_link.c	clang-analyzer-unix.Malloc	Potential memory leak	1	
 core/mods/mod_save.c	bugprone-sizeof-expression	suspicious usage of 'sizeof(A*)'; pointer to aggregate	2	
 core/mods/mod_save.c	clang-analyzer-core.DivideZero	Division by zero	2	
 core/mods/mod_shader.c	clang-analyzer-core.CallAndMessage	Nth function call argument is an uninitialized value	1	

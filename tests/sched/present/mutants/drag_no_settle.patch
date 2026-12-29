@@ -1,0 +1,13 @@
+Every changed size is taken as a toggle's: a drag's steps are adopted one by one.
+
+--- a/core/renderer/nr/nr_window.c
++++ b/core/renderer/nr/nr_window.c
+@@ -312,7 +312,7 @@
+  * @return true to adopt it at once. */
+ static bool nr_size_is_toggles(Uint64 at_ns, Uint64 now_ns)
+ {
+-    if (!at_ns || now_ns - at_ns >= NR_RESIZE_IMMEDIATE_GRACE_NS) return false;
++    if (!at_ns || now_ns - at_ns >= NR_RESIZE_IMMEDIATE_GRACE_NS) return true;
+     return s_resize.adopted_at_ns < at_ns || now_ns - s_resize.adopted_at_ns < NR_RESIZE_SETTLE_NS;
+ }
+ 

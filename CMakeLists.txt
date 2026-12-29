@@ -112,6 +112,23 @@ if(OPENPETE_BUILD_GLSLANG)
     add_subdirectory(third_party/glslang)
     openpete_system_includes(glslang)
     openpete_system_includes(glslang-default-resource-limits)
+    # The hash of glslang's sources, part of the key a compiled mod shader is
+    # kept under (core/mods/mod_glsl.c). Whatever links glslang gets it too.
+    set(_glslang_hash_c ${CMAKE_BINARY_DIR}/gen/openpete_glslang_hash.c)
+    add_custom_command(
+        OUTPUT  ${_glslang_hash_c}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/gen_glslang_hash.py
+                ${CMAKE_SOURCE_DIR}/third_party/glslang
+                --out ${_glslang_hash_c} --depfile ${_glslang_hash_c}.d
+        DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_glslang_hash.py
+        DEPFILE ${_glslang_hash_c}.d
+        COMMENT "Hashing glslang's sources (gen_glslang_hash.py)"
+        VERBATIM)
+    add_library(openpete_glslang_hash STATIC ${_glslang_hash_c})
+    # As a property: glslang's own CMakeLists uses the plain form of
+    # target_link_libraries, which takes no keyword beside it.
+    set_property(TARGET glslang APPEND PROPERTY INTERFACE_LINK_LIBRARIES openpete_glslang_hash)
 endif()
 
 # PsyCross integration. Builds the static lib and links it
@@ -350,12 +367,17 @@ endif()
 # openpete_label_directory_tests(<label>): append <label> to every test the
 # calling directory defines, run at the end of that directory through
 # cmake_language(DEFER), so a test added anywhere in the file is covered.
+# Each test gets the build directory's own TMPDIR: the tests name their scratch
+# files after themselves, and the same test of two checkouts would otherwise
+# write one file of /tmp at once.
 # The LABELS directory property is not used: CTest 3.22 does not apply it to
 # a test that sets WORKING_DIRECTORY.
 function(openpete_label_directory_tests label)
     get_property(_tests DIRECTORY PROPERTY TESTS)
     if(_tests)
         set_property(TEST ${_tests} APPEND PROPERTY LABELS ${label})
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test-tmp")
+        set_property(TEST ${_tests} APPEND PROPERTY ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")
     endif()
 endfunction()
 
@@ -389,13 +411,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # twice the section's measured wall time (games 283 s, matrix 481 s,
     # timeline 342 s, frames 82 s on an idle machine; bus 344 s at load 15;
     # services 6 s with the fixture objects cached, 60 s allowed for a cold
-    # compile; prepare: the off-thread prepare of a live enable, one run).
+    # compile; prepare: the off-thread prepare of a live enable, one run;
+    # filters: a mod's texture filters, 183 s beside other work;
+    # prepare_step: a mod's prepare step at boot, 185 s at load 50).
+    # On top of that comes the longest a launch waits for its memory claim
+    # (CJ_CLAIM_WAIT_S in scripts/lib/mem_claim.sh), which a machine full of
+    # games makes the section spend: ctest ends only a section that hangs.
     # `ctest -L mods`, or tests/harness/check_mods.sh with no --section for
     # the whole ladder.
-    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120)
+    set(_claim_wait 1200)
+    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370 prepare_step:420)
         string(REPLACE ":" ";" _sec_to "${_sec_to}")
         list(GET _sec_to 0 _sec)
         list(GET _sec_to 1 _to)
+        math(EXPR _to "${_to} + ${_claim_wait}")
         add_test(NAME mod_ladder_${_sec}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mods.sh
                          --section ${_sec})
@@ -407,20 +436,22 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
-    # The debug-flags row check alone (check_mods.sh --section debugflags),
-    # one test per game with rows: Spyro 1's table holds none, so
-    # mod_ladder_games cannot reach them. Each run measures 4 s on an idle
-    # machine; TIMEOUT 30 leaves room for the mod compile under load.
+    # The sections that run on the other games, one test per game. debugflags:
+    # Spyro 1's table holds no rows, so mod_ladder_games cannot reach them;
+    # each run measures 4 s on an idle machine, and TIMEOUT 30 leaves room for
+    # the mod compile under load. prepare_step: the boot legs, 25 s at load 50.
     openpete_game_bin(spyro-2 _spyro2_bin _spyro2_args)
-    foreach(_g_to spyro-2:30 spyro-3:30)
-        string(REPLACE ":" ";" _g_to "${_g_to}")
-        list(GET _g_to 0 _g)
-        list(GET _g_to 1 _to)
+    foreach(_leg debugflags:spyro-2:30 debugflags:spyro-3:30 prepare_step:spyro-2:120 prepare_step:spyro-3:120)
+        string(REPLACE ":" ";" _leg "${_leg}")
+        list(GET _leg 0 _sec)
+        list(GET _leg 1 _g)
+        list(GET _leg 2 _to)
+        math(EXPR _to "${_to} + ${_claim_wait}")
         string(REPLACE "spyro-" "_spyro" _gvar "${_g}")
-        add_test(NAME mod_ladder_debugflags_${_g}
+        add_test(NAME mod_ladder_${_sec}_${_g}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mods.sh
-                         --game ${_g} --section debugflags)
-        set_tests_properties(mod_ladder_debugflags_${_g} PROPERTIES
+                         --game ${_g} --section ${_sec})
+        set_tests_properties(mod_ladder_${_sec}_${_g} PROPERTIES
             LABELS "slow;mods"
             RESOURCE_LOCK openpete_game
             TIMEOUT ${_to}
@@ -562,9 +593,23 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # inside the rebuild that turns it on. Three headless runs.
     add_test(NAME filter_flip_spyro1
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_flip.sh --game spyro-1)
+    # A texel filter for each kind of surface: a change of one channel builds
+    # only what is new, and every surface changes at one present. Nine headless
+    # runs.
+    add_test(NAME filter_channels_spyro1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_channels.sh --game spyro-1)
+    # With a filter for each kind of surface every pixel is the one of the run
+    # that filters its surface alone. Fifteen headless runs a view.
+    foreach(_fmg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _fmtag "${_fmg}")
+        add_test(NAME filter_mix_${_fmtag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_mix.sh --game ${_fmg})
+    endforeach()
+    add_test(NAME filter_mix_walked_spyro1
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_mix.sh --game spyro-1 --walked)
     # The texture filter switched while the sim is paused reaches the mobys of
     # the held scene, its walked terrain and the retained terrain's neighbour
-    # table. Three windowed runs on a private Xvfb per game.
+    # table. Four windowed runs on a private Xvfb per game.
     foreach(_fpg spyro-1 spyro-2 spyro-3)
         string(REPLACE "-" "" _fptag "${_fpg}")
         add_test(NAME filter_pause_${_fptag}
@@ -578,7 +623,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     endforeach()
     set_tests_properties(filter_pause_spyro1 filter_pause_spyro2 filter_pause_spyro3
                          setting_pause_spyro1 setting_pause_spyro2 setting_pause_spyro3
-                         bound_words_spyro1 filter_flip_spyro1 texel_bound_spyro3
+                         bound_words_spyro1 filter_flip_spyro1 filter_channels_spyro1
+                         filter_mix_spyro1 filter_mix_spyro2 filter_mix_spyro3 filter_mix_walked_spyro1
+                         texel_bound_spyro3
                          material_solid_spyro2 material_runs_spyro1
                          material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
                          terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
@@ -1100,6 +1147,17 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME golden_identity_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_golden_identity.py)
 
+    # What tools/shader_release.py records of a release's shader interfaces, in
+    # a scratch repository: it refuses a staged SDK that is not the tag's.
+    add_test(NAME shader_release_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_shader_release.py)
+    set_tests_properties(shader_release_selftest PROPERTIES LABELS "mods")
+
+    # The hash that stands for glslang in the key of a compiled mod shader.
+    add_test(NAME glslang_hash_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_glslang_hash.py)
+    set_tests_properties(glslang_hash_selftest PROPERTIES LABELS "mods")
+
     # The gate's verdict program on made-up runs, each with one fault, and the
     # same faults through the gate and its callers: a red run stays red, and a
     # script that starts the gate is in the table of its callers.
@@ -1125,6 +1183,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # bundles, diff-hashes and the replay route on synthetic bundles.
     add_test(NAME bugreport_reader_selftest
              COMMAND python3 -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_bugreport.py)
+
+    # The hash that names the texture filter checker: every rule of it, the
+    # header a filter is compiled against and glslang change it, nothing else does.
+    add_test(NAME filter_checker_id
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_filter_checker.py)
+    set_tests_properties(filter_checker_id PROPERTIES LABELS "mods")
 
     # Licence check of the packages (scripts/dist_compliance.py licences):
     # its refusals on synthetic trees, then the repository's own NOTICE.md
@@ -1386,6 +1450,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME worker_line_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_worker_line_guard.py)
     set_tests_properties(worker_line_guard_selftest PROPERTIES LABELS "fence")
+    # The clock fence's own tests: a planted read in each kind of guarded file
+    # refuses, the marked forms pass, a listed file that is gone refuses.
+    add_test(NAME clock_guard_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_clock_guard.py)
+    set_tests_properties(clock_guard_selftest PROPERTIES LABELS "fence")
     # The environment-write fence's own tests: planted writes outside a boot
     # function refuse, boot writes and non-calls pass, a stale boot entry
     # refuses, a root with no write is VACUOUS.
@@ -1420,6 +1489,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME fs_path_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_fs_path_guard.py)
     set_tests_properties(fs_path_guard_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
+    # The savestate fence's own tests, on a copy of the sources it names:
+    # moved, renamed and retyped fields, address bases, call sites and a
+    # recompiler edit refuse; comments and code outside the rows pass.
+    add_test(NAME state_meaning_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_state_meaning.py)
+    set_tests_properties(state_meaning_selftest PROPERTIES LABELS "fence;savestate")
     # The provenance fence's own tests: the token and form rules, the
     # allow-list and marker, and planted-token controls in a scratch repo.
     add_test(NAME provenance_census_selftest
@@ -2245,6 +2320,23 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         TIMEOUT 900
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    # The live present under the layer with synchronization validation, in a
+    # window on a private Xvfb display with filters, the dev overlay and two
+    # resizes: on the host loop along a movie that pauses and changes level, on
+    # the present thread, and under --record. One game: the passes and barriers
+    # are the same code for every one. For a change to core/rhi or to the
+    # renderer's passes: ctest -L live-validation, about half a minute each.
+    foreach(_vkval_live live eager record)
+        add_test(NAME vk_validation_${_vkval_live}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
+                         --game spyro-1 --leg=${_vkval_live} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(vk_validation_${_vkval_live} PROPERTIES
+            LABELS "presentation;validation;live-validation;windowed"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 960
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
 
     # Host reads across a level load. One headless run per game through
     # --skip-to-level under --render-paths moby, whose draw hooks run the
@@ -2442,6 +2534,37 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_subtick.sh
                          --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR})
         set_tests_properties(shadow_player_subtick_${_subtick_game} PROPERTIES
+            LABELS "presentation;shadow"
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        # the same rows with the shadow drawn as an ellipse
+        add_test(NAME shadow_player_subtick_high_${_subtick_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_subtick.sh
+                         --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR} --quality=high)
+        set_tests_properties(shadow_player_subtick_high_${_subtick_game} PROPERTIES
+            LABELS "presentation;shadow"
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        # the ellipse darkens the drawn ground about as much as the fan
+        add_test(NAME shadow_player_weight_${_subtick_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_weight.sh
+                         --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(shadow_player_weight_${_subtick_game} PROPERTIES
+            LABELS "presentation;shadow"
+            TIMEOUT 1800
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
+    # A scene drawn later than the newest one keeps its own camera for the
+    # shadows' recovery of the ground.
+    foreach(_scene_camera_game spyro-1 spyro-3)
+        add_test(NAME shadow_scene_camera_${_scene_camera_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_scene_camera.sh
+                         --game ${_scene_camera_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(shadow_scene_camera_${_scene_camera_game} PROPERTIES
             LABELS "presentation;shadow"
             TIMEOUT 1800
             SKIP_RETURN_CODE 64
@@ -3132,7 +3255,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                                 preview preview-validation preview-hold preview-stop
                                 quit-copy quit-translate quit-build quit-assets quit-mods quit-east-once
                                 quit-east-twice quit-escape quit-close quit-page-sigterm error-refuse error-staged error-build ingest-retry
-                                error-link mods-chip cursor-handoff exit-return exit-return-env exit-direct exit-close exit-fullscreen unsupported-mark)
+                                error-link mods-chip cursor-handoff exit-return exit-return-env exit-return-step exit-direct exit-close exit-fullscreen unsupported-mark)
             add_test(NAME launcher_flow_${_launcher_case}
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_launcher_flow.py
@@ -3822,6 +3945,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_after_load.sh
                      --build-dir=${CMAKE_BINARY_DIR})
     set_tests_properties(card_after_load PROPERTIES
+        LABELS "slow;savestate;card"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 2400
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # A savestate from an install in another folder: loaded with the card it
+    # was made with, moved or copied, and with doubt over another one; refused
+    # with two different cards, an empty one beside the old, a card --card1
+    # names, or no place for the card's copy.
+    add_test(NAME state_moved
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_state_moved.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(state_moved PROPERTIES
         LABELS "slow;savestate;card"
         RESOURCE_LOCK openpete_game
         TIMEOUT 2400

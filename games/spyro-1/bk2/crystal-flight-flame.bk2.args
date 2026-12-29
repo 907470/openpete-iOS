@@ -1,0 +1,2 @@
+# openpete --bk2 launch args for the replay; the inputs of the movie were edited by hand
+--renderer vk --skip-to-level crystal_flight

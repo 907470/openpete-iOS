@@ -62,17 +62,17 @@ mkdir -p "$WORK"
 fail=0
 
 # drawn <case>: the log lines that show the case's surface drawn by the filtered material, one pattern a line:
-# its module, then a pipeline by its site, filter word (constant 10) and blend mode.
+# its module, then a pipeline by its site, filter word (constant 31) and blend mode.
 drawn() {
     case "$1" in
         terrain-*) echo 'mat-fx-solid: .*shaders/solid\.frag\.terrain compiled' ;;
         model-*)   echo 'mat-fx-solid: .*shaders/solid\.frag\.filt compiled' ;;
     esac
     case "$1" in
-        terrain-add) echo 'site=terrain_material .* fs=\(words\)/.* fs\.spec=([0-9:]*,)*10:2 .*blend=2/' ;;
-        terrain-avg) echo 'site=terrain_material .* fs=\(words\)/.* fs\.spec=([0-9:]*,)*10:2 .*blend=1/' ;;
-        model-add)   echo 'site=mod_material .* fs=\(words\)/.* fs\.spec=([0-9:]*,)*10:519 .*blend=2/' ;;
-        model-avg)   echo 'site=mod_material .* fs=\(words\)/.* fs\.spec=([0-9:]*,)*10:263 .*blend=1/' ;;
+        terrain-add) echo 'site=terrain_material .* fs=\(words\)/.* fs\.spec=([0-9:]*,)*31:2 .*blend=2/' ;;
+        terrain-avg) echo 'site=terrain_material .* fs=\(words\)/.* fs\.spec=([0-9:]*,)*31:2 .*blend=1/' ;;
+        model-add)   echo 'site=mod_material .* fs=\(words\)/.* fs\.spec=([0-9:]*,)*31:519 .*blend=2/' ;;
+        model-avg)   echo 'site=mod_material .* fs=\(words\)/.* fs\.spec=([0-9:]*,)*31:263 .*blend=1/' ;;
     esac
 }
 

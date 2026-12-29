@@ -53,15 +53,51 @@ Every shader includes the binding contract:
 The include resolves to `<exe>/sdk/shaders/openpete_shader_api.glsl`.
 The cache stamp beside each compiled module records every file the
 compile included, in the SDK or beside the shader, with its hash, so an
-edit to any of them recompiles the modules that read it. Material
+edit to any of them recompiles the modules that read it. The cache keeps
+the modules of a shader's present text; an update of the game recompiles
+only when it changes the compiler or a file the shader includes. Material
 shaders include `openpete_psx_material.glsl` or
 `openpete_psx_decal.glsl` instead; never both, since each claims the same
 descriptor set.
 
+A shader may declare specialization constants of its own; each keeps the
+default its declaration gives. The `constant_id`s 0 to 31 belong to the
+engine, which sets some of them; a mod's own start at 100. An older shader
+that uses an id below 100 keeps its default too, unless its contract file
+declares that id. In a vertex stage the engine sets 0, 1 and 6.
+
 To ship without source, place `<path>.spv` where no source sits beside
-it, with a `<path>.spv.ihash` sidecar matching the current interface
-hash, which covers the mod API version and every `.glsl` file under
-`<exe>/sdk/shaders/`. A stale sidecar refuses the shader.
+it, with a `<path>.spv.ihash` sidecar holding the interface hash of the
+SDK it was built against. The module is the one the engine built from the
+source: for `shaders/crt.frag` the file
+`.build/shaders/shaders_crt.frag.<16 digits>.spv`, with nothing else
+between the shader's name and the digits. There is one such file for each
+shader, or the newest counts; copy it and call the copy `<path>.spv`. The
+digits change with the source, so a script finds it by the pattern
+`shaders_crt.frag.????????????????.spv`. A missing or different sidecar
+refuses the shader, and the log line names
+the running SDK's hash for it, to be copied into the sidecar of a module
+built with that SDK.
+
+A module is held to the contract file it was built against and to every
+file that one includes: `openpete_shader_api.glsl`,
+`openpete_psx_material.glsl` or `openpete_psx_decal.glsl`, each with its
+own hash. Comments and layout do not count, nor does the mod API version.
+
+A sidecar written for v0.5.0 or a later release stays accepted as long as
+the current interface still serves that release's modules. Such a module
+draws what it drew under its release, faults of the contract file
+included, and a rebuild cures those: a terrain material built with v0.5.0
+or v0.5.1 takes a wrong palette on some ground of Spyro 2 and 3.
+
+The other files under `<exe>/sdk/shaders/` belong to the engine: a shader
+that includes one directly compiles, but the hash does not guard its
+prebuilt form against a change of that file.
+
+A material may read the engine block `op_engine` too: it declares the
+block itself, at set 3 binding 0 with the members of
+`openpete_shader_api.glsl` in their order. Its declaration there is part
+of what a material's hash covers.
 
 ## Post-process passes
 
@@ -147,7 +183,7 @@ Every selector key is optional; an omitted key matches everything:
 | `game` | One game id or an array of them; the row registers on those games only. Omit for every game the mod loads on |
 
 A far surface the game draws from its static low-detail mesh is not an
-animated face, so at original LOD an `env_anim = true` row can select
+animated face, so at classic LOD an `env_anim = true` row can select
 a lava pool near the camera and not far from it, and an
 `env_anim = false` row the far one.
 
@@ -347,7 +383,7 @@ results.
 - `op_uv()` is the position of the texel this run is for, never below 0, and
   `op_psx_texel(ivec2(op_uv()))` reads it. `base`, `op_psx_shade()` and
   `op_pack_shade()` are the colour of that one texel, not filtered. Beside a
-  highlight they can be a little brighter than with the filter off.
+  highlight they can be a little brighter or darker than with the filter off.
 - `op_uv_exact()` is the pixel's own position, the same in every run. Use it
   for a curve or a pattern you draw yourself. With the filter off it equals
   `op_uv()`.
@@ -411,6 +447,10 @@ A face that shows an image of an HD texture pack runs the material once.
 Each channel can have a filter of its own; in this release every channel has
 the player's setting, `--texture-filter`. A material shipped as a prebuilt
 `.spv` alone is not filtered; the log names it.
+
+The filtered form of your shader is compiled when it is first needed. A
+material that enters while the filter is on draws as with the filter off
+until that is done, and changes over by itself.
 
 ### Distance fade
 

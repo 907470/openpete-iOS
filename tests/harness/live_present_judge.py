@@ -50,6 +50,7 @@ RING = re.compile(r"scene-ring: (\d+) scene\(s\) published, (\d+) presented")
 SPANS = re.compile(r"eager: (\d+) span\(s\)")
 AUDIT = re.compile(r"ring-audit: (\d+) canonical present\(s\) compared, (\d+) drew a path short")
 FENCE = re.compile(r"display-seam fence: (\d+) call")
+REMADE = re.compile(r"swapchain census: (\d+) recreates")
 
 KINDS = ("canonical", "intermediate", "inline")   # of a present, in its trace and in the census
 ARM_NAMES = ("direct", "ssaa", "base", "base-ssaa", "psycross")
@@ -222,8 +223,10 @@ class Leg:
             raise Vacuous("trace", f"{self.name}: the images are not {count} presents in a row from VBL {first} on")
 
     def images(self):
-        """Return the dumped images; each is this leg's own file, of the traced size, and holds a picture."""
-        out, size = [], option(self.row["launch"], "--window")
+        """Return the dumped images; each is this leg's own file, of the traced size and the window's, and holds a picture."""
+        size = next((t.partition("=")[2] for t in self.row["want"].split() if t.startswith("resized=")),
+                    option(self.row["launch"], "--window"))
+        out = []
         for d, p in zip(self.dumps, self.traces):
             if os.path.dirname(os.path.realpath(d["path"])) != os.path.realpath(self.path):
                 raise Vacuous("record", f"{self.name}: the image of VBL {d['vbl']} is not in the leg's own directory")
@@ -263,6 +266,14 @@ def want_wide(leg, _value):
     if wf <= 1.0:
         raise Vacuous("wide", f"{leg.name}: widen {wf:.4f}, not above 1")
     return f"{wf:.4f}"
+
+
+def want_resized(leg, value):
+    """The swapchain was made again after its first use; images() holds the images to the new size."""
+    n = int(leg.need(REMADE, "swapchain census", "resized")[0])
+    if n <= 0:
+        raise Vacuous("resized", f"{leg.name}: the swapchain was never made again")
+    return f"{value}/{n}"
 
 
 def want_cache(leg, _value):
@@ -313,8 +324,8 @@ def want_log(leg, value):
 
 # token: (its rule, the values it takes: a tuple, str for any text, None for none)
 WANTS = {"arm": (want_arm, ARM_NAMES), "shows": (want_shows, SHOWS_NAMES), "wide": (want_wide, None),
-         "cache": (want_cache, None), "precompile": (want_precompile, None), "overlays": (want_overlays, None),
-         "frozen": (want_frozen, None), "log": (want_log, str)}
+         "resized": (want_resized, str), "cache": (want_cache, None), "precompile": (want_precompile, None),
+         "overlays": (want_overlays, None), "frozen": (want_frozen, None), "log": (want_log, str)}
 # Tokens another rule reads: kind of row, values.
 OTHER = {"still": ("inline", None), "differs": ("inline", str), "staged": ("eager", None), "unstaged": ("eager", None)}
 

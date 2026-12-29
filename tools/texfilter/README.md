@@ -132,7 +132,7 @@ and an unset variable writes nothing):
 
 - `OPENPETE_TEXFILTER` (`core/renderer/nr/nr_filter.c`
   `tex_filter_from_env`): the terrain cache's texel filter, specialization
-  constant 10, the colour stages only. Names (`core/rhi/rhi.h`
+  constant 31, the colour stages only. Names (`core/rhi/rhi.h`
   `RHI_TEX_FILTER_*`): `0` nearest; `3` bilinear, half-integer centres,
   taps clamped to the face's drawn texels; `3i` the same clamped to the
   tile's art (a scrolled tile's V wraps over its ring), blended terrain at

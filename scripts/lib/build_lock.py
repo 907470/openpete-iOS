@@ -30,8 +30,9 @@ then that of windows-mingw (the linux-release build's thread-role check may
 configure and build into it). A gate that launches several times goes back
 to the window while it holds its build directory, so a job started inside
 the window builds nothing in a directory a gate may hold. The source fences
-(scripts/fences/ratchet_lib.py) take no lock of their own: a check that a
-build runs neither takes nor waits for a lock on the build's directory.
+(scripts/fences/ratchet_lib.py) take one lock of their own: that of
+windows-mingw, while they configure it. A check that a build runs neither
+takes nor waits for a lock on the build's own directory.
 
 One cycle is left. A commit made under `timing_lock.py shared` keeps the
 window shut while its hook builds; the build waits for a gate that holds the

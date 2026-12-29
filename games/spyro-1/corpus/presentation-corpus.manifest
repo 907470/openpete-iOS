@@ -265,3 +265,13 @@ attract-scene-building@bilinear|13178|2||13178|--texture-filter bilinear OPENPET
 # COMPOSITE passes read their inputs between pixels, so the row holds the
 # sampler of the chain's input and of each pass output. Blessed pre-fix.
 mod-postfx@crt-beans|1900|2||1900|--skip-to-level artisans --freecam-pose 84992,45582,9948,1024,160 PRESENTATION_MOD=crt-beans
+# twilight-harbor-liquid-shadow, gnastys-loot-liquid-shadow: Spyro on a
+# see-through liquid that lies at the height of its collision floor; the
+# reference draws his shadow on the liquid. 1759 is a tick, 1760 the
+# intermediate leg after it.
+twilight-harbor-liquid-shadow|1759|2||1759,1760|--skip-to-level twilight_harbor --player-pose 74611,117248,9200
+gnastys-loot-liquid-shadow|1759|2||1759,1760|--skip-to-level gnastys_loot --player-pose 102885,63323,12300
+# crystal-flight-flame: Spyro flames low along the shore of Crystal Flight, whose
+# water averages with what lies behind it. The reference draws the flame over the
+# water. 1551 is a tick, 1500 and 1552 are intermediate legs.
+crystal-flight-flame|1499|200||1500,1551,1552

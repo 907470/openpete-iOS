@@ -95,14 +95,14 @@ typedef enum {
 
 /* Texel filter (`--texture-filter`). NEAREST draws the one texel under a
  * fragment. BILINEAR blends the four texels around it on the surfaces whose
- * colour stage carries the filter constant (rhi_set_tex_filter). Display-only,
+ * colour stage carries the filter constant (rhi_set_tex_forms). Display-only,
  * changed live through a pipeline rebuild. */
 typedef enum {
     OPENPETE_TEXTURE_FILTER_NEAREST = 0,  /* default: one texel */
     OPENPETE_TEXTURE_FILTER_BILINEAR,     /* four texels, half-integer centres */
 } openpete_texture_filter_t;
 
-/* Sector level-of-detail policy (`--lod original|extended`). ORIGINAL is the
+/* Sector level-of-detail policy (`--lod classic|extended`). ORIGINAL is the
  * authentic PSX behaviour: distance-based LOD swaps + the stock fog curve.
  * EXTENDED collapses the sector LOD band so every visible sector draws from
  * its high-poly mesh at full quality, out to the cull distance and beyond
@@ -116,11 +116,11 @@ typedef enum {
     OPENPETE_LOD_EXTENDED,      /* full detail at any distance (was --no-lod) */
 } openpete_lod_mode_t;
 
-/* Distance-fog form (`--fog original|per-pixel|off`). ORIGINAL is the game's
+/* Distance-fog form (`--fog classic|per-pixel|off`). ORIGINAL is the game's
  * depth cue: the per-vertex DPCS fade and the per-face CLUT-row ladder.
  * PER_PIXEL keeps the vertex fade and evaluates the ladder at each pixel's
  * depth on the game's curve. OFF draws no depth cue. AUTO (the unset
- * sentinel) follows --lod on every read: ORIGINAL under original LOD,
+ * sentinel) follows --lod on every read: ORIGINAL under classic LOD,
  * PER_PIXEL under extended. Native renderer only; it selects host-side
  * colours and never writes gameplay-readable RAM. */
 typedef enum {
@@ -270,7 +270,7 @@ typedef struct openpete_options {
      * whenever the window shape differs. */
     float aspect_w_over_h;
 
-    /* --lod original|extended: sector level-of-detail policy (see
+    /* --lod classic|extended: sector level-of-detail policy (see
      * openpete_lod_mode_t above). ORIGINAL keeps the authentic PSX LOD band;
      * EXTENDED collapses it so every visible sector is drawn from its
      * high-poly mesh out to the cull distance and beyond. The native feeders
@@ -304,7 +304,7 @@ typedef struct openpete_options {
      * entirely. 0 = auto: 1 under either --lod mode. */
     float fog_scale;
 
-    /* --fog original|per-pixel|off (openpete_fog_mode_t above). Default
+    /* --fog classic|per-pixel|off (openpete_fog_mode_t above). Default
      * OPENPETE_FOG_AUTO: the mode follows --lod until a value is chosen. */
     openpete_fog_mode_t fog_mode;
 
@@ -356,7 +356,7 @@ typedef struct openpete_options {
      * under extended LOD the moby faces the game draws two-sided and
      * semi-transparent only while the moby is near the camera (gems, the
      * crystals on poles) keep that form at every distance. Display-only;
-     * native renderer only; no effect under original LOD. Default 0. */
+     * native renderer only; no effect under classic LOD. Default 0. */
     int lod_translucent_far;
 
     /* Hide the HUD (`--hide-hud 0|1`, env OPENPETE_HIDE_HUD; the flag wins).
@@ -401,11 +401,14 @@ typedef struct openpete_options {
      * swim). Boot-latched; display-only (see openpete_texture_mapping_t). */
     openpete_texture_mapping_t texture_mapping;
 
-    /* Texel filter (`--texture-filter nearest|bilinear`). The boot value;
+    /* Texel filter (`--texture-filter nearest|bilinear|mod:ID`). The boot value;
      * display-only (see openpete_texture_filter_t). The harness variable
      * OPENPETE_TEXFILTER ranks between a launch-tier value of this flag and
      * a file or saved one (openpete_native_render_init). */
     openpete_texture_filter_t texture_filter;
+    /* A mod's texture filters as the choice ("mod:<id>"), NULL for a built-in;
+     * texture_filter is NEAREST beside it (openpete_texture_filter.h). */
+    const char* texture_filter_mod;
 
     /* Terrain sector-mesh GPU cache (`--terrain-cache 0|1`, EXPERIMENTAL,
      * default OFF): retain terrain as per-sector GPU meshes and move the
@@ -1306,7 +1309,8 @@ double openpete_get_tick_scale(void);
  *
  * The host loop re-arms at the top of its next iteration. Arming checks
  * that every enabled mod declares a runahead capability and allocates the
- * speculation snapshot; a refusal sets the depth to 0. A change of depth
+ * speculation snapshot; a refusal applies depth 0 until the enabled mods
+ * change, and keeps the request (openpete_runahead_requested). A change of depth
  * resets the interpolation ring, so presents snap instead of pairing
  * states from the two timelines. openpete_runahead_get returns the applied
  * depth.
@@ -1390,6 +1394,11 @@ int openpete_screenshot_pending(void);
  *
  * @return Depth in ticks, 0 when disarmed. */
 int  openpete_runahead_get(void);
+/** @brief Return the runahead depth last asked for, which a mod without a runahead posture holds at an applied 0 while it is enabled; callable from any thread.
+ *
+ * The settings row reads, shows and saves this value, never the applied one.
+ * @return Depth in ticks, 0 when runahead is off by choice. */
+int  openpete_runahead_requested(void);
 
 /** @brief Mute or unmute host audio at runtime.
  *

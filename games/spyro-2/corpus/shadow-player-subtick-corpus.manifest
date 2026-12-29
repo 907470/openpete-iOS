@@ -1,4 +1,6 @@
 # Rows of tests/harness/check_shadow_player_subtick.sh, which describes the
-# grammar: <bk2> | <lo>-<hi> | turns=<n> snaps=<n>.
+# grammar: <bk2> | <lo>-<hi> | turns=<n> snaps=<n> [ground=<n>].
 # Walking and turning towards a portal.
 autumn-plains-skelos-badlands-portal-entry.bk2 | 1524-1650 | turns=18 snaps=0
+# Skating on the Colossus rink, a see-through terrain face.
+colossus-ice-skating.bk2 | 1366-1490 | turns=0 snaps=0 ground=60

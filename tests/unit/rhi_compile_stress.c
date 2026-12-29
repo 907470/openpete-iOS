@@ -51,14 +51,21 @@
  * rose above its count when the device was made (env_growths=0: an edit
  * publishes in its slot and never writes the process environment, whose
  * new-name setenv may free the environ array a driver thread is walking); no
- * seam violation was seen; a link
- * and unlink made off the display owner each counted one seam violation (the
- * negative control); the launcher's precompile recorded one built-in
+ * seam violation was seen; off the display owner a read of the forms shown,
+ * a link beside its own such read, and an unlink each counted one seam
+ * violation (the negative control); the launcher's precompile recorded one built-in
  * description and skipped one given SPIR-V words, ran nothing while the
  * pool was paused, compiled every key it queued once resumed, and copies of
  * one create info submitted together waited for each other (the ahead
  * control); and a pool stopped with jobs queued and in flight
- * accounted every job as run or cancelled (the stop control);
+ * accounted every job as run or cancelled (the stop control); and a
+ * pipeline with a filtered twin built, kept and named the objects each set
+ * of texel filters asks for and drew them (the forms control), a result that
+ * lacks the filter shown was compiled again (the failed-form control), a
+ * probe that found one filter of two uncached was completed by the run after
+ * it (the partial-probe control), and a
+ * superseded build that failed left the later one's result in place (the
+ * superseded-failure control);
  * 1 otherwise; 77 when no Vulkan device can be created.
  *
  * Usage: rhi_compile_stress [workers] [seconds] [shader_dir|-] [pool|boot]
@@ -258,6 +265,113 @@ void SDLCALL __wrap_SDL_UnlockRWLock(SDL_RWLock *rwlock)
 }
 
 static PFN_vkCreateGraphicsPipelines s_real_create_pipelines;
+static PFN_vkCmdBindPipeline s_real_bind_pipeline;
+
+/* The filter controls' view of the driver: the texel filter every pipeline
+ * and library part was specialized with, the pipeline last bound, and the
+ * creates to refuse. The table is written only while watch is set. */
+enum { REFUSE_NONE = 0, REFUSE_ALL = -1 };   /* else an RHI_TEX_FILTER_* value: the creates of that filter */
+static struct {
+    atomic_bool  watch;
+    atomic_int   refuse;      /* REFUSE_*, or a filter */
+    atomic_int   how;         /* the VkResult a refused create returns, 0 for want of host memory */
+    atomic_int   refused;     /* creates refused so */
+    atomic_bool  uncached;    /* refuse as an uncached probe, every other probe a hit; else as a failure */
+    SDL_SpinLock lock;        /* made, n */
+    struct { VkPipeline pipe; int filter; } made[4096];
+    unsigned     n;
+    VkPipeline   bound;
+} s_drv;
+
+/** @brief Return the texel filter a pipeline was created with.
+ *
+ * @param pipe A pipeline or library part.
+ * @return An RHI_TEX_FILTER_* value; nearest for one whose stages take no filter, -1 for one not recorded. */
+static int made_filter(VkPipeline pipe)
+{
+    int filter = -1;
+    SDL_LockSpinlock(&s_drv.lock);
+    for (unsigned i = 0; i < s_drv.n; i++)
+        if (s_drv.made[i].pipe == pipe) filter = s_drv.made[i].filter;
+    SDL_UnlockSpinlock(&s_drv.lock);
+    return filter;
+}
+
+/** @brief Record the texel filter of a created pipeline, over an earlier one with the same handle.
+ *
+ * @param pipe The pipeline.
+ * @param filter Its filter. */
+static void made_note(VkPipeline pipe, int filter)
+{
+    SDL_LockSpinlock(&s_drv.lock);
+    unsigned i = 0;
+    while (i < s_drv.n && s_drv.made[i].pipe != pipe) i++;
+    if (i < sizeof s_drv.made / sizeof s_drv.made[0]) {
+        s_drv.made[i].pipe = pipe;
+        s_drv.made[i].filter = filter;
+        if (i == s_drv.n) s_drv.n++;
+    }
+    SDL_UnlockSpinlock(&s_drv.lock);
+}
+
+/** @brief Return the texel filter a stage is specialized with.
+ *
+ * @param st The stage.
+ * @return An RHI_TEX_FILTER_* value, nearest for one that is not a fragment stage or takes none. */
+static int stage_filter(const VkPipelineShaderStageCreateInfo *st)
+{
+    const VkSpecializationInfo *sp = st->stage == VK_SHADER_STAGE_FRAGMENT_BIT ? st->pSpecializationInfo : NULL;
+    for (uint32_t i = 0; sp && i < sp->mapEntryCount; i++) {
+        uint32_t v;
+        if (sp->pMapEntries[i].constantID != RHI_SPEC_TEX_FILTER) continue;
+        memcpy(&v, (const char *)sp->pData + sp->pMapEntries[i].offset, sizeof v);
+        return (int)(v & ((1u << RHI_SPEC_TEX_FILTER_BLEND_SHIFT) - 1u));
+    }
+    return RHI_TEX_FILTER_NEAREST;
+}
+
+/** @brief Return the texel filter a create's fragment stage, or the library part that holds it, is specialized with.
+ *
+ * @param ci The create info.
+ * @return An RHI_TEX_FILTER_* value. */
+static int create_filter(const VkGraphicsPipelineCreateInfo *ci)
+{
+    int filter = RHI_TEX_FILTER_NEAREST;
+    for (uint32_t i = 0; i < ci->stageCount; i++)
+        if (stage_filter(&ci->pStages[i]) > filter) filter = stage_filter(&ci->pStages[i]);
+    for (const VkBaseInStructure *x = ci->pNext; x; x = x->pNext) {
+        if (x->sType != VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR) continue;
+        const VkPipelineLibraryCreateInfoKHR *l = (const VkPipelineLibraryCreateInfoKHR *)x;
+        for (uint32_t i = 0; i < l->libraryCount; i++)
+            if (made_filter(l->pLibraries[i]) > filter) filter = made_filter(l->pLibraries[i]);
+    }
+    return filter;
+}
+
+/** @brief Return what a create the filter controls refuse returns.
+ *
+ * @param ci The create info.
+ * @param filter Its texel filter.
+ * @return The result, or VK_SUCCESS for one to hand to the driver. */
+static VkResult create_refused(const VkGraphicsPipelineCreateInfo *ci, int filter)
+{
+    const int refuse = atomic_load(&s_drv.refuse);
+    if (refuse == REFUSE_NONE || (refuse != REFUSE_ALL && refuse != filter)) return VK_SUCCESS;
+    if (!atomic_load(&s_drv.uncached)) {
+        const int how = atomic_load(&s_drv.how);
+        atomic_fetch_add(&s_drv.refused, 1);
+        return how ? (VkResult)how : VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+    return ci->flags & VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT
+        ? VK_PIPELINE_COMPILE_REQUIRED_EXT : VK_SUCCESS;
+}
+
+/** @brief vkCmdBindPipeline, noting the pipeline (volk's function pointer, as the create census). */
+static VKAPI_ATTR void VKAPI_CALL census_bind_pipeline(VkCommandBuffer cb, VkPipelineBindPoint point, VkPipeline pipe)
+{
+    s_drv.bound = pipe;
+    s_real_bind_pipeline(cb, point, pipe);
+}
 
 /** @brief vkCreateGraphicsPipelines through the census: count the call by role and when the caller holds the registry lock, then create.
  *
@@ -277,7 +391,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL census_create_pipelines(
 {
     atomic_fetch_add(&s_census.creates[t_role], 1u);
     if (t_reg_depth) atomic_fetch_add(&s_census.creates_under_registry, 1u);
-    return s_real_create_pipelines(device, cache, n, infos, alloc, out);
+    if (!atomic_load(&s_drv.watch)) return s_real_create_pipelines(device, cache, n, infos, alloc, out);
+    const int filter = create_filter(infos);   /* the RHI makes one a call */
+    const VkResult no = create_refused(infos, filter);
+    if (no != VK_SUCCESS) {
+        for (uint32_t i = 0; i < n; i++) out[i] = VK_NULL_HANDLE;
+        return no;
+    }
+    VkGraphicsPipelineCreateInfo ci = infos[0];
+    if (atomic_load(&s_drv.uncached)) ci.flags &= ~(VkFlags)VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT_EXT;
+    const VkResult r = s_real_create_pipelines(device, cache, 1, &ci, alloc, out);
+    if (r == VK_SUCCESS) made_note(out[0], filter);
+    return r;
 }
 
 /** @brief Start the census on the main thread: learn the registry lock's address, then route pipeline creation through the census.
@@ -293,72 +418,13 @@ static void census_start(void)
     openpete_mods_registry_read_unlock();
     s_real_create_pipelines = vkCreateGraphicsPipelines;
     vkCreateGraphicsPipelines = census_create_pipelines;
+    s_real_bind_pipeline = vkCmdBindPipeline;
+    vkCmdBindPipeline = census_bind_pipeline;
 }
 
 /* ---- stubs for the mod loader and renderer symbols mod_shader.c calls -- */
 
-OPENPETE_THREAD_LOCAL int openpete_mods_in_present;
-static char s_mod_dir[512];
-static const char *const k_mod_id = "stress";
-
-/** @brief Return the stress mod's id.
- *
- * @param self Unused.
- * @return "stress". */
-const char *openpete_mods_id_of(openpete_mod_t *self) { (void)self; return k_mod_id; }
-/** @brief Return the stress mod's directory.
- *
- * @param self Unused.
- * @return The directory. */
-const char *openpete_mods_dir_of(openpete_mod_t *self) { (void)self; return s_mod_dir; }
-/** @brief Return the staged SDK directory.
- *
- * @return "". */
-const char *openpete_mods_sdk_dir(void) { return ""; }
-/** @brief Report every mod enabled.
- *
- * @param id Unused.
- * @return 1. */
-int openpete_mods_is_enabled(const char *id) { (void)id; return 1; }
-/** @brief Return a mod's load index.
- *
- * @param self Unused.
- * @return 0. */
-int openpete_mods_load_index_of(openpete_mod_t *self) { (void)self; return 0; }
-/** @brief Return a mod's api pin.
- *
- * @param self Unused.
- * @return 13. */
-int openpete_mods_api_pin_of(openpete_mod_t *self) { (void)self; return 13; }
-/** @brief Return the running game's id.
- *
- * @return "spyro-1". */
-const char *game_get_id(void) { return "spyro-1"; }
-/** @brief Return the toggle epoch.
- *
- * @return 0. */
-unsigned openpete_mods_toggle_epoch(void) { return 0; }
-/** @brief Open no guarded stretch: the test installs no guest-byte guard.
- *
- * @param mod_id Unused. */
-void openpete_mods_guard_enter(const char *mod_id) { (void)mod_id; }
-/** @brief Close no guarded stretch. */
-void openpete_mods_guard_leave(void) {}
-/** @brief Open no dispatch site.
- * @param ctx the site's kind.
- * @return the enclosing site, always NONE here. */
-openpete_mods_site_t openpete_mods_site_open(openpete_mods_ctx ctx) {
-    (void)ctx;
-    const openpete_mods_site_t none = {OPENPETE_MODS_CTX_NONE, 0, 0, 0};
-    return none;
-}
-/** @brief Close no dispatch site.
- * @param prev the value the open returned. */
-void openpete_mods_site_close(openpete_mods_site_t prev) { (void)prev; }
-/** @brief Accept the material tag-split arming.
- *
- * @param on Unused. */
-void openpete_native_set_tag_split(int on) { (void)on; }
+#include "mod_loader_stubs.h"
 
 /** @brief Map a shader path's extension to its stage.
  *
@@ -382,25 +448,6 @@ unsigned long long openpete_mod_link_trace_now(void) { return 0; }
 int openpete_mod_link_trace_io(int on) { (void)on; return 0; }
 /** @brief Stub of the glslang prewarm: nothing to build. */
 int openpete_mod_glsl_prewarm(void) { return 0; }
-/** @brief Stub of the prepare worker's submit: queues nothing. */
-mod_prep_job_t *mod_prep_submit(const char *tag, mod_prep_fn run, void *arg, void (*free_arg)(void *))
-{
-    (void)tag; (void)run; (void)arg; (void)free_arg;
-    return NULL;
-}
-/** @brief Stub of the prepare worker's release. */
-void mod_prep_release(mod_prep_job_t *job) { (void)job; }
-/** @brief Stub of the link-cache prefetch's drop: no table is published. */
-void openpete_mod_link_prefetch_drop(const char *path) { (void)path; }
-/** @brief Stub of the link-cache prefetch's end: no table is published, so the counts are zero.
- *
- * @param out Receives zero counts; may be NULL.
- * @return 0. */
-int openpete_mod_link_prefetch_end(openpete_mod_link_prefetch_stats_t *out)
-{
-    if (out) memset(out, 0, sizeof *out);
-    return 0;
-}
 
 /** @brief Return a fixed source text for any path, so the registry takes the compile route.
  *
@@ -417,16 +464,32 @@ char *openpete_mod_glsl_read_file(const char *path, size_t *len_out)
     return s;
 }
 
-/** @brief Fill an include context with empty directories.
+/** @brief Fill a compile input with its source and stage alone.
  *
- * @param inc The context.
- * @param shader_path Unused.
+ * @param in The input.
+ * @param src The source.
+ * @param stage The stage.
+ * @param root Unused.
+ * @param path Unused.
  * @param sdk_dir Unused. */
-void openpete_mod_glsl_include_init(openpete_mod_glsl_include_t *inc, const char *shader_path,
-                                    const char *sdk_dir)
+void openpete_mod_glsl_input_init(openpete_mod_glsl_input_t *in, const char *src, int stage, const char *root,
+                                  const char *path, const char *sdk_dir)
 {
-    (void)shader_path; (void)sdk_dir;
-    memset(inc, 0, sizeof *inc);
+    (void)root; (void)path; (void)sdk_dir;
+    memset(in, 0, sizeof *in);
+    in->src = src;
+    in->stage = stage;
+}
+
+/** @brief Give every input one key.
+ *
+ * @param in Unused.
+ * @param hex Receives it. */
+void openpete_mod_glsl_key(const openpete_mod_glsl_input_t *in, char hex[65])
+{
+    (void)in;
+    memset(hex, '0', 64);
+    hex[64] = '\0';
 }
 
 /** @brief Report no terrain profile.
@@ -445,17 +508,16 @@ static size_t          s_frag_n;
 
 /** @brief Compile any source to a copy of the raster-quantize postfx fragment.
  *
- * @param src Unused.
- * @param stage Unused.
- * @param inc Unused.
- * @param preamble Unused.
+ * @param in Unused.
+ * @param deps Cleared, or NULL.
  * @param log_path Unused.
  * @param out_words Receives a malloc'd copy.
  * @return The word count. */
-size_t openpete_mod_glsl_compile(const char *src, int stage, const openpete_mod_glsl_include_t *inc,
-                                 const char *preamble, const char *log_path, uint32_t **out_words)
+size_t openpete_mod_glsl_compile(const openpete_mod_glsl_input_t *in, openpete_mod_glsl_deps_t *deps,
+                                 const char *log_path, uint32_t **out_words)
 {
-    (void)src; (void)stage; (void)inc; (void)preamble; (void)log_path;
+    (void)in; (void)log_path;
+    if (deps) memset(deps, 0, sizeof *deps);
     *out_words = malloc(s_frag_n * 4);
     if (!*out_words) return 0;
     memcpy(*out_words, s_frag_words, s_frag_n * 4);
@@ -464,12 +526,16 @@ size_t openpete_mod_glsl_compile(const char *src, int stage, const openpete_mod_
 /** @brief Preprocess nothing: the stress mod's module names no op_material, so no composition member is prepared.
  *
  * @return NULL. */
-char *openpete_mod_glsl_preprocess(const char *src, int stage, const openpete_mod_glsl_include_t *inc,
-                                   const char *preamble, const char *log_path, size_t *len_out)
+char *openpete_mod_glsl_preprocess(const openpete_mod_glsl_input_t *in, const char *log_path, size_t *len_out)
 {
-    (void)src; (void)stage; (void)inc; (void)preamble; (void)log_path; (void)len_out;
+    (void)in; (void)log_path; (void)len_out;
     return NULL;
 }
+
+/** @brief Report no read without memory: the files of this test's mod fit.
+ *
+ * @return 0. */
+unsigned openpete_mod_glsl_reads_starved(void) { return 0; }
 
 /* ---- the job queue ----------------------------------------------------- */
 
@@ -1274,6 +1340,366 @@ static int stale_control(void)
     return ok ? 0 : 1;
 }
 
+/* A textured scene pipeline with a filtered twin, as the renderer's. */
+static const rhi_pipeline_desc k_twin_desc = {
+    .vert_spv = "psx_scene.vert.spv", .frag_spv = "psx_scene.frag.spv",
+    .blend = RHI_BLEND_NONE, .depth_test = true, .filter_twin = true,
+    .uses_vram = true, .uses_vram3 = true, .uses_vram4 = true, .uses_vram5 = true, .push_const_size = 64,
+};
+
+/** @brief Return the texel filter a form of a pipeline draws: bind it in a frame and look up the object bound.
+ *
+ * @param p The pipeline.
+ * @param form The form.
+ * @return An RHI_TEX_FILTER_* value, -1 for an object the watched creates did not make or no bind. */
+static int form_draws(rhi_pipeline *p, int form)
+{
+    s_drv.bound = VK_NULL_HANDLE;
+    if (rhi_begin_frame(s_dev)) {
+        rhi_bind_pipeline_form(s_dev, p, form);
+        rhi_end_frame(s_dev);
+    }
+    return made_filter(s_drv.bound);
+}
+
+/** @brief Show a set of texel filters on the textured view and wait for the swap.
+ *
+ * @param tex The filters by form.
+ * @param r Receives the swap's counts. */
+static void forms_show(rhi_tex_forms tex, rhi_rebuild_stats *r)
+{
+    rhi_pipe_variant var = rhi_pipe_variant_current();
+    var.notex = var.wireframe = false;
+    var.tex = tex;
+    rhi_rebuild_request(s_dev, var, true);
+    *r = (rhi_rebuild_stats){ 0 };
+    (void)rhi_rebuild_poll(s_dev, r);
+}
+
+/* One step of forms_control: the filters requested, by form, and what the
+ * swap must report for one pipeline with a twin. */
+typedef struct {
+    const char *name;
+    uint8_t     used, filter[4];
+    bool        superseded;   /* requested over the filter everywhere, still in flight */
+    int         refuse;       /* REFUSE_*, or the filter whose creates fail */
+    unsigned    built, failed, objects;   /* objects: the twin pipeline's */
+    bool        same01;       /* forms 0 and 1 are one object */
+    int         draws[3];     /* the filter forms 0 to 2 draw */
+    unsigned    lost;         /* bit f: form f failed */
+} forms_step;
+
+/** @brief Request one step's filters, wait for the swap and compare.
+ * @param s The step.
+ * @param p The pipeline with a twin.
+ * @param rest The objects every other registered pipeline holds.
+ * @return 1 when a value differs, else 0. */
+static int forms_step_run(const forms_step *s, rhi_pipeline *p, unsigned rest)
+{
+    rhi_pipe_variant var = rhi_pipe_variant_current();
+    if (s->superseded) {
+        var.tex = rhi_tex_forms_one(RHI_TEX_FILTER_SCENE_BOUND);
+        rhi_rebuild_request(s_dev, var, false);
+    }
+    var.tex = (rhi_tex_forms){ .used = s->used };
+    memcpy(var.tex.filter, s->filter, sizeof s->filter);
+    atomic_store(&s_drv.refuse, s->refuse);
+    rhi_rebuild_request(s_dev, var, true);
+    rhi_rebuild_stats r = { 0 };
+    const int swapped = rhi_rebuild_poll(s_dev, &r);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    const unsigned objects = rhi_pipeline_objects(s_dev, NULL) - rest;
+    const bool same = rhi_pipeline_forms_same(p, 0, 1);
+    const int d[3] = { form_draws(p, 0), form_draws(p, 1), form_draws(p, 2) };
+    const bool ok = swapped && r.built == s->built && r.failed == s->failed && objects == s->objects &&
+                    r.rebuilt == (s->built && !s->failed) && r.forms_failed == s->lost &&
+                    rhi_pipeline_forms_failed(p) == s->lost && r.held == objects + rest && same == s->same01 &&
+                    memcmp(d, s->draws, sizeof d) == 0;
+    printf("forms_control: %-34s built %u rebuilt %u failed %u objects %u, forms 0 and 1 %s, drawing %d %d %d, failed forms %#x: %s\n",
+           s->name, r.built, r.rebuilt, r.failed, objects, same ? "one" : "two", d[0], d[1], d[2], r.forms_failed, ok ? "ok" : "WRONG");
+    return !ok;
+}
+
+/** @brief The objects a pipeline with a filtered twin holds as the set of texel filters changes.
+ *
+ * A set builds the create infos it is the first to want and no other, what
+ * stands is taken over whatever form names it, a request that supersedes one
+ * keeps the builds both want, and a refused build leaves the form the object
+ * it had. Display owner, with no rebuild in flight.
+ * @return 1 when a step differs, else 0. */
+static int forms_control(void)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND, F = RHI_TEX_FILTER_SCENE_FREE };
+    static const forms_step k[] = {
+        { "bilinear everywhere", 2, { 0, B }, false, REFUSE_NONE, 1, 0, 1, true, { B, B, B }, 0 },
+        { "bilinear beside nearest", 3, { N, B }, false, REFUSE_NONE, 1, 0, 2, false, { N, B, N }, 0 },
+        { "bilinear everywhere again", 2, { 0, B }, false, REFUSE_NONE, 0, 0, 1, true, { B, B, B }, 0 },
+        { "a second filter beside it", 6, { 0, B, F }, false, REFUSE_NONE, 1, 0, 2, true, { B, B, F }, 0 },
+        { "the two forms exchanged", 6, { 0, F, B }, false, REFUSE_NONE, 0, 0, 2, true, { F, F, B }, 0 },
+        { "one filter twice", 6, { 0, B, B }, false, REFUSE_NONE, 0, 0, 1, true, { B, B, B }, 0 },
+        { "nearest", 1, { N }, false, REFUSE_NONE, 1, 0, 1, true, { N, N, N }, 0 },
+        { "a mix over a request in flight", 3, { N, B }, true, REFUSE_NONE, 1, 0, 2, false, { N, B, N }, 0 },
+        { "nearest, kept", 1, { N }, false, REFUSE_NONE, 0, 0, 1, true, { N, N, N }, 0 },
+        { "bilinear beside it, refused", 3, { N, B }, false, REFUSE_ALL, 1, 1, 1, true, { N, N, N }, 2 },
+        { "the same again", 3, { N, B }, false, REFUSE_NONE, 1, 0, 2, false, { N, B, N }, 0 },
+        { "another everywhere, refused", 2, { 0, F }, false, REFUSE_ALL, 1, 1, 1, true, { B, B, B }, 2 },
+        { "nearest at the end", 1, { N }, false, REFUSE_NONE, 1, 0, 1, true, { N, N, N }, 0 },
+        { "two beside it, the first refused", 7, { N, B, F }, false, B, 2, 1, 2, true, { N, N, F }, 2 },
+        { "the same two again", 7, { N, B, F }, false, REFUSE_NONE, 1, 0, 3, false, { N, B, F }, 0 },
+        { "nearest after them", 1, { N }, false, REFUSE_NONE, 0, 0, 1, true, { N, N, N }, 0 },
+    };
+    /* The legs before leave the untextured or the wireframe view on as often as
+     * not, and those take no filter. */
+    rhi_rebuild_stats r;
+    forms_show(rhi_tex_forms_one(N), &r);
+    atomic_store(&s_drv.watch, true);
+    const unsigned rest = rhi_pipeline_objects(s_dev, NULL);
+    rhi_pipeline *p = rhi_create_pipeline(s_dev, &k_twin_desc);
+    if (!p) { printf("forms_control: no pipeline\n"); return 1; }
+    int bad = 0;
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) bad |= forms_step_run(&k[i], p, rest);
+    rhi_retire_pipeline(s_dev, p);
+    atomic_store(&s_drv.watch, false);
+    return bad;
+}
+
+/** @brief Copy an embedded stage's SPIR-V.
+ *
+ * @param name The .spv name.
+ * @param n Receives the word count, 0 when the stage is missing.
+ * @return The malloc'd words, or NULL. */
+static uint32_t *stage_words(const char *name, size_t *n)
+{
+    uint32_t *w = NULL;
+    *n = 0;
+    for (unsigned i = 0; i < g_rhi_embedded_shader_count && !w; i++) {
+        if (strcmp(g_rhi_embedded_shaders[i].name, name) != 0) continue;
+        w = malloc(g_rhi_embedded_shaders[i].size);
+        if (!w) return NULL;
+        memcpy(w, g_rhi_embedded_shaders[i].data, g_rhi_embedded_shaders[i].size);
+        *n = g_rhi_embedded_shaders[i].size / 4;
+    }
+    return w;
+}
+
+/* One step of twins_control: the twin handed over first, the filters
+ * requested, by form, whose they are, and what the swap must report for one
+ * pipeline whose fragment stage is given as words. */
+typedef struct {
+    const char *name;
+    int         put;          /* TWIN_*: the module handed over */
+    uint64_t    put_own, put_stage;
+    uint8_t     used, filter[3];
+    uint64_t    own[3];
+    unsigned    built, objects;
+    bool        same12;       /* forms 1 and 2 are one object */
+    int         draws[3];
+    unsigned    held;         /* the twins the device holds after the swap */
+} twins_step;
+enum { TWIN_NONE, TWIN_A, TWIN_B };
+
+/** @brief Hand over one step's twin, request its filters, wait for the swap and compare.
+ * @param s The step.
+ * @param p The pipeline.
+ * @param rest The objects every other registered pipeline holds.
+ * @param w The two modules, TWIN_A and TWIN_B.
+ * @param n Their word count.
+ * @return 1 when a value differs, else 0. */
+static int twins_step_run(const twins_step *s, rhi_pipeline *p, unsigned rest, uint32_t *const w[2], size_t n)
+{
+    if (s->put && !rhi_stage_twin_put(s_dev, s->put_stage, s->put_own, w[s->put - 1], n, RHI_SPEC_MOD_TWIN)) return 1;
+    rhi_tex_forms tex = { .used = s->used };
+    memcpy(tex.filter, s->filter, sizeof s->filter);
+    memcpy(tex.own, s->own, sizeof s->own);
+    rhi_rebuild_stats r;
+    forms_show(tex, &r);
+    const unsigned objects = rhi_pipeline_objects(s_dev, NULL) - rest, held = rhi_stage_twins(s_dev);
+    const bool same = rhi_pipeline_forms_same(p, 1, 2);
+    const int d[3] = { form_draws(p, 0), form_draws(p, 1), form_draws(p, 2) };
+    const bool ok = r.built == s->built && !r.failed && objects == s->objects && same == s->same12 && held == s->held &&
+                    memcmp(d, s->draws, sizeof d) == 0;
+    printf("twins_control: %-46s built %u objects %u, forms 1 and 2 %s, drawing %d %d %d, %u twin(s) held: %s\n",
+           s->name, r.built, objects, same ? "one" : "two", d[0], d[1], d[2], held, ok ? "ok" : "WRONG");
+    return !ok;
+}
+
+/** @brief The filtered twins of a stage given as words, handed over and let go while the filters change.
+ *
+ * A form whose filter has no twin yet draws the plain stage and gets its own
+ * at the next request after the twin came. Filters of other owners are other
+ * objects, unless their modules are the same. A filter that is not shown any
+ * more lets go of its twin, the engine's does not, and the last pipeline of a
+ * stage lets go of all. Display owner, with no rebuild in flight.
+ * @return 1 when a step differs, else 0. */
+static int twins_control(void)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND, S = 41, OTHER = 42 };
+    static const twins_step k[] = {
+        { "a filter without a twin", TWIN_NONE, 0, 0, 3, { N, B }, { 0 }, 0, 1, true, { N, N, N }, 0 },
+        { "a twin of another stage", TWIN_A, 0, OTHER, 3, { N, B }, { 0 }, 0, 1, true, { N, N, N }, 0 },
+        { "its own twin", TWIN_A, 0, S, 3, { N, B }, { 0 }, 1, 2, false, { N, B, N }, 1 },
+        { "a mod's filter without a twin", TWIN_NONE, 0, 0, 3, { N, B }, { 0, 7 }, 0, 1, true, { N, N, N }, 1 },
+        { "its own twin for that", TWIN_B, 7, S, 3, { N, B }, { 0, 7 }, 1, 2, false, { N, B, N }, 2 },
+        { "the engine's beside the mod's", TWIN_NONE, 0, 0, 7, { N, B, B }, { 0, 0, 7 }, 1, 3, false, { N, B, B }, 2 },
+        { "the two exchanged", TWIN_NONE, 0, 0, 7, { N, B, B }, { 0, 7, 0 }, 0, 3, false, { N, B, B }, 2 },
+        { "the mod's gone", TWIN_NONE, 0, 0, 3, { N, B }, { 0 }, 0, 2, false, { N, B, N }, 1 },
+        { "a second mod's with the engine's module", TWIN_A, 8, S, 7, { N, B, B }, { 0, 0, 8 }, 0, 2, true, { N, B, B }, 2 },
+        { "nearest", TWIN_NONE, 0, 0, 1, { N }, { 0 }, 0, 1, true, { N, N, N }, 1 },
+    };
+    size_t n = 0, tn = 0, tb = 0;
+    uint32_t *const plain = stage_words("psx_scene.frag.spv", &n);
+    uint32_t *const w[2] = { stage_words("psx_scene_filt.frag.spv", &tn), stage_words("psx_scene_filt.frag.spv", &tb) };
+    rhi_rebuild_stats r;
+    forms_show(rhi_tex_forms_one(N), &r);
+    atomic_store(&s_drv.watch, true);
+    const unsigned rest = rhi_pipeline_objects(s_dev, NULL);
+    rhi_pipeline_desc d = k_twin_desc;
+    d.frag_stage = S;
+    rhi_compile_job *job = plain && w[0] && w[1]
+        ? rhi_compile_job_new(s_dev, &d, NULL, 0, plain, n, rhi_pipe_variant_current(), 0, rhi_pipe_variant_epoch()) : NULL;
+    rhi_pipeline *p = NULL;
+    if (job && rhi_compile_job_run(s_dev, job, 0) == 0) p = rhi_compile_job_install(s_dev, job);
+    else rhi_compile_job_discard(s_dev, job);
+    int bad = p == NULL;
+    if (!p) printf("twins_control: no pipeline\n");
+    else w[1][2] ^= 1u;   /* another generator number: other bytes, the same module */
+    for (size_t i = 0; p && i < sizeof k / sizeof k[0]; i++) bad |= twins_step_run(&k[i], p, rest, w, tn);
+    if (p) rhi_retire_pipeline(s_dev, p);
+    if (p && rhi_stage_twins(s_dev)) {
+        printf("twins_control: %u twin(s) held after the last pipeline: WRONG\n", rhi_stage_twins(s_dev));
+        bad = 1;
+    }
+    atomic_store(&s_drv.watch, false);
+    free(plain); free(w[0]); free(w[1]);
+    return bad;
+}
+
+/** @brief A twin that comes while a rebuild to its filter is out, and one that comes while its pipeline's own compile is.
+ *
+ * Each is owed until the same variant is requested again, and is drawn after
+ * the next swap; a twin no pipeline names is not owed. Display owner, with
+ * no rebuild in flight.
+ * @return 1 when a value differs, else 0. */
+static int late_twin_control(void)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND, S = 51 };
+    size_t n = 0, tn = 0;
+    uint32_t *const plain = stage_words("psx_scene.frag.spv", &n), *const twin = stage_words("psx_scene_filt.frag.spv", &tn);
+    int bad = !plain || !twin;
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    for (int ahead = 0; ahead < 2 && !bad; ahead++) {
+        rhi_pipeline_desc d = k_twin_desc;
+        d.frag_stage = S + (uint64_t)ahead;
+        forms_show(rhi_tex_forms_one(ahead ? B : N), &r);
+        rhi_pipe_variant var = rhi_pipe_variant_current();
+        rhi_compile_job *job = rhi_compile_job_new(s_dev, &d, NULL, 0, plain, n, var, 0, rhi_pipe_variant_epoch());
+        if (!job || rhi_compile_job_run(s_dev, job, 0) != 0) { rhi_compile_job_discard(s_dev, job); bad = 1; break; }
+        rhi_pipeline *p = ahead ? NULL : rhi_compile_job_install(s_dev, job);
+        var.tex = rhi_tex_forms_one(B);
+        if (!ahead) rhi_rebuild_request(s_dev, var, false);
+        (void)rhi_stage_twin_put(s_dev, 99, 0, twin, tn, RHI_SPEC_MOD_TWIN);
+        const bool foreign = rhi_stage_twins_owed(s_dev);
+        (void)rhi_stage_twin_put(s_dev, d.frag_stage, 0, twin, tn, RHI_SPEC_MOD_TWIN);
+        if (ahead) p = rhi_compile_job_install(s_dev, job);
+        const bool owed = rhi_stage_twins_owed(s_dev);
+        const int before = form_draws(p, 0);
+        rhi_rebuild_request(s_dev, var, true);
+        (void)rhi_rebuild_poll(s_dev, &r);
+        const int after = form_draws(p, 0);
+        const bool ok = !foreign && owed && before == N && after == B && !rhi_stage_twins_owed(s_dev);
+        printf("late_twin_control: %s: owed %d, by another stage's %d, drawing %d, then %d: %s\n",
+               ahead ? "a twin ahead of its pipeline's install" : "a twin behind a request to its filter", owed, foreign,
+               before, after, ok ? "ok" : "WRONG");
+        bad |= !ok;
+        rhi_retire_pipeline(s_dev, p);
+    }
+    forms_show(rhi_tex_forms_one(N), &r);
+    atomic_store(&s_drv.watch, false);
+    free(plain); free(twin);
+    return bad;
+}
+
+/* A row of refused_twin_control: the creates refused at the first create and at
+ * the rebuild after it, and what the pipeline draws behind each. */
+typedef struct {
+    const char *what;
+    int         how;      /* the VkResult */
+    int         first, then;   /* REFUSE_*, or a filter */
+    bool        there;    /* there is a pipeline, and a rebuild is owed */
+    int         after;    /* the filter drawn behind the rebuild; ahead of it nearest */
+} refused_row;
+
+/** @brief Run one row beside a pipeline of the same material that has its twin already.
+ * @param k The row.
+ * @param mate That pipeline.
+ * @param plain The material's words.
+ * @param n Their count.
+ * @return 1 when a value differs, else 0. */
+static int refused_row_run(const refused_row *k, rhi_pipeline *mate, const uint32_t *plain, size_t n)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND };
+    rhi_pipeline_desc d = k_twin_desc;
+    rhi_rebuild_stats r = { 0 };
+    d.frag_stage = 61;
+    d.blend = RHI_BLEND_ADD;
+    atomic_store(&s_drv.how, k->how);
+    atomic_store(&s_drv.refused, 0);
+    atomic_store(&s_drv.refuse, k->first);
+    rhi_pipeline *p = rhi_create_pipeline_spv(s_dev, &d, NULL, 0, plain, n);
+    const int refused = atomic_load(&s_drv.refused);
+    const bool owed = rhi_stage_twins_owed(s_dev);
+    const int before = p ? form_draws(p, 0) : -1;
+    atomic_store(&s_drv.refuse, k->then);
+    rhi_rebuild_request(s_dev, rhi_pipe_variant_current(), true);
+    (void)rhi_rebuild_poll(s_dev, &r);
+    const bool still = rhi_stage_twins_owed(s_dev);
+    const int after = p ? form_draws(p, 0) : -1, beside = form_draws(mate, 0);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    atomic_store(&s_drv.how, 0);
+    const bool ok = !p == !k->there && owed == k->there && !still && before == (k->there ? N : -1) &&
+                    after == (k->there ? k->after : -1) && beside == B;
+    printf("refused_twin_control: %s: a pipeline %d, %d create(s) refused, owed %d, then %d, drawing %d, then %d, beside it %d: %s\n",
+           k->what, p != NULL, refused, owed, still, before, after, beside, ok ? "ok" : "WRONG");
+    if (p) rhi_retire_pipeline(s_dev, p);
+    return !ok;
+}
+
+/** @brief A pipeline whose filtered twin the driver refuses at its first create: it draws the plain stage, and the one rebuild that is owed tries the twin again.
+ *
+ * Another pipeline of the material keeps its twin. A lost device is no verdict
+ * on the twin: the plain stage is not tried, and nothing is owed. Display
+ * owner, with no rebuild in flight.
+ * @return 1 when a value differs, else 0. */
+static int refused_twin_control(void)
+{
+    enum { N = RHI_TEX_FILTER_NEAREST, B = RHI_TEX_FILTER_SCENE_BOUND };
+    static const refused_row k[] = {
+        { "refused once", VK_ERROR_INVALID_SHADER_NV, B, REFUSE_NONE, true, B },
+        { "refused twice", VK_ERROR_INVALID_SHADER_NV, B, B, true, N },
+        { "without memory once", VK_ERROR_OUT_OF_DEVICE_MEMORY, B, REFUSE_NONE, true, B },
+        { "refused with the plain stage", VK_ERROR_INVALID_SHADER_NV, REFUSE_ALL, REFUSE_NONE, false, N },
+        { "a lost device", VK_ERROR_DEVICE_LOST, B, REFUSE_NONE, false, N },
+    };
+    size_t n = 0, tn = 0;
+    uint32_t *const plain = stage_words("psx_scene.frag.spv", &n), *const twin = stage_words("psx_scene_filt.frag.spv", &tn);
+    int bad = !plain || !twin;
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    forms_show(rhi_tex_forms_one(B), &r);
+    rhi_pipeline_desc d = k_twin_desc;
+    d.frag_stage = 61;
+    if (!bad) (void)rhi_stage_twin_put(s_dev, d.frag_stage, 0, twin, tn, RHI_SPEC_MOD_TWIN);
+    rhi_pipeline *mate = bad ? NULL : rhi_create_pipeline_spv(s_dev, &d, NULL, 0, plain, n);
+    bad |= !mate;
+    for (size_t i = 0; mate && i < sizeof k / sizeof k[0]; i++) bad |= refused_row_run(&k[i], mate, plain, n);
+    if (mate) rhi_retire_pipeline(s_dev, mate);
+    forms_show(rhi_tex_forms_one(N), &r);
+    atomic_store(&s_drv.watch, false);
+    free(plain); free(twin);
+    return bad;
+}
+
 /** @brief Wait until the pool has run a number of jobs since a snapshot, or a second passes.
  *
  * @param p0 The snapshot.
@@ -1292,6 +1718,106 @@ static unsigned pool_ran_since(const rhi_compile_pool_stats *p0, unsigned n)
 }
 
 /* Wake calls of the ahead walk (ahead_wake). */
+/** @brief A result whose compile of one filter failed is stale once that filter is drawn, and a pipeline compiled again draws it.
+ *
+ * Compiles a pipeline for two filters with the first one's creates refused,
+ * shows the first one everywhere, and installs the result as the late
+ * compiles do: pointed at the shown variant and run again when it is stale.
+ * Display owner, with no rebuild in flight.
+ * @return 1 when it draws another filter, else 0. */
+static int failed_form_control(void)
+{
+    enum { B = RHI_TEX_FILTER_SCENE_BOUND, F = RHI_TEX_FILTER_SCENE_FREE };
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    forms_show((rhi_tex_forms){ .used = 6, .filter = { 0, B, F } }, &r);
+    rhi_compile_job *job = rhi_compile_job_new(s_dev, &k_twin_desc, NULL, 0, NULL, 0,
+                                               rhi_pipe_variant_current(), 0, rhi_pipe_variant_epoch());
+    atomic_store(&s_drv.refuse, B);
+    const int rc = rhi_compile_job_run(s_dev, job, 0);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    const bool before = rhi_compile_job_variant_stale(s_dev, job);
+    forms_show(rhi_tex_forms_one(B), &r);
+    const bool after = rhi_compile_job_variant_stale(s_dev, job);
+    if (after) {
+        rhi_compile_job_retarget(s_dev, job);
+        (void)rhi_compile_job_run(s_dev, job, 0);
+    }
+    rhi_pipeline *p = rhi_compile_job_install(s_dev, job);
+    const int drawn = p ? form_draws(p, 1) : -1;
+    if (p) rhi_retire_pipeline(s_dev, p);
+    forms_show(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST), &r);
+    atomic_store(&s_drv.watch, false);
+    const bool ok = rc == 0 && !before && after && drawn == B;
+    printf("failed_form_control: run %d, stale before the switch %d, after it %d, drawing %d of %d: %s\n", rc,
+           before, after, drawn, B, ok ? "ok" : "WRONG");
+    return !ok;
+}
+
+/** @brief A probe that finds one of a job's two filters uncached says so, and the run after it compiles that one and keeps the other.
+ *
+ * Display owner, with no rebuild in flight.
+ * @return 1 when the probe reports another result or the job lacks a filter after both runs, else 0. */
+static int partial_probe_control(void)
+{
+    enum { B = RHI_TEX_FILTER_SCENE_BOUND, F = RHI_TEX_FILTER_SCENE_FREE };
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    forms_show((rhi_tex_forms){ .used = 6, .filter = { 0, B, F } }, &r);
+    rhi_compile_job *job = rhi_compile_job_new(s_dev, &k_twin_desc, NULL, 0, NULL, 0,
+                                               rhi_pipe_variant_current(), 0, rhi_pipe_variant_epoch());
+    atomic_store(&s_drv.uncached, true);
+    atomic_store(&s_drv.refuse, F);
+    const int probe = rhi_compile_job_run(s_dev, job, RHI_COMPILE_PROBE);
+    atomic_store(&s_drv.uncached, false);
+    atomic_store(&s_drv.refuse, B);   /* a run that made B again would lose it */
+    const int rest = rhi_compile_job_run(s_dev, job, 0);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    rhi_pipeline *p = rhi_compile_job_install(s_dev, job);
+    const int d1 = p ? form_draws(p, 1) : -1, d2 = p ? form_draws(p, 2) : -1;
+    rhi_retire_pipeline(s_dev, p);
+    forms_show(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST), &r);
+    atomic_store(&s_drv.watch, false);
+    const bool ok = probe == 1 && rest == 0 && d1 == B && d2 == F;
+    printf("partial_probe_control: probe %d, run %d, drawing %d %d of %d %d: %s\n", probe, rest, d1, d2, B, F,
+           ok ? "ok" : "WRONG");
+    return !ok;
+}
+
+/** @brief A failed build whose request was superseded does not end the wait of a later one for the same filter.
+ *
+ * Requests a filter whose creates are refused, lets its build return without
+ * draining it, then requests another and the first again. Display owner, with
+ * no rebuild in flight.
+ * @return 1 when the swap reports a failure or draws another filter, else 0. */
+static int superseded_failure_control(void)
+{
+    enum { B = RHI_TEX_FILTER_SCENE_BOUND, F = RHI_TEX_FILTER_SCENE_FREE };
+    rhi_rebuild_stats r;
+    atomic_store(&s_drv.watch, true);
+    forms_show(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST), &r);
+    rhi_pipeline *p = rhi_create_pipeline(s_dev, &k_twin_desc);
+    rhi_pipe_variant var = rhi_pipe_variant_current();
+    rhi_compile_pool_stats p0;
+    rhi_compile_pool_stats_get(s_dev, &p0);
+    atomic_store(&s_drv.refuse, B);
+    var.tex = rhi_tex_forms_one(B);
+    rhi_rebuild_request(s_dev, var, false);
+    const unsigned ran = pool_ran_since(&p0, 1);
+    atomic_store(&s_drv.refuse, REFUSE_NONE);
+    var.tex = rhi_tex_forms_one(F);
+    rhi_rebuild_request(s_dev, var, false);
+    forms_show(rhi_tex_forms_one(B), &r);
+    const int drawn = p ? form_draws(p, 1) : -1;
+    if (p) rhi_retire_pipeline(s_dev, p);
+    forms_show(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST), &(rhi_rebuild_stats){ 0 });
+    atomic_store(&s_drv.watch, false);
+    const bool ok = ran == 1 && r.requests == 3 && r.stale == 2 && r.failed == 0 && r.rebuilt == 1 && drawn == B;
+    printf("superseded_failure_control: %u refused run, %u requests, %u stale results, %u failed, drawing %d of %d: %s\n",
+           ran, r.requests, r.stale, r.failed, drawn, B, ok ? "ok" : "WRONG");
+    return !ok;
+}
+
 static atomic_uint s_ahead_wakes;
 
 /** @brief Count one wake call of the ahead walk: a walk job returned on a compile worker. */
@@ -1506,15 +2032,48 @@ static bool load_frag_words(void)
     return true;
 }
 
-/** @brief Install and retire one pipeline off the display owner: the seam check's negative control.
+/* Seam violations each step of seam_control_main counted. */
+static struct { unsigned read, install, retire; } s_seam_by;
+
+/** @brief Read the forms shown, install a pipeline and retire it, off the display owner, and note what each step counted.
  *
  * @param arg A compiled job.
  * @return 0. */
 static int SDLCALL seam_control_main(void *arg)
 {
+    const unsigned at0 = rhi_seam_violations();
+    (void)rhi_pipe_variant_current();
+    const unsigned at1 = rhi_seam_violations();
     rhi_pipeline *p = rhi_compile_job_install(s_dev, (rhi_compile_job *)arg);
+    const unsigned at2 = rhi_seam_violations();
     if (p) rhi_retire_pipeline(s_dev, p);
+    s_seam_by.read = at1 - at0;
+    s_seam_by.install = at2 - at1;
+    s_seam_by.retire = rhi_seam_violations() - at2;
     return 0;
+}
+
+/** @brief Negative control of the seam check: each place that owes a check has to count off the display owner.
+ *
+ * Three places count: the read of the forms shown (tex_forms_shown), the
+ * registry's link and its unlink. The read is made alone first. An install
+ * reads the forms once and links, so it counts what the lone read did and
+ * one for the link; the retirement counts the unlink.
+ * @return 0 when each place counted, 1 not. */
+static int seam_control(void)
+{
+    rhi_compile_job *cj = rhi_compile_job_new(s_dev, &k_postfx_desc, NULL, 0, s_frag_words,
+                                              s_frag_n, rhi_pipe_variant_current(), 0, 0);
+    if (cj && rhi_compile_job_run(s_dev, cj, 0) == 0) {
+        SDL_WaitThread(SDL_CreateThread(seam_control_main, "stress-seam", cj), NULL);
+    } else {
+        rhi_compile_job_discard(s_dev, cj);
+    }
+    const bool read = s_seam_by.read == 1, link = s_seam_by.install == s_seam_by.read + 1, unlink = s_seam_by.retire == 1;
+    printf("seam_control: off the owner the read of the forms shown counted %u (%s), an install %u (link %s), a retirement %u (unlink %s): %s\n",
+           s_seam_by.read, read ? "checked" : "NOT CHECKED", s_seam_by.install, link ? "checked" : "NOT CHECKED",
+           s_seam_by.retire, unlink ? "checked" : "NOT CHECKED", read && link && unlink ? "engaged" : "NOT ENGAGED");
+    return !(read && link && unlink);
 }
 
 /** @brief Run the no-compile leg, the harness-worker leg and the compile-pool leg, and judge the compiling legs.
@@ -1579,20 +2138,15 @@ int main(int argc, char **argv)
     printf("workers=%d seconds=%d seam_violations=%u\n", workers, seconds, seams);
     if (seams) fail = 1;
 
-    /* Negative control: a registry link and unlink from a thread that does
-     * not own the display must each count one seam violation. */
-    rhi_compile_job *cj = rhi_compile_job_new(s_dev, &k_postfx_desc, NULL, 0, s_frag_words,
-                                              s_frag_n, rhi_pipe_variant_current(), 0, 0);
-    if (cj && rhi_compile_job_run(s_dev, cj, 0) == 0) {
-        SDL_WaitThread(SDL_CreateThread(seam_control_main, "stress-seam", cj), NULL);
-    } else {
-        rhi_compile_job_discard(s_dev, cj);
-    }
-    const unsigned seam_hits = rhi_seam_violations() - seams;
-    printf("seam_control: off-owner link+unlink counted %u violation(s) (want 2): %s\n", seam_hits,
-           seam_hits == 2 ? "engaged" : "NOT ENGAGED");
-    if (seam_hits != 2) fail = 1;
+    fail |= seam_control();
     fail |= stale_control();
+    fail |= forms_control();
+    fail |= twins_control();
+    fail |= late_twin_control();
+    fail |= refused_twin_control();
+    fail |= failed_form_control();
+    fail |= partial_probe_control();
+    fail |= superseded_failure_control();
     fail |= ahead_control();
     fail |= stop_control();
 

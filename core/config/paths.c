@@ -1,5 +1,11 @@
 /* paths.c - portable-vs-user data layout. See openpete_paths.h. */
 
+/* CompareStringOrdinal is declared from Windows Vista on; MinGW-w64 pins the
+ * version on the first include of any of its headers. */
+#if defined(_WIN32) && !defined(_WIN32_WINNT)
+#  define _WIN32_WINNT 0x0600
+#endif
+
 #include "openpete_paths.h"
 #include "openpete_env_rows.h"
 #include "openpete_log.h"
@@ -109,15 +115,23 @@ int openpete_paths_is_link(const char* path) {
 #endif
 }
 
-int openpete_paths_lock(const char* path, intptr_t* handle) {
+/** @brief Try once to lock a file, creating it when absent.
+ *
+ * The shared mode opens the file for reading alone, so it also takes a lock
+ * file that this user cannot write.
+ * @param path The file.
+ * @param shared 1 for a lock any number of holders share, 0 for the exclusive one.
+ * @param handle Receives the lock's handle.
+ * @return 0 taken, -1 held by another process, -2 the file cannot be opened or locked (logged). */
+static int lock_try(const char* path, int shared, intptr_t* handle) {
 #ifdef _WIN32
     wchar_t w[OPP_PATH_MAX];
     if (!MultiByteToWideChar(CP_ACP, 0, path, -1, w, (int)(sizeof w / sizeof w[0]))) {
         OPL_ERROR_F("paths", "lock %s: path does not convert", path);
         return -2;
     }
-    HANDLE h = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = CreateFileW(w, shared ? GENERIC_READ : GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD err = GetLastError();
         /* Another process holds the file through the exclusive-open form below. */
@@ -127,11 +141,18 @@ int openpete_paths_lock(const char* path, intptr_t* handle) {
     }
     OVERLAPPED ov;
     memset(&ov, 0, sizeof ov);
-    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)) {
+    if (!LockFileEx(h, (shared ? 0 : LOCKFILE_EXCLUSIVE_LOCK) | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)) {
         const DWORD err = GetLastError();
+        const int no_ranges = err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED;
+        /* The open file is itself the shared lock where byte-range locks are
+         * refused: it keeps the exclusive form below from opening. */
+        if (no_ranges && shared) {
+            *handle = (intptr_t)h;
+            return 0;
+        }
         CloseHandle(h);
         if (err == ERROR_LOCK_VIOLATION) return -1;
-        if (err != ERROR_INVALID_FUNCTION && err != ERROR_NOT_SUPPORTED) {
+        if (!no_ranges) {
             OPL_ERROR_F("paths", "lock %s: cannot lock (Windows error %lu)", path, (unsigned long)err);
             return -2;
         }
@@ -150,12 +171,12 @@ int openpete_paths_lock(const char* path, intptr_t* handle) {
     }
     *handle = (intptr_t)h;
 #else
-    const int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    const int fd = open(path, (shared ? O_RDONLY : O_RDWR) | O_CREAT | O_CLOEXEC, 0644);
     if (fd < 0) {
         OPL_ERROR_F("paths", "lock %s: cannot open (%s)", path, strerror(errno));
         return -2;
     }
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    if (flock(fd, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0) {
         const int err = errno;
         close(fd);
         if (err == EWOULDBLOCK) return -1;
@@ -167,12 +188,24 @@ int openpete_paths_lock(const char* path, intptr_t* handle) {
     return 0;
 }
 
-int openpete_paths_lock_wait(const char* path, intptr_t* handle, int wait_ms, unsigned poll_ms,
-                             int (*cancelled)(void* user), void (*waiting)(void* user), void* user) {
+int openpete_paths_lock(const char* path, intptr_t* handle) { return lock_try(path, 0, handle); }
+
+/** @brief Take a lock in either mode, retrying while another process holds it (openpete_paths_lock_wait).
+ * @param path The file.
+ * @param shared The mode, as lock_try takes it.
+ * @param handle Receives the lock's handle.
+ * @param wait_ms The longest wait in milliseconds, negative for no limit.
+ * @param poll_ms The retry interval in milliseconds.
+ * @param cancelled Returns nonzero to stop waiting; may be NULL.
+ * @param waiting Called once before the first retry; may be NULL.
+ * @param user Passed to both callbacks.
+ * @return As openpete_paths_lock_wait. */
+static int lock_wait(const char* path, int shared, intptr_t* handle, int wait_ms, unsigned poll_ms,
+                     int (*cancelled)(void* user), void (*waiting)(void* user), void* user) {
     const unsigned step = poll_ms ? poll_ms : 1u;
     int waited = 0;
     for (long long elapsed = 0;; elapsed += step) {
-        const int rc = openpete_paths_lock(path, handle);
+        const int rc = lock_try(path, shared, handle);
         if (rc == 0) return waited;
         if (rc != -1) return -2;
         if (wait_ms >= 0 && elapsed >= wait_ms) return -1;
@@ -186,6 +219,16 @@ int openpete_paths_lock_wait(const char* path, intptr_t* handle, int wait_ms, un
         while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
 #endif
     }
+}
+
+int openpete_paths_lock_wait(const char* path, intptr_t* handle, int wait_ms, unsigned poll_ms,
+                             int (*cancelled)(void* user), void (*waiting)(void* user), void* user) {
+    return lock_wait(path, 0, handle, wait_ms, poll_ms, cancelled, waiting, user);
+}
+
+int openpete_paths_lock_shared_wait(const char* path, intptr_t* handle, int wait_ms, unsigned poll_ms,
+                                    int (*cancelled)(void* user), void (*waiting)(void* user), void* user) {
+    return lock_wait(path, 1, handle, wait_ms, poll_ms, cancelled, waiting, user);
 }
 
 void openpete_paths_unlock(intptr_t handle) {
@@ -744,6 +787,28 @@ int openpete_paths_within(const char* path, const char* dir) {
     return cp[n] == '\0' || is_sep(cp[n]) || (n == 1 && is_sep(cd[0]));
 }
 
+#ifdef _WIN32
+/** @brief Convert a path to UTF-16 with every separator a backslash.
+ *
+ * @param p The path.
+ * @param w Receives OPP_PATH_MAX characters at most, the terminator included.
+ * @return 1 on success, 0 when it does not convert or fit. */
+static int wide_path(const char* p, wchar_t* w) {
+    if (!MultiByteToWideChar(CP_ACP, 0, p, -1, w, OPP_PATH_MAX)) return 0;
+    for (; *w; w++) if (*w == L'/') *w = L'\\';
+    return 1;
+}
+#endif
+
+int openpete_paths_same_text(const char* a, const char* b) {
+#ifdef _WIN32
+    wchar_t wa[OPP_PATH_MAX], wb[OPP_PATH_MAX];
+    return wide_path(a, wa) && wide_path(b, wb) && CompareStringOrdinal(wa, -1, wb, -1, TRUE) == CSTR_EQUAL;
+#else
+    return strcmp(a, b) == 0;
+#endif
+}
+
 /* ------------------------------------------------------------------ */
 /* sandbox guard                                                       */
 /* ------------------------------------------------------------------ */
@@ -762,7 +827,7 @@ int openpete_paths_within(const char* path, const char* dir) {
 static int sandbox_real_dirs(char dirs[OPP_REAL_MAX][OPP_PATH_MAX]) {
     static const char* const k_exe_leaves[] = {
         "cards", "states", "logs", "cache", "library", "modules", "mods", "assets",
-        "bk2", "screenshots", "bugreports", "openpete.toml", "openpete-devui.ini"};
+        "bk2", "screenshots", "bugreports", "prepared", "openpete.toml", "openpete-devui.ini"};
     int n = 0;
     for (int cls = 0; cls < 3; cls++)
         if (user_openpete_dir(dirs[n], OPP_PATH_MAX, 0, cls, 1) == 0) n++;
@@ -807,7 +872,7 @@ static int sandbox_refuse_if_real(const char* path, const char* what,
 static int sandbox_check_resolved(char dirs[OPP_REAL_MAX][OPP_PATH_MAX], int n) {
     static const char* const k_state[] = {"cards", "states", "logs", "cache"};
     static const char* const k_data[] = {"library", "modules", "mods", "assets",
-                                         "bk2", "screenshots", "bugreports"};
+                                         "bk2", "screenshots", "bugreports", "prepared"};
     char p[OPP_PATH_MAX];
     for (int cls = 0; cls < 3; cls++)
         if (user_openpete_dir(p, sizeof p, 0, cls, 0) == 0 &&

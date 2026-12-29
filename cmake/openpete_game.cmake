@@ -342,7 +342,7 @@ endfunction()
 # The first-boot module build's inputs, staged next to the executable as
 # <exe dir>/recomp/: manifest/<id>/ (the game's converged manifest
 # manifest/recomp/<serial>/, its psyq.toml and, when the regen wrote one, its
-# channel_sites.txt), src/ (the module source kit) and tools/ (PSXRecomp: on
+# channel_sites.txt with psx_runtime_sites.h), src/ (the module source kit) and tools/ (PSXRecomp: on
 # Windows the tree's own build of it, on Linux the host build when present; on
 # Windows also the exe-export implib the module links against). The
 # serial is recomp.conf's EXE_FILENAME with `_` -> `-` and the dot dropped.
@@ -359,7 +359,10 @@ function(_openpete_game_stage_first_boot GAME_ID EXE EXE_DIR GENERATED SERIAL)
     set(_rdir ${EXE_DIR}/recomp)
     set(_manifest_files ${CMAKE_CURRENT_SOURCE_DIR}/manifest/psyq.toml)
     if(EXISTS ${GENERATED}/channel_sites.txt)
-        list(APPEND _manifest_files ${GENERATED}/channel_sites.txt)
+        # The functions the sites call, declared apart from the source kit:
+        # the kit keys every game's module.
+        list(APPEND _manifest_files ${GENERATED}/channel_sites.txt
+             ${CMAKE_SOURCE_DIR}/core/include/psxrt/psx_runtime_sites.h)
     endif()
     add_custom_command(TARGET ${EXE} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E rm -rf ${_rdir}/manifest/${GAME_ID}
@@ -393,7 +396,8 @@ endfunction()
 # once per build tree. BUILD_ALWAYS hands every build to the sub-build, whose
 # own dependency scan rebuilds the executable after any recompiler source
 # changes, so the copy the first-boot kit stages is never older than its
-# sources.
+# sources. A Windows build of one source gives one file, byte for byte
+# (cmake/psxrecomp_windows.cmake).
 function(_openpete_psxrecomp_target_build OUT_VAR)
     set(_dir ${CMAKE_BINARY_DIR}/psxrecomp)
     set(_bin ${_dir}/PSXRecomp${CMAKE_EXECUTABLE_SUFFIX})
@@ -409,6 +413,10 @@ function(_openpete_psxrecomp_target_build OUT_VAR)
             list(APPEND _args
                 -DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}
                 -DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER})
+        endif()
+        if(WIN32)
+            list(APPEND _args
+                -DCMAKE_PROJECT_PSXRecomp_INCLUDE:FILEPATH=${CMAKE_SOURCE_DIR}/cmake/psxrecomp_windows.cmake)
         endif()
         ExternalProject_Add(openpete_psxrecomp
             SOURCE_DIR ${CMAKE_SOURCE_DIR}/third_party/psxrecomp/recompiler
@@ -648,6 +656,12 @@ function(openpete_add_game GAME_ID)
         COMMENT "${GAME_ID}: generated C matches the recompiler source"
         VERBATIM)
     add_dependencies(${_module} ${_tag}_recomp_stamp)
+    if(EXISTS ${_generated}/channel_sites.txt)
+        # Declares the functions the game's replaced call sites call
+        # (first_boot_build passes the same).
+        target_compile_options(${_module} PRIVATE
+            "SHELL:-include ${CMAKE_SOURCE_DIR}/core/include/psxrt/psx_runtime_sites.h")
+    endif()
     target_include_directories(${_module} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${_common}

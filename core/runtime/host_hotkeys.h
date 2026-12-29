@@ -75,7 +75,7 @@ void step_after_vbl(bool stepping, bool *step_one);
  * settings menu is open no key reads and no fullscreen gesture toggles.
  * @param split Whether the thread split is active: the fullscreen toggle
  *        then goes to the window-owning thread as a request. */
-void host_hotkeys_toggles(bool split);
+void host_hotkeys_toggles(bool split) OP_REQUIRES(sim);
 
 /** @brief Apply the fill-tag inspector keys: the engage toggle, then while engaged the preview toggle, the three verdict marks and undo; no key reads while the settings menu is open. */
 void host_hotkeys_fillpick(void);

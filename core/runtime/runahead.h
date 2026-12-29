@@ -166,24 +166,21 @@ typedef struct {
 
 /** @brief Seed the live runahead request from --runahead, so the loop's first iteration arms it through the live re-arm path.
  * @param opts The parsed options. */
-void host_runahead_seed(const openpete_options_t* opts);
+void host_runahead_seed(const openpete_options_t* opts) OP_REQUIRES(sim);
 
 /** @brief Raise the live runahead depth request; the next runahead_apply_live re-arms when it differs from the current request.
  * @param n The requested depth, 0 to disarm. */
-void runahead_request(int n);
-
-/** @brief Return the requested runahead depth, before the mod capability gate.
- * @return The request --runahead or the live setter last made. */
-int runahead_requested(void);
+void runahead_request(int n) OP_REQUIRES(sim);
 
 /** @brief Drop the held runahead snapshot and mark the arming dirty, so the next runahead_apply_live re-checks the capability gate against the enabled mod set. */
-void runahead_disarm(void);
+void runahead_disarm(void) OP_REQUIRES(sim);
 
 /** @brief Apply a changed runahead request at the top of a host iteration: the capability gate, the snapshot allocation and the interp reset across a depth change.
  *
- * Publishes the applied depth for openpete_runahead_get. A no-op when no
- * request or disarm is pending. */
-void runahead_apply_live(void);
+ * Publishes the applied depth for openpete_runahead_get; the request stays
+ * as it was made (openpete_runahead_requested), also when the gate refuses
+ * it. A no-op when no request or disarm is pending. */
+void runahead_apply_live(void) OP_REQUIRES(sim);
 
 /** @brief Check the pending runahead predictions that target the committed tick now in RAM, printing a mismatch on stderr.
  *

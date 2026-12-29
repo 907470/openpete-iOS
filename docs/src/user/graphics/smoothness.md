@@ -78,5 +78,7 @@ checkbox for off and on, and while on, buttons for 1, 2 and 3
 
 Each tick of runahead costs about one extra tick of CPU work per tick. The
 game's state is unchanged by it: runahead computes the same ticks, earlier.
-Runahead is suspended during level loads. A mod can refuse runahead; the
-dev overlay row then returns to 0. A change shows as a one-tick jump.
+Runahead is suspended during level loads. A mod can refuse runahead: it is
+then off while that mod is enabled, the dev overlay names the mod under the
+row, and your setting stays and applies again when the mod is turned off. A
+change shows as a one-tick jump.

@@ -30,7 +30,21 @@ COLUMN = {"d": r"-?\d+", "x": r"0x[0-9A-Fa-f]+", "w": r"[a-z]+", "D": r"-?\d+|-"
 # A row of the kinds in RUNS stands for as many calls as the named column says;
 # the queries a recorder skips are in a .vsync trailer alone, among its calls
 # (`earlier`) or beside them (`ares`).
+# A run is at least 1 and no longer than the loaders of core/diag/psxtrace_schedule.c
+# take: SCHED_POLL_RUN_MAX for a poll, what 32 bits hold for a query, one for a
+# wait, and for the VBLANKs of .sio0 what is left below SCHED_VBL_MAX.
 RUNS = {"vsync": 8, "cdsync": 5, "spuxfer": 5, "sio0": 3}
+LONGEST = {"cdsync": 65536, "spuxfer": 65536}
+VBL_MAX = 1 << 26
+
+
+def longest(kind, row):
+    """Return the longest run ROW of KIND can stand for."""
+    if kind == "sio0":
+        return VBL_MAX - int(row[2])
+    return LONGEST.get(kind, 0xFFFFFFFF if kind != "vsync" or row[2] == "-1" else 1)
+
+
 FORMS = {
     "vsync": ("dddddddddx", 2, 6, False, "calls"),
     "loads": ("ddddddxxDDDDW", 3, 3, True, "reads issued"),
@@ -65,7 +79,7 @@ def trace_problem(path):
     gte = Path(f"{path}.gte")
     rows = [line.split() for line in gte.read_text().splitlines() if line[:1] != "#"] if gte.exists() else []
     if gte.exists() and ([row[0] for row in rows] != [str(n) for n in range(len(rows))] or not len(records) - 1 <= len(rows) <= len(records)
-                         or any(len(row) != 6 for row in rows)):
+                         or not all(re.fullmatch(r"\d+ \d+( (0|[0-9a-f]{16})){3} \d+", " ".join(row)) for row in rows)):
         return "its .gte rows are not one per record, in order"
     return None
 
@@ -80,11 +94,24 @@ def pattern(kind):
     return re.compile(" ".join(fixed) + tail + (r"(?: \S+)*" if more else ""))
 
 
+# How many fields a libspu call of each kind has, as the loader reads them.
+SPUQ_FIELDS = {"setkey": (9,), "keystatus": (8,), "allkeys": (8,), "voiceattr": (9, 22), "spuwrite": (10, 11)}
+CARD_STEPS = 65536   # SCHED_CARD_STEPS_MAX
+UNREAD = {
+    "loads": lambda row, last: (row[8] == "-") != (row[-1] in ("pending", "reissued")) or row[8] == "-" and row[8:12] != ["-"] * 4,
+    "card": lambda row, last: len(row) > 4 and not int(row[4]) == len(row) - 5 <= CARD_STEPS or not all(x.isdigit() for x in row),
+    "padcmd": lambda row, last: not 0 <= int(row[2]) < VBL_MAX,
+    "sio0": lambda row, last: not 0 <= int(row[2]) < VBL_MAX or last is not None and int(row[2]) < int(last[2]) + int(last[3]),
+    "spuq": lambda row, last: len(row) not in SPUQ_FIELDS.get(row[3], ()),
+    "vsync": lambda row, last: int(row[5]) <= 0,
+}
+
+
 def rows_problem(kind, lines, trailer):
     """Return what is wrong with the rows LINES of KIND, or None."""
     _, _, column, gapless, counted = FORMS[kind]
     form, record, tick, seen, calls = pattern(kind), 0, 1, set(), 0
-    run = RUNS.get(kind)
+    run, last, unread = RUNS.get(kind), None, UNREAD.get(kind, lambda *_: False)
     for line in lines:
         text = " ".join(line.split())
         if not form.fullmatch(text):
@@ -97,7 +124,12 @@ def rows_problem(kind, lines, trailer):
             return f"row {line[:80]!r} is out of order, twice there or at tick 0"
         seen.add(number)
         record, tick = at, when
-        calls += int(row[run]) if run is not None and len(row) > run else 1
+        length = int(row[run]) if run is not None and len(row) > run else 1
+        if not 1 <= length <= longest(kind, row):
+            return f"row {line[:80]!r} stands for {length} calls"
+        if unread(row, last):
+            return f"row {line[:80]!r} is not one openpete's loader reads whole"
+        calls, last = calls + length, row
     skipped = sum(int(n) for n in re.findall(r"\b(?:pending|dropped|query_skipped)=(\d+)", trailer))
     said = re.search(rf"\b{counted}=(\d+)", trailer)
     if not said or int(said[1]) not in (calls, calls + skipped):

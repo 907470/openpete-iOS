@@ -1,0 +1,12 @@
+The transition a filter samples the window image after waits in the vertex stage, not the fragment stage that samples.
+Rows: spyro-1:validation-live=FAIL:SYNC-HAZARD-READ-AFTER-WRITE
+
+--- a/core/rhi/rhi_vulkan.c
++++ b/core/rhi/rhi_vulkan.c
+@@ -14330,5 +14330,5 @@
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_ACCESS_SHADER_READ_BIT,
+                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+-                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
++                  VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
+ }

@@ -247,6 +247,9 @@ static unsigned long long s_p1_stage_mismatches = 0;
 /* Checks that found the game's own rest pad over the delivered one
  * (INPUT_STAGE_GAME_REST): counted apart, not a disagreement. */
 static unsigned long long s_p1_stage_game_rests OP_GUARDED_BY(sim) = 0;
+/* Checks on a VBLANK that brought no pad data and showed the game the last
+ * pad (INPUT_STAGE_HELD). */
+static unsigned long long s_p1_stage_held OP_GUARDED_BY(sim) = 0;
 /* First disagreement, kept for the report: a count alone cannot say whether
  * the cause is a one-off boot transient or a live decode path. */
 static unsigned s_p1_stage_first_frame = 0;
@@ -262,8 +265,8 @@ void host_input_exit_report(void) OP_REQUIRES(sim) {
      * which makes the mismatch count uninformative rather than clean. */
     OPL_INFO_F("input-log",
                "slot-0 staging: %llu check(s), %llu mismatch(es), "
-               "%llu buffer(s) the game reset",
-               s_p1_stage_checks, s_p1_stage_mismatches, s_p1_stage_game_rests);
+               "%llu buffer(s) the game reset, %llu held (no pad data: the game was shown the last pad)",
+               s_p1_stage_checks, s_p1_stage_mismatches, s_p1_stage_game_rests, s_p1_stage_held);
     OPL_INFO_F("input-log",
                "pad slots present (VBLs): p1=%llu p2=%llu p3=%llu p4=%llu",
                s_slot_present_vbls[0], s_slot_present_vbls[1],
@@ -722,10 +725,10 @@ void host_input_latch(const host_session_t* S, host_iter_t* it) OP_REQUIRES(sim)
  *
  * The staged bytes are the pad the log stores, published before the tick.
  * A mismatch means the pad buffer ended the tick with other bytes, so an
- * in-tick slot-0 read and the game can have seen different pads: the game
- * was shown the last pad data on a vsync that got none, or the host's write
- * was not the stamped channel. The first mismatch is kept for the exit report. A buffer the game
- * itself reset is counted apart (input_stage_verdict).
+ * in-tick slot-0 read and the game can have seen different pads. The first
+ * one is kept for the exit report. A buffer the game itself reset, and one
+ * that shows the last pad because the VBLANK brought no pad data, are
+ * counted apart (input_stage_verdict).
  * @param p1_staged Slot 0 was staged before the yield.
  * @param frame_before_yield openpete_frame before the yield, the VBL the synthetic stream was staged for.
  * @param bits Player 1 pad bits the guest read.
@@ -743,8 +746,12 @@ static void input_census_staging(bool p1_staged, unsigned frame_before_yield,
             memcpy(dlv.axes, w->axes, sizeof dlv.axes);
         }
         s_p1_stage_checks++;
-        const input_stage_verdict_t v = input_stage_verdict(st, w ? &dlv : NULL, &rb);
+        const uint8_t* sh = psyq_pad_shown_instead ? psyq_pad_shown_instead() : NULL;
+        const openpete_input_port_t shown = sh ? (openpete_input_port_t){ (uint16_t)(sh[2] | sh[3] << 8), { sh[6], sh[7], sh[4], sh[5] }, 1 }
+                                               : (openpete_input_port_t){ 0 };
+        const input_stage_verdict_t v = input_stage_verdict(st, w ? &dlv : NULL, sh ? &shown : NULL, &rb);
         s_p1_stage_game_rests += v == INPUT_STAGE_GAME_REST;
+        s_p1_stage_held += v == INPUT_STAGE_HELD;
         if (v == INPUT_STAGE_MISMATCH) {
             if (s_p1_stage_mismatches == 0) {
                 s_p1_stage_first_frame = openpete_frame;

@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import sys
 import tempfile
 import unittest
@@ -74,7 +75,7 @@ def starts_gate(path):
 
 # What every row passes to openpete: the arguments `...` stands for in oracle_rows.tsv, and the variables.
 EVERY = "--no-config --mods '' --disc DISC --disc-cache 0 --mute 1 --input-lock 1 --psxtrace-verify GOLDEN --frame-limit".split()
-EVERY_SET = {"OPENPETE_GTE_HASH=1", "OPENPETE_HEADLESS_NATIVE=1", "OPENPETE_PRESENT_RAM_ASSERT=1", "OPENPETE_PSXTRACE_RATCHET=strict",
+EVERY_SET = {"ALSOFT_DRIVERS=null", "OPENPETE_GTE_HASH=1", "OPENPETE_HEADLESS_NATIVE=1", "OPENPETE_PRESENT_RAM_ASSERT=1", "OPENPETE_PSXTRACE_RATCHET=strict",
              "OPENPETE_THREAD_ROLE_FATAL=1", "OPENPETE_VIBRATION=0"}
 
 
@@ -87,7 +88,7 @@ class Gate(identity.GoldenIdentity):
         self.log, self.code, self.module = self.dir / "log.txt", self.dir / "code.txt", self.dir / "spyro.so"
         self.args, self.given = self.dir / "args.txt", self.dir / "env.txt"
         self.module.write_bytes(b"module")
-        self.stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.args}"\nenv | grep "^OPENPETE_" | sort > "{self.given}"\n'
+        self.stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.args}"\nenv | grep -E "^(OPENPETE_|ALSOFT_)" | sort > "{self.given}"\n'
                              f'cat "{self.log}"\nexit "$(cat "{self.code}")"\n')
 
     def healthy(self, row="stock", reached=None):
@@ -111,6 +112,32 @@ class Gate(identity.GoldenIdentity):
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return run.returncode, run.stdout, json.loads(out.read_text()) if out.exists() else None
 
+    def test_a_run_with_mods(self):
+        """The gate tells the judge that a run was given mods, by a forwarded --mods-dir in either form, and only then."""
+        raw = "  1.0000 [warn ] mods: raw-probe uses raw-tier addresses: unstable across engine/decomp updates and region-pinned\n"
+        log = self.healthy().replace("said 0 error(s) and 0 ", "said 0 error(s) and 1 ").replace("music: summary", raw + "music: summary")
+        for args, wants in ((["--", "--mods-dir", str(self.dir)], 0), (["--", f"--mods-dir={self.dir}"], 0), (["--", "--mods", ""], 2), ([], 2)):
+            code, printed, _ = self.run_gate(log, *args)
+            self.assertEqual(code, wants, (args, printed))
+
+    def test_the_findings_are_printed(self):
+        """oracle_call.sh --findings prints every finding and the verdict of the gate's output, why nothing ran, or that it holds neither; modtest.py and the rungs show them."""
+        def shown(text):
+            """Return what the second form prints of TEXT."""
+            return subprocess.run([ROOT / "scripts/lib/oracle_call.sh", "--findings"], input=text, capture_output=True, text=True, check=True).stdout.splitlines()
+        code, printed, result = self.run_gate(self.healthy().replace("said 0 error(s) and 0 ", "said 1 error(s) and 2 ") + "  9.0 [error] cd: lost\n")
+        said = shown(printed)
+        self.assertEqual((code, len(said)), (2, len(result["findings"]) + 1), printed)
+        self.assertTrue(all(f"{f['level']} {f['check']}: " in line for f, line in zip(result["findings"], said)), said)
+        self.assertTrue(said[-1].startswith("[psx-oracle] verdict: FAIL"), said)
+        self.assertEqual(shown("[psx-oracle] a\n[psx-oracle] golden x missing\n[psx-oracle] verdict: SKIP (nothing was compared)\n"),
+                         ["[psx-oracle] golden x missing", "[psx-oracle] verdict: SKIP (nothing was compared)"])
+        self.assertEqual(shown("nothing\n"), ["[psx-oracle] the output holds no finding and no verdict"])
+        for name in ("tests/harness/check_mods.sh", "tests/harness/mods_multigame_rungs.sh"):
+            text = (ROOT / name).read_text()
+            self.assertEqual(text.count("scripts/lib/oracle_call.sh \"$SMOKE_FRAMES\""), text.count("oracle_call.sh --findings"), name)
+        self.assertIn('"--findings"', (ROOT / "tools/modtest.py").read_text())
+
     def test_healthy_run(self):
         """The control: nothing wrong is exit 0, and the last line says PASS."""
         code, printed, result = self.run_gate(self.healthy())
@@ -124,6 +151,37 @@ class Gate(identity.GoldenIdentity):
             code, printed, _ = self.run_gate(oracle_fake.SPOILS[name][2](log))
             self.assertIn(code, (2, 3), f"{name}: {printed}")
             self.assertNotIn("verdict: PASS", printed, name)
+
+    def test_a_run_that_hangs_at_its_exit(self):
+        """A run that says its end and stays is stopped and made once more, on the card it began with; twice is a FAIL that names it, once is told beside the verdict."""
+        tries, log = self.dir / "tries.txt", self.healthy()
+        plain = self.stub.read_text()
+        for hangs, code in ((1, 0), (2, 2)):
+            tries.write_text("")
+            self.stub.write_text(plain.replace(f'exit "$(cat "{self.code}")"', f'echo x >> "{tries}"\n[ "$(wc -l < "{tries}")" -gt {hangs} ] || sleep 60\nexit 0'))
+            began = time.monotonic()
+            got, printed, result = self.run_gate(log, more="EXIT_LIMIT=1\n")
+            self.assertEqual((got, len(tries.read_text().split()), "a second try, the first hung at its exit" in printed.splitlines()[-1]), (code, 2, True), printed)
+            self.assertLess(time.monotonic() - began, 50)
+            self.assertEqual("the run said its end and had not ended 1 s later" in [f["text"] for f in result["findings"]], code == 2, printed)
+        # A run that does not say its end is not stopped by the limit.
+        tries.write_text("")
+        self.stub.write_text(plain.replace(f'cat "{self.log}"', f'echo x >> "{tries}"; sleep 3; cat "{self.log}"'))
+        self.assertEqual((self.run_gate(log, more="EXIT_LIMIT=1\n")[0], len(tries.read_text().split())), (0, 1))
+
+    def test_a_stop_takes_the_whole_group(self):
+        """run_to_its_end.py hands on the program's code and leaves no child of a wrapper it stops."""
+        tool, log = ROOT / "tools/run_to_its_end.py", self.dir / "end.log"
+        def of(script):
+            """Return (exit code, output) of SCRIPT under a limit of one second."""
+            run = subprocess.run([sys.executable, tool, log, "1", "sh", "-c", script], stdout=subprocess.PIPE, text=True, timeout=40)
+            return run.returncode, run.stdout
+        self.assertEqual(of("echo a; printf 'exit: reason=x\\r\\nb'; exit 3"), (3, "a\nexit: reason=x\nb"))
+        self.assertEqual(log.read_text(), "a\nexit: reason=x\nb")
+        self.assertEqual(of("kill -9 $$")[0], 137)
+        code, said = of(f"sleep 60 & echo $! > '{self.dir}/child'; echo exit: reason=x; wait")
+        self.assertEqual((code, said.splitlines()[-1]), (124, "[psx-oracle] stopped: the run said its end and had not ended 1 s later"))
+        self.assertFalse(Path(f"/proc/{(self.dir / 'child').read_text().strip()}").exists())
 
     def kinds(self):
         """Yield (kind, game, environment, arguments, recipe lines, owed checks, words passed) of tests/harness/oracle_rows.tsv."""
@@ -463,10 +521,10 @@ print("C:" + path.replace("/", chr(92)) if mode == "-w" else path[2:].replace(ch
         return {"PATH": f"{shim}:{os.environ['PATH']}"}, windows
 
     def test_gate_of_a_windows_run(self):
-        """The gate on an openpete.exe: Windows paths, CRLF, the list named by its whole path, and a terrain cache it owes unless the call turns it off."""
+        """The gate on an openpete.exe: Windows paths, CRLF and a terrain cache it owes unless the call turns it off."""
         env, windows = self.pretend_windows()
         baked = oracle_fake.ROWS["cache"][1]
-        log = self.healthy().replace("ratchet: key=strict ", "ratchet: key=C:\\some where\\strict ")
+        log = self.healthy()
         with_cache = windows(log.replace("openpete-exit: ", baked + "openpete-exit: "))
         code, printed, result = self.run_gate(with_cache, env=env)
         self.assertEqual((code, "on try" in printed), (0, False), printed)
@@ -617,8 +675,9 @@ class Callers(unittest.TestCase):
         listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "scripts", "tests", "tools"], cwd=ROOT, check=True,
                                 capture_output=True, text=True).stdout.split()
         found = {name for name in listed if name != GATE and starts_gate(ROOT / name)}
-        # oracle_mutants.py names the gate to change copies of it and starts only the tests.
-        found -= {"tests/harness/oracle_mutants.py"}
+        # oracle_mutants.py names the gate to change copies of it and starts only the tests; the other two list it among the
+        # files that a picture does not depend on.
+        found -= {"tests/harness/oracle_mutants.py", "scripts/presentation-blessed.py", "scripts/fences/tests/test_presentation_identity.py"}
         short_callers = {"tests/harness/check_mods.sh", "tests/harness/mods_multigame_rungs.sh"}
         self.assertEqual(found - set(CALLERS) - short_callers, set(), "scripts that start the gate and are not in the table")
         self.assertEqual({n for n in CALLERS if not (ROOT / n).is_file()}, set())

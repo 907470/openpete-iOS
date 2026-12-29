@@ -22,6 +22,14 @@ EAGER = {**ORDER, "kind": "eager", "first": "-", "count": "-", "want": "staged",
 S = fake.SPOILS
 swap = fake.swap
 
+RESIZED = {**ORDER, "want": "arm=direct shows=scene resized=64x40"}
+# name, wanted verdict and cause, the spoil of both legs
+RESIZED_CASES = [
+    ("resized", "PASS", None),
+    ("the swapchain never made again", "VACUOUS resized", swap("census: 1 recreates", "census: 0 recreates")),
+    ("images of the first size", "VACUOUS size", lambda r: (
+        r.images.update({p: i[:32, :48] for p, i in r.images.items()}), r.swap(" 64x40 ", " 48x32 "))),
+]
 # name, wanted verdict and cause, the spoil of leg A, the spoil of leg B
 INLINE_CASES = [
     ("equal", "PASS", None, None),
@@ -207,6 +215,8 @@ def cases(tmp):
     """Yield (name, wanted, (got, output)) for every row case."""
     for i, (name, want, spoil_a, spoil_b) in enumerate(INLINE_CASES):
         yield name, want, inline(os.path.join(tmp, f"i{i}"), ORDER, spoil_a, spoil_b)
+    for i, (name, want, spoil) in enumerate(RESIZED_CASES):
+        yield name, want, inline(os.path.join(tmp, f"z{i}"), RESIZED, spoil, spoil)
     same = {**ORDER, "want": ORDER["want"] + " still"}
     yield "a repeated image, still", "PASS", inline(os.path.join(tmp, "still"), same)
     def repeat(run):

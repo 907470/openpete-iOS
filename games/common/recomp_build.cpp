@@ -19,7 +19,8 @@
 //
 // Inputs staged next to the exe by the shared-linkage build
 // (CMake): recomp/manifest/<game id>/ (converged funcs lists +
-// manifest.toml + psyq.toml + channel_sites.txt; one directory per game,
+// manifest.toml + psyq.toml, and channel_sites.txt with
+// psx_runtime_sites.h for a game that has call sites; one directory per game,
 // since one executable stages every game's), recomp/src/ (the 5-file module source
 // kit), recomp/tools/PSXRecomp (staged by the build, shipped by the
 // packages). The host compiler is
@@ -36,6 +37,7 @@
 #include "openpete_atomic_file.h"
 #include "host_spawn.h"
 #include "openpete_error_ids.h"
+#include "codegen_stamp.h"
 #include "game_build.h"
 #include "recomp_attach.h"
 #include "openpete_log.h"
@@ -142,62 +144,6 @@ bool run(const std::vector<std::string>& args, const char* log_path = nullptr) {
                     log_path ? "; its output is in " : "", log_path ? log_path : "",
                     openpete_error_ref(OP_E_MODULE));
     return rc == 0;
-}
-
-/** @brief Fold a file's bytes into an FNV-1a 64 hash.
- *
- * The hash keys the codegen and ROM stamps; the stamp strings name it
- * (`fnv1a-`, `fnv1a:`), so a change of hash changes every stamp.
- * @param p The file; an unreadable file folds no bytes.
- * @param h The running hash (the FNV-1a 64 offset basis for a fresh one).
- * @return The hash after the file's bytes. */
-uint64_t fnv1a_file(const fs::path& p, uint64_t h = 0xcbf29ce484222325ull) {
-    std::ifstream f(p, std::ios::binary);
-    char buf[65536];
-    while (f.read(buf, sizeof buf) || f.gcount() > 0) {
-        for (std::streamsize i = 0; i < f.gcount(); i++) {
-            h ^= (uint8_t)buf[i];
-            h *= 0x100000001b3ull;
-        }
-        if (!f) break;
-    }
-    return h;
-}
-
-/** @brief Fold every regular file under a directory tree into an FNV-1a 64 hash.
- *
- * Files are visited in sorted relative-path order, never the filesystem's,
- * so the hash depends on the content and not on the directory order; each
- * file's relative path is folded before its bytes, so a rename changes the
- * hash.
- * @param root The tree; iteration stops at the first error.
- * @param h The running hash.
- * @return The hash after the tree. */
-uint64_t fnv1a_tree(const fs::path& root, uint64_t h) {
-    std::error_code ec;
-    std::vector<fs::path> files;
-    for (fs::recursive_directory_iterator it(root, ec), end;
-         it != end; it.increment(ec)) {
-        if (ec) break;
-        if (it->is_regular_file(ec)) files.push_back(it->path());
-    }
-    std::sort(files.begin(), files.end());
-    for (const fs::path& f : files) {
-        const std::string rel = f.lexically_relative(root).generic_string();
-        for (char c : rel) { h ^= (uint8_t)c; h *= 0x100000001b3ull; }
-        h = fnv1a_file(f, h);
-    }
-    return h;
-}
-
-/** @brief Format a 64-bit value as 16 lowercase hex digits.
- *
- * @param v The value.
- * @return The zero-padded digits. */
-std::string hex64(uint64_t v) {
-    char b[24];
-    std::snprintf(b, sizeof b, "%016llx", (unsigned long long)v);
-    return b;
 }
 
 /** @brief Replace every whole-word occurrence of a token in a file.
@@ -492,6 +438,8 @@ std::string cc_target_fingerprint(const std::string& cc) {
  * copy rebuilds under a fresh dir. Shared by the dir-keying entry point
  * and the in-build descriptor stamp so they never disagree.
  *
+ * Savestates do not depend on it (core/record/state_ident.h).
+ *
  * The emission inputs matter as much as the recompiler binary and change
  * far more often: PSXRecomp reads the manifests (per-binary funcs lists,
  * psyq.toml, channel_sites.txt) to decide what to emit, and the result
@@ -525,11 +473,8 @@ std::string compute_codegen_stamp(const fs::path& base, const openpete_game_buil
         cc_fp = cc_target_fingerprint(cc);
     }
     if (psxrecomp.empty()) return "";
-    uint64_t h = fnv1a_tree(base / "recomp" / "manifest" / op_fs_path(b->id), psx_h);
-    h = fnv1a_tree(base / "recomp" / "src", h);
-    for (char c : cc_id) { h ^= (uint8_t)c; h *= 0x100000001b3ull; }
-    for (char c : cc_fp) { h ^= (uint8_t)c; h *= 0x100000001b3ull; }
-    const std::string stamp = "fnv1a-" + hex64(h) + "-O2-fno-strict-aliasing";
+    const fs::path recomp = base / "recomp";
+    const std::string stamp = codegen_stamp_of(psx_h, recomp / "manifest" / op_fs_path(b->id), recomp / "src", cc_id + cc_fp);
     stamps[b->id] = stamp;
     OPL_INFO_F("recomp-build", "codegen stamp of %s: %s", b->id, stamp.c_str());
     return stamp;
@@ -834,8 +779,7 @@ int first_boot_build(const char* disc_path, const char* out_module_path) {
     }
 
     /* identity stamps (v1: FNV-1a over the carved inputs / the tool) */
-    uint64_t rom_h = 0xcbf29ce484222325ull;
-    rom_h = fnv1a_file(inputs / "PSX.EXE", rom_h);
+    uint64_t rom_h = fnv1a_file(inputs / "PSX.EXE");
     for (auto& o : ovls) rom_h = fnv1a_file(inputs / op_fs_path(o.name + ".ovl"), rom_h);
     const std::string rom_stamp     = "fnv1a:" + hex64(rom_h);
     /* Same stamp the library used to KEY this module's dir - must match
@@ -932,6 +876,12 @@ int first_boot_build(const char* disc_path, const char* out_module_path) {
     if (bundled_cc) common.push_back("-nostdlibinc");
     common.push_back("-I" + src.string());
 #endif
+    /* The replaced call sites of a game's channel_sites.txt call functions
+     * its manifest declares; no other game's stamp holds that header. */
+    if (hdr.channel_sites) {
+        common.push_back("-include");
+        common.push_back((man / "psx_runtime_sites.h").string());
+    }
     /* Path remaps: the working directory reads as `.`, the install
      * directory as `openpete` and the module's build directory as `module`
      * in every path the objects carry (__FILE__, DWARF), so a module a bug

@@ -179,6 +179,13 @@ void openpete_log_capture_begin(void);
  *         allocation failed before the first line. */
 char* openpete_log_capture_end(size_t* len);
 
+/** @brief Return how many error and warning lines the log has written.
+ *
+ * Lines the level filter dropped or a capture took are not counted.
+ * @param errors Receives the errors.
+ * @param warnings Receives the warnings. */
+void openpete_log_counts(unsigned long* errors, unsigned long* warnings);
+
 /** @brief Write preformatted text to stderr, or to the calling thread's capture while one is on.
  *
  * The census lines harnesses grep on stderr in their own format use it, so

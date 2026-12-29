@@ -4,6 +4,7 @@
 #include "nr_hd_cache.h"
 #include "openpete_env_rows.h"
 #include "openpete_fb_snapshot.h"
+#include "openpete_log.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -230,8 +231,8 @@ void nr_hd_flush_pending(rhi_device *dev)
         if (idx < 0) {                          /* already uploaded, or no room */
             static int drops = 0;
             if (drops < 8 && nr_hd_cache_lookup(key) == NULL)
-                fprintf(stderr, "[texpack] GPU cache insert dropped (key=%016llx, %d)\n",
-                        (unsigned long long)key, ++drops);
+                OPL_WARN_F("texpack", "GPU cache insert dropped (key=%016llx, %d)",
+                           (unsigned long long)key, ++drops);
             free(own);
             continue;
         }

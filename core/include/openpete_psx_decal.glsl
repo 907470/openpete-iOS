@@ -28,7 +28,9 @@
  * is that texel's, and op_uv_exact() is the pixel's own position. The sprite
  * fades out at its transparent texels: main() scales the blended result by
  * the share of the runs that drew, so a material scales nothing. The source
- * is compiled once more with OP_SCENE_FILT defined for it.
+ * is compiled once more with OP_SCENE_FILT defined for it, and with
+ * OP_FILTER_FORM besides where the filter is one a mod supplies
+ * (psx_tap_form.glsl).
  *
  * Reserved for the engine: push constants, sets 0-1, input locations 0-2.
  * The material's own uniform block is set 3 binding 1 (std140). */
@@ -104,6 +106,10 @@ vec2 op_uv_exact() { return vUV; }
 
 /* ---- PSX VRAM decode ------------------------------------------------ */
 uint  op_vram_at(int x, int y) { return texelFetch(op_vram, ivec2(x, y), 0).r; }
+#ifdef OP_FILTER_FORM
+#include "psx_clut.glsl"      /* op_decode555 and op_clut_index */
+#include "psx_hq_fog.glsl"
+#else
 float op_expand5(uint v) { return float((v << 3) | (v >> 2)) / 255.0; }
 vec4  op_decode555(uint p)
 {
@@ -113,6 +119,7 @@ vec4  op_decode555(uint p)
                 op_expand5((p >> 10) & 31u),
                 1.0 - 0.5 * float((p >> 15) & 1u));
 }
+#endif
 uint op_decal_word(int u, int v)
 {
     int tx = op_tpage_x(), ty = op_tpage_y();
@@ -283,6 +290,30 @@ void op_tap_at_(int i) { op_run_uv_ = vec2(max(op_tap_t_ + ivec2(i & 1, i >> 1),
 
 vec4 op_tap_base_() { return op_decal_shade(); }
 
+#ifdef OP_FILTER_FORM
+/* A filter of a mod (psx_tap_form.glsl). A shadow has no fade words and no fog
+ * band, so its factors stay 1. */
+bool op_band_run_ = false;
+vec3 op_band_own_ = vec3(1.0), op_band_next_ = vec3(1.0);
+#define OP_FORM_SHARE_ 1
+#include "psx_tap_form.glsl"
+#include "psx_filter_counts_n.glsl"
+#define OP_FS_ON true
+#define OP_FS_UV op_run_uv_
+#define OP_FS_TEXEL ivec2(op_run_uv_)
+#define OP_FS_RGB vColor.rgb
+#define OP_FS_ALPHA 1.0
+#define OP_FS_FOG_A 0u
+#define OP_FS_FOG_B 0u
+#define OP_FS_RAMP vec2(0.0)
+#define OP_FS_VZ 1.0
+#define OP_FS_CLUT_X op_clut_x()
+#define OP_FS_CLUT_Y op_clut_y()
+#define u_vram op_vram
+#include "psx_tap_form_scene.glsl"
+#undef u_vram
+#endif
+
 /* The material's colour under the texture filter, cov its coverage: a run per
  * tap op_sf_shade reads (op_sf_taps). */
 vec4 op_decal_runs_(out float cov)
@@ -290,16 +321,35 @@ vec4 op_decal_runs_(out float cov)
     const bool on = op_sf_on(false);
     int near;
     const vec4 w = op_sf_taps(vUV, ivec2(vUV), op_tap_t_, near);
+#if defined(OP_FILTER_FORM) && !OP_FORM_WORDS_
+    vec4 v = vec4(1.0, 0.0, 0.0, 0.0);
+    if (on) {
+        v = op_form_weights_(op_sf_f_, op_form_px_);
+        if (OP_SCENE_FILTER != OP_SF_FREE) v *= op_sf_counts(op_tap_t_, near);
+    }
+    const ivec2 nt = op_form_under_(op_sf_f_);
+    return op_form_plain_(w, v, on ? 4 : 1, on ? near : 0, nt.x + 2 * nt.y, on, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
+#else
     return op_tap_runs_(w, on ? 4 : 1, on ? near : 0, on, OP_SCENE_BLEND != 0, op_sf_covers(), cov);
+#endif
 }
 #endif
 
 void main()
 {
+#ifdef OP_FILTER_FORM
+#ifdef OP_SCENE_FILT
+    op_form_px_init_(vUV);      /* ahead of the discards: it needs every lane of the quad */
+#endif
+#endif
     if (!op_decal_visible()) discard;
 #ifdef OP_SCENE_FILT
     float op_cov_;
+#if defined(OP_FILTER_FORM) && OP_FORM_WORDS_
+    vec4 c = op_scene_form_(op_cov_);
+#else
     vec4 c = op_decal_runs_(op_cov_);
+#endif
     c.rgb *= op_cov_;               /* the subtract blend's source factor is constant */
 #else
     vec4 c = op_material(op_decal_shade());
@@ -316,6 +366,13 @@ void main()
  * nothing in a module without a filter. */
 #ifndef OP_CHAIN_STEP
 #define OP_CHAIN_STEP(last)
+#endif
+
+#ifdef OP_FILTER_FORM
+#ifndef OP_SCENE_FILT
+#error "a shadow draws with OP_FILTER_FORM only under OP_SCENE_FILT"
+#endif
+#include "psx_tap_form_text.glsl"
 #endif
 
 #endif /* OPENPETE_PSX_DECAL_GLSL */

@@ -3,6 +3,7 @@
 // host_present.c, host_hotkeys.c, eager.c, runahead.c) call.
 #pragma once
 
+#include "openpete_thread_roles.h"   /* OP_REQUIRES */
 #include "openpete.h"
 #include "host_pacer.h"
 #include "openpete_frame_time_log.h"
@@ -16,6 +17,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "openpete_thread_roles.h"   /* OP_REQUIRES */
 
 /* Game fiber state. Static rather than capture so the libco trampoline (which
  * takes no args) can find it. */
@@ -164,6 +166,17 @@ void host_pace_env_build(char* env, unsigned env_bytes, const openpete_options_t
  * @return Whether Alt+Enter is down now. */
 bool host_fullscreen_poll(bool split, bool prev_alt_enter);
 
+/** @brief Ask for the window size OPENPETE_RESIZE_AT_VBL schedules, once its VBL is reached.
+ *
+ * The variable is a comma-separated list of N:WxH, taken in the order
+ * written: from VBL N on the window is asked for W x H once. The VBL is openpete_feed_key_now, the count --frame-limit uses. Without
+ * the thread split the host loop owns the window and sets the size here;
+ * with it main does in its pump. The present path adopts the size as it does
+ * a dragged edge's, after its settle windows. A run without the variable
+ * reads it once and does nothing here.
+ * @param split Whether the thread split is active. */
+void host_resize_poll(bool split) OP_REQUIRES(sim);
+
 /** @brief Return the live mute baseline the pause exit restores: the boot or live --mute, or the skip-to-level transient mute.
  * @return Nonzero when either mute is set. */
 int run_mute_baseline(void);
@@ -211,7 +224,7 @@ void tick_scale_schedule_poll(void);
  * every capture; a mute request sets the baseline and applies the gains
  * here. Requests that match the applied value change nothing.
  * @param P The run's pacer. */
-void live_knob_drain(host_pacer_t* P);
+void live_knob_drain(host_pacer_t* P) OP_REQUIRES(sim);
 
 /** @brief Mute audio while openpete_skip_present_until_level fast-forwards, and restore it after.
  *
@@ -223,7 +236,7 @@ void skip_mute_sync(void);
  *
  * The feed carries the SPU at the guest's real-time rate. In a window the
  * feed holds (the SPU still runs) through fast boot, which runs the guest
- * without host yields until the first scene, through a pause, a
+ * without host yields until the first scene, through a pause, a held rewind, a
  * skip-to-level fast-forward and any other unlocked stretch. The phase and
  * the VBL count tag the feed's per-phase counters and timeline log.
  * The device queue is the consumer thread's (openpete_audio_consumer_start),
@@ -231,5 +244,6 @@ void skip_mute_sync(void);
  * on the feed's synthetic device, which runs on the virtual clock.
  * @param unlock_fps The iteration runs unpaced (fast-forward, skip, headless).
  * @param headless The run is headless.
- * @param paused The game is paused. */
-void audio_feed_sync(int unlock_fps, int headless, int paused);
+ * @param paused The game is paused.
+ * @param rewound The iteration stepped the timeline back; its replay pushes no frame. */
+void audio_feed_sync(int unlock_fps, int headless, int paused, int rewound);

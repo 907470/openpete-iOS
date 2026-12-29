@@ -54,13 +54,23 @@
  *                 last plus one
  *     bits 29-30  of the rectangle kind, a scroll ring: the rows repeat every
  *                 16 << value from row 0 of the page, and a tap's row wraps
- *                 inside the first copy; 0 none */
+ *                 inside the first copy; 0 none
+ *     bit 31      OPENPETE_BOUND_FAR, read by a filter whose reach is two
+ *                 texels alone: 1 it may go its full way, past the open edges
+ *                 and two texels past the sides above; every texel it then
+ *                 reads is drawn by the triangle or by a half round one of
+ *                 its corners, or is one the bilinear filter reads too. 0 it
+ *                 keeps to the texels a bilinear tap can name: there is
+ *                 another picture within its reach, or nobody has asked. So a
+ *                 bound built for a reach of one, or changed since, is right
+ *                 for every filter */
 #define OPENPETE_BOUND_MASK_SHIFT  16u
 #define OPENPETE_BOUND_KIND_SHIFT  19u
 #define OPENPETE_BOUND_DIAG_SHIFT  21u
 #define OPENPETE_BOUND_DIAG_RUNS   (1u << 24)
 #define OPENPETE_BOUND_PAST_SHIFT  25u
 #define OPENPETE_BOUND_RING_SHIFT  29u
+#define OPENPETE_BOUND_FAR         (1u << 31)
 #define OPENPETE_BOUND_ODD         (1u << 23)   /* on kind none: a terrain tile off the 32-texel layout (the census's mark) */
 #define OPENPETE_BOUND_KIND_NONE   0u   /* no bound: the triangle draws nearest */
 #define OPENPETE_BOUND_KIND_TRI    1u   /* the triangle and its mask */
@@ -95,26 +105,35 @@ typedef struct { openpete_bound_half h[2]; } openpete_bound_pair;
  * halves round each of the three corners reach are marked too. Two halves folded over a
  * shared UV edge fail the last test: a tap past it reads a texel neither
  * draws.
+ *
+ * At a reach of two OPENPETE_BOUND_FAR is worked out besides, which takes
+ * several times as long as all the rest. The other bits do not depend on the
+ * reach.
  * @param f The faces.
  * @param n Their count.
+ * @param reach How far the filter that reads the bounds goes, in texels: 1, or 2.
  * @param out Receives a pair a face; the second half of a triangle and both
  *        halves of an untextured face get kind none.
  * @return 1, or 0 when the edge table could not be allocated (every half then
  *         has a clear mask). */
-int openpete_bound_build(const openpete_bound_face *f, int n, openpete_bound_pair *out);
+int openpete_bound_build(const openpete_bound_face *f, int n, int reach, openpete_bound_pair *out);
+/** @brief Return how many halves the process has worked OPENPETE_BOUND_FAR out for.
+ * @return The count. */
+uint32_t openpete_bound_far_tested(void);
 
 /** @brief Return the words a triangle drawn from a substitute page carries: its own UVs, with only the edge into its own other half open.
  *
  * The neighbouring faces may draw from their own page, so no other edge
  * continues; the joint box shrinks to the triangle's own, which holds the
- * other half of a face mapped to an upright rectangle.
+ * other half of a face mapped to an upright rectangle. OPENPETE_BOUND_FAR goes,
+ * since it was worked out with the neighbours.
  * @param w1 Word 1 of the half's bound.
  * @return The word 1 to carry. */
 static inline uint32_t openpete_bound_alone(uint32_t w1)
 {
     const uint32_t d = (w1 >> OPENPETE_BOUND_DIAG_SHIFT) & 3u;
     const uint32_t open = (w1 & OPENPETE_BOUND_DIAG_RUNS) && d ? 1u << (d - 1u) : 0u;
-    return (w1 & ~(7u << OPENPETE_BOUND_MASK_SHIFT | 15u << OPENPETE_BOUND_PAST_SHIFT)) | open << OPENPETE_BOUND_MASK_SHIFT;
+    return (w1 & ~(7u << OPENPETE_BOUND_MASK_SHIFT | 15u << OPENPETE_BOUND_PAST_SHIFT | OPENPETE_BOUND_FAR)) | open << OPENPETE_BOUND_MASK_SHIFT;
 }
 
 /** @brief Write the bound of a rectangle of texels, its corner texels included.
@@ -154,21 +173,24 @@ static inline void openpete_bound_ring(uint32_t w[2], int u0, int u1, int ring)
  * While the store holds more than 2048 models, those no pass within
  * OPENPETE_BOUND_KEEP returned are dropped. */
 void openpete_bound_store_pass(void);
-/** @brief Return the bounds stored for a model under these key bytes, or NULL.
+/** @brief Return the bounds stored for a model under these key bytes, or NULL; also when they were built for a smaller reach.
  * @param addr The model's address.
  * @param key The bytes its faces are decoded from.
  * @param len Their count.
+ * @param reach The reach wanted (openpete_bound_wanted).
  * @return The pairs. */
-const openpete_bound_pair *openpete_bound_store_find(uint32_t addr, const void *key, size_t len);
+const openpete_bound_pair *openpete_bound_store_find(uint32_t addr, const void *key, size_t len, int reach);
 /** @brief Build and store a model's bounds, dropping the entries of its address no pass within OPENPETE_BOUND_KEEP returned.
  * @param addr The model's address.
  * @param key The bytes its faces are decoded from.
  * @param len Their count.
  * @param f The faces.
  * @param n Their count.
- * @return The pairs; NULL when an allocation failed. */
+ * @param reach The reach to build them for.
+ * @return The pairs; NULL when there is no memory for them. Without memory for
+ *         the build they have every edge shut, and the next search misses them. */
 const openpete_bound_pair *openpete_bound_store_add(uint32_t addr, const void *key, size_t len,
-                                                    const openpete_bound_face *f, int n);
+                                                    const openpete_bound_face *f, int n, int reach);
 /** @brief Return the number of models the store holds.
  * @return The count. */
 int openpete_bound_store_count(void);
@@ -184,11 +206,18 @@ int openpete_bound_store_count(void);
  * @return Nonzero at such a draw and until the game's next update. */
 int openpete_kept_world_draw(void);
 
-/** @brief Return whether the producers must build bounds: the texel filter in effect filters model faces, the draw is one whose picture the game keeps (openpete_kept_world_draw), or the bound dump is armed.
+/** @brief Return the reach the producers must build bounds for, 0 for none.
+ *
+ * It is how many texels past the picked one the filter in effect on model faces
+ * reads, or the one announced (rhi_tex_filter_models_wanted): 1 for bilinear.
+ * A draw whose picture the game keeps (openpete_kept_world_draw), and the bound
+ * dump while it is armed, want 1 whatever filter is on. A filter of a wider
+ * reach chosen behind such a picture draws it as OPENPETE_BOUND_FAR says of a
+ * bound nobody asked.
  *
  * A producer asks once as its build starts; what is fed a triangle at a time
  * asks the open scene (openpete_native_scene_bounded).
- * @return Nonzero when they must. */
+ * @return 0, 1 or 2. */
 int openpete_bound_wanted(void);
 
 /* ---- the bound dump (OPENPETE_BOUND_DUMP, OPENPETE_BOUND_DUMP_KEYS) ------

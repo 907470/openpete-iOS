@@ -309,22 +309,25 @@ void rhi_pc_keyset_free(rhi_pc_keyset *s)
     s->cap = s->n = 0;
 }
 
-void rhi_pc_add_base(rhi_pipe_site site, const rhi_pc_variant *v, int nv)
+unsigned rhi_pc_add_base(rhi_pipe_site site, const rhi_pc_variant *v, int nv)
 {
-    if ((unsigned)site >= RHI_PIPE_SITES || nv <= 0 || nv > 8) return;
+    if ((unsigned)site >= RHI_PIPE_SITES || nv <= 0) return 0;
     pc_set local = {0};
+    unsigned raw = 0;
     pc_lock();
     s_bases[site]++;
     for (int i = 0; i < nv; i++) {
         const uint64_t full = pc_key(&v[i], false), decl = pc_key(&v[i], true);
-        s_raw[site] += (unsigned)pc_set_insert(&local, full);
+        raw += (unsigned)pc_set_insert(&local, full);
         pc_set_insert(&s_full_site[site], full);
         pc_set_insert(&s_decl_site[site], decl);
         pc_set_insert(&s_full_all, full);
         pc_set_insert(&s_decl_all, decl);
     }
+    s_raw[site] += raw;
     pc_unlock();
     free(local.slot);
+    return raw;
 }
 
 const char *rhi_pc_phase_name(rhi_pc_phase phase)

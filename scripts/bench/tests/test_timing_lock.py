@@ -93,7 +93,7 @@ class TimingLockTest(unittest.TestCase):
 
     def test_stale_lock_after_owner_killed(self):
         p = subprocess.Popen([sys.executable, os.path.join(BENCH, "timing_lock.py"), "run",
-                              "--purpose", "doomed", "--", "sleep", "3"],
+                              "--purpose", "doomed", "--", "sleep", "30"],
                              stderr=subprocess.DEVNULL)
         for _ in range(100):
             if timing_lock.state()["lock"]:
@@ -104,7 +104,12 @@ class TimingLockTest(unittest.TestCase):
         p.wait()
         ind = os.path.join(self.dir, "TIMING-WINDOW")
         self.assertTrue(os.path.exists(ind), "SIGKILL leaves the indicator behind")
-        st = timing_lock.state()
+        # A child between its fork and its exec still has the lock's descriptor.
+        for _ in range(100):
+            st = timing_lock.state()
+            if not st["held"]:
+                break
+            time.sleep(0.05)
         self.assertFalse(st["held"])
         self.assertFalse(os.path.exists(ind), "state() removes the stale indicator")
         h = timing_lock.try_acquire("next")
@@ -157,6 +162,10 @@ class TimingLockTest(unittest.TestCase):
             rows = [line.rstrip("\n").split("\t") for line in f]
         self.assertEqual([(w[2], w[3], w[5], w[6]) for w in rows],
                          [("p", "-", "3", "-"), ("p", "0.01", "3", "lands under 1%"), ("p", "30", "3", "q")])
+
+    def test_the_length_held_outlives_a_wall_clock_set_back(self):
+        info = {"plan_min": 1, "start": "2100-01-01T00:00:00+00:00", "mono": time.monotonic() - 120}
+        self.assertEqual(timing_lock._against_plan(info), ", 2 of 1 planned min: OVER PLAN")
 
     def test_acquire_release_detached(self):
         tl = os.path.join(BENCH, "timing_lock.py")
@@ -557,9 +566,10 @@ class LaunchHoldTest(unittest.TestCase):
         _wait_for(self.f("second"))
 
     def test_wanted_window_names_every_launch_holding_it_shut(self):
-        """While a timing job waits, `status`, a waiting launch and the
-        waiting timing job name each launch that holds the window shut, by
-        pid, label and age, and mark a suspended one."""
+        """`status` names each launch that holds the window shut, by pid,
+        label and age, and returns 0 while no timing job waits; a waiting
+        launch and a waiting timing job name them too, and mark a suspended
+        one."""
         shell = self.bash('source "$GATE"; op_timing_gate capture-batch || exit 9; touch "$D/a"; '
                           'until [ -e "$D/release" ]; do sleep 0.05; done')
         shared = subprocess.Popen(
@@ -572,6 +582,9 @@ class LaunchHoldTest(unittest.TestCase):
         rows = {r["pid"]: r for r in timing_lock.launches()}
         self.assertEqual({p: r["label"] for p, r in rows.items()},
                          {shell.pid: "capture-batch", shared.pid: "warm-up"})
+        unwanted = subprocess.run([sys.executable, TL, "status"], capture_output=True, text=True)
+        self.assertEqual(unwanted.returncode, 0, unwanted.stdout)
+        self.assertIn("free of timing jobs, held shut by 2 launch(es)", unwanted.stdout)
         w = self.writer("w")
         end = time.monotonic() + 20
         while not timing_lock.state()["wanted"] and time.monotonic() < end:

@@ -167,6 +167,27 @@ def fault_file(root, rows):
     return path
 
 
+def leg_cases(root):
+    """Yield (name, held) for the scorer on a leg of check_vk_validation.sh, with a stub in its place."""
+    stub = faults.VALIDATION = os.path.join(root, "leg.sh")
+    head = "[vk-validation] game=spyro-1 leg=live level=l vbl=1 layer=on msgs=9 errors=9 stale=0"
+
+    def scored(want, status, verdict, ids=""):
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write(f"#!/bin/sh\necho '{head} verdict={verdict}'\necho '[vk-validation]   error ids: {ids}'\nexit {status}\n")
+        os.chmod(stub, os.stat(stub).st_mode | stat.S_IXUSR)
+        with contextlib.redirect_stdout(io.StringIO()):
+            seen = faults.judge(faults.Fault(fault_file(root, f"spyro-1:validation-live={want}")), "/build", "/out")
+        return seen and [wanted == got for _g, _r, wanted, got, _f in seen]
+
+    yield "the message a fault names proves it", scored("FAIL:SYNC-A", 1, "FAIL", "7xVUID-b-1 2xSYNC-A") == [True]
+    yield "another message does not", scored("FAIL:SYNC-A", 1, "FAIL", "7xVUID-b-1") == [False]
+    yield "a leg that did not engage does not", scored("FAIL:SYNC-A", 3, "VACUOUS: no present") == [False]
+    yield "a failed leg with exit 0 does not", scored("FAIL:SYNC-A", 0, "FAIL", "2xSYNC-A") == [False]
+    yield "a green leg is a pass", scored("PASS", 0, "PASS") == [True]
+    yield "a skipped leg judges nothing", scored("PASS", 64, "SKIP: no layer") is None
+
+
 def scorer_cases(root):
     """Yield (name, held) for the scorer, with a stub in the check's place."""
     stub, args = os.path.join(root, "stub.sh"), os.path.join(root, "args")
@@ -199,6 +220,7 @@ def scorer_cases(root):
             yield f"{rows} is no Rows: line", False
         except SystemExit:
             yield f"{rows} is no Rows: line", True
+    yield from leg_cases(root)
     yield "a row without a fault is named", ("spyro-1", "direct") in faults.unproven_rows([])
 
 

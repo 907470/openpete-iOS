@@ -121,12 +121,25 @@ uint sample_word(int u, int v)
 #define OP_SF_WALK
 #endif
 #include "psx_filter_scene.glsl"
+#ifdef OP_FILTER_FORM
+/* The texture filter of a mod in the bilinear one's place. */
+#define OP_FS_RGB (vColor.rgb / vQ)
+#define OP_FS_ALPHA (vColor.a / vQ)
+#define OP_FS_FOG_A pc.hqfog_a
+#define OP_FS_FOG_B pc.hqfog_b
+#define OP_FS_RAMP vec2(pc.lad_ts, pc.lad_tb)
+#define OP_FS_CLUT_X pc.clut_x
+#define OP_FS_CLUT_Y pc.clut_y
+#define OP_FS_VZ op_vz_from_depth(gl_FragCoord.z, DEPTH_REVERSED)
+#include "psx_tap_form_stage.glsl"
+#endif
 #ifdef OP_SCENE_CENSUS
 #include "psx_scene_census.glsl"
 #endif
 #define OP_SF_PICK(filtered, own) (filt ? (filtered) : (own))
 #else
 #define OP_SF_PICK(filtered, own) (own)
+#define OP_SF_QUAD(uv)
 #endif
 
 /* The second fogged-CLUT row of a textured face (op_clut_fog_mix); the
@@ -170,6 +183,7 @@ void main()
      * The verdicts themselves live in psx_key_contest.glsl. */
     vec2 uv = vUV / vQ;
     vec2 tg = op_texel_grad(uv);
+    OP_SF_QUAD(uv);
     bool ranked = vRank.x > 0.5;
     float own = op_vz_from_depth(gl_FragCoord.z, DEPTH_REVERSED);
 #ifdef OP_PORTAL_COVER
@@ -254,7 +268,7 @@ void main()
     const bool filt = op_sf_on(lad);
     OP_SF_LADDER(lad, lpos);
     OpSceneTexel sf;
-    if (filt) sf = op_sf_shade(uv, ti, col.a);
+    if (filt) sf = OP_SF_TEXEL(uv, ti, col.a);
 #endif
     vec4 c = OP_SF_PICK(sf.c, op_decode555(lad ? op_texel_word(u_vram, ivec2(pc.tpage_x, pc.tpage_y),
                                                                ivec2(pc.clut_x, op_hq_ladder_row(pc.clut_y, lrow)),
@@ -269,7 +283,7 @@ void main()
     if (NOTEX) c.rgb = vec3(128.0 / 255.0);
     else c.rgb = op_hq_fog(c.rgb, pc.hqfog_a, pc.hqfog_b, own, pc.lad_ts, pc.lad_tb);
     vec3 rgb = clamp(c.rgb * col.rgb * (255.0 / 128.0), 0.0, 1.0);
-    rgb = OP_SF_PICK(op_sf_band(rgb, sf.c2, col), clut_fog_mix(rgb, col, ti.x, ti.y));
+    rgb = OP_SF_PICK(OP_SF_LIT(rgb, sf, col), clut_fog_mix(rgb, col, ti.x, ti.y));
     outColor = ko == 2 ? vec4(1.0, 0.0, 1.0, 1.0) : OP_SF_PICK(op_sf_out(rgb, sf), vec4(rgb, c.a));
 #ifdef OP_SCENE_FILT
     if (OP_SCENE_FILTER == OP_SF_PAINT && filt) outColor = op_sf_paint(uv, ti, col.a);
@@ -278,3 +292,7 @@ void main()
     outColor = op_src_tint_scene(outColor, vSrcWalk);
     outColor = op_key_blend_paint(outColor);
 }
+
+#ifdef OP_FILTER_FORM
+#include "psx_tap_form_text.glsl"
+#endif
