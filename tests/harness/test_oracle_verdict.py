@@ -434,7 +434,7 @@ class Verdicts(unittest.TestCase):
                 self.assertEqual({f["check"] for f in found}, {"own-vsync"}, (name, reached))
         # The answer whose VBLANKs were being charged when a short run ended: one, and no more than the program says.
         want, log = oracle_fake.healthy(reached=21)
-        for compared, flying, good in ((13, 0, True), (12, 1, True), (12, 0, False), (11, 1, False), (11, 2, False), (13, 1, False)):
+        for compared, flying, good in ((13, 0, True), (12, 1, True), (12, 0, False), (11, 1, False), (11, 2, False), (12, 2, False), (13, 1, False)):
             text = log.replace("13 of 13 queries", f"{compared} of 13 queries").replace("0 in flight", f"{flying} in flight")
             found = [f for f in ov.judge(want, text)["findings"] if f["check"] == "own-vsync"]
             self.assertEqual(not found, good, (compared, flying, found))

@@ -8,6 +8,7 @@ exit 64 before the stub runs, naming that thing. The unspoiled golden must
 reach the stub. No disc, BIOS, reference build or openpete build is needed.
 """
 # mem-claim-guard: no-launch (a stub stands in for openpete)
+import argparse
 import fcntl
 import hashlib
 import json
@@ -293,6 +294,7 @@ class GoldenIdentity(unittest.TestCase):
         odd.write_bytes(odd.read_bytes()[:-1] + b"x")
         self.assertEqual(run("verify", golden=odd), 1)
         odd.unlink()
+        self.assertEqual(golden_manifest.unlike(odd, argparse.Namespace(capture_args=[], bios=None, id=self.id)), [f"{odd.name}: not there"])
         self.assertEqual(run("write", golden=odd), 1)
 
     def capture(self, recorder: str, args: str, out: str = "set/g.bin") -> subprocess.CompletedProcess:
