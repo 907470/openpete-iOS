@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "openpete_texture_filter.h"
 #include "rhi.h"
 
 /* The drawn choice: the pipeline form (rhi_tex_forms) of each kind of
@@ -25,7 +26,61 @@ typedef struct {
 typedef struct {
     rhi_tex_forms    tex;
     nr_filter_choice choice;
+    const openpete_filter_t *of[RHI_PIPE_FORMS];   /* the mod's filter a form draws, NULL for the engine's */
+    uint32_t         table;   /* the serial of the table the plan is made of (openpete_texture_filter_table), 0 for none */
+    char             mod[64]; /* the id of the mod whose filters they are, "" for none */
 } nr_filter_plan;
+
+/** @brief Return whether two plans draw the same: the same forms, given to the surfaces alike; whatever tables they are made of.
+ * @param a A plan.
+ * @param b A plan.
+ * @return true when they do. */
+bool nr_filter_plan_same(const nr_filter_plan *a, const nr_filter_plan *b);
+
+/** @brief Return whether two plans give every kind of surface the same filter, whatever the forms are numbered or shared.
+ * @param a A plan.
+ * @param b A plan.
+ * @return true when they do. */
+bool nr_filter_plan_alike(const nr_filter_plan *a, const nr_filter_plan *b);
+
+/** @brief Return the plan to ask for on the way from the plan drawn to the one wanted.
+ *
+ * A material draws the object of the form its surface had until its own is
+ * there (rhi_tex_forms.was), and a form follows one form. So where a mod's
+ * filter is in one of the two, surfaces that get one filter but had different
+ * forms are kept apart, in forms of their own that need no other object. Once
+ * the picture is whole they are put together: the plan wanted is returned.
+ * Asked again with what it returned drawn, or still on its way, it returns the same.
+ * @param want The plan wanted, in which the surfaces with one filter share a form.
+ * @param drawn The plan drawn.
+ * @param whole Whether every material draws what the drawn plan says.
+ * @return The plan. */
+nr_filter_plan nr_filter_plan_next(const nr_filter_plan *want, const nr_filter_plan *drawn, bool whole);
+
+/** @brief Return whether a plan draws with a mod's filter.
+ * @param p The plan.
+ * @return true when a form does. */
+bool nr_filter_plan_by_mod(const nr_filter_plan *p);
+
+/** @brief Return the channels that draw with a form.
+ * @param p The plan.
+ * @param f The form.
+ * @return Bit c for each OP_CHAN_* value that takes a filter. */
+unsigned nr_filter_plan_channels(const nr_filter_plan *p, int f);
+
+/** @brief Make the plan of a table in which a mod decides every channel.
+ *
+ * Channels with one filter share a form (but see nr_filter_plan_next). The filter of a form is
+ * RHI_TEX_FILTER_SCENE_BOUND whatever the mod's does, since what it draws is
+ * its module's matter; the id of the filter and its reach stand beside it.
+ * @param t The table, by_mod set.
+ * @return The plan. */
+nr_filter_plan nr_filter_plan_of_mod(const openpete_texture_filter_table_t *t);
+
+/** @brief Fill the map from the forms of a plan to those of the plan drawn before it: for each form, the one its lowest channel drew with (rhi_tex_forms.was).
+ * @param p The plan.
+ * @param before The one before. */
+void nr_filter_plan_was(nr_filter_plan *p, const nr_filter_plan *before);
 
 /** @brief Return the form a triangle's run draws with.
  * @param c The choice, or NULL for form 0.
@@ -54,7 +109,7 @@ int nr_filter_named(const char *name, size_t n);
  * @return The name. */
 const char *nr_filter_name(int filter);
 
-/** @brief Return a plan as one word, four bits a channel: its filter.
+/** @brief Return a plan of the engine's filters as one word, four bits a channel: its filter.
  *
  * Equal words are equal plans.
  * @param p The plan.

@@ -50,23 +50,48 @@ const char *nr_filter_name(int filter)
     return filter == RHI_TEX_FILTER_SCENE_BOUND ? "bilinear" : "harness form";
 }
 
+/** @brief Return the form of a filter in a plan, giving it the next free one when it has none; 0 for nearest and for one more than the forms hold.
+ * @param p The plan.
+ * @param from The form of the plan before that each form follows, filled in with the form.
+ * @param filter An RHI_TEX_FILTER_* value.
+ * @param of The mod's filter, NULL for the engine's.
+ * @param old The form of the plan before that this one follows; the same for all where that does not count.
+ * @return The form. */
+static int form_of(nr_filter_plan *p, int from[RHI_PIPE_FORMS], int filter, const openpete_filter_t *of, int old)
+{
+    int f = 1;
+    if (filter == RHI_TEX_FILTER_NEAREST) return 0;
+    while (f < RHI_PIPE_FORMS && p->tex.filter[f] && !(p->tex.filter[f] == filter && p->of[f] == of && from[f] == old)) f++;
+    if (f == RHI_PIPE_FORMS) return 0;
+    from[f] = old;
+    p->tex.filter[f] = (uint8_t)filter;
+    p->of[f] = of;
+    p->tex.own[f] = openpete_filter_own(of);
+    if (of) p->tex.reach[f] = of->footprint == OPENPETE_FILTER_2X2 ? 1 : 2;
+    return f;
+}
+
+/* A form's number in rhi_tex_forms.map, which holds one for each of the seven channels. */
+enum { FORM_NO_BITS = 3 };
+_Static_assert(RHI_PIPE_FORMS <= 1 << FORM_NO_BITS && OPENPETE_TEXTURE_FILTERS_MAX * FORM_NO_BITS <= 32, "the map holds the form of each channel");
+
 /** @brief Make the plan of a filter for each channel: form 0 for nearest, one form for each other filter, in channel order.
  *
  * A filter more than the forms hold draws nearest; seven channels name seven
  * at most.
  * @param filter The filter of each channel, by OP_CHAN_* value; the rest is not read.
+ * @param of The mod's filter of each channel; NULL when all are the engine's.
+ * @param before The plan by whose forms channels with one filter are kept apart (nr_filter_plan_next), or NULL.
  * @return The plan. */
-static nr_filter_plan plan_of(const int filter[CHANS])
+static nr_filter_plan plan_of(const int filter[CHANS], const openpete_filter_t *const *of, const nr_filter_plan *before)
 {
     nr_filter_plan p = { .tex = { 0 } };
+    int from[RHI_PIPE_FORMS] = { 0 };
     for (int c = 0; c < CHANS; c++) {
         if (!k_chan[c]) continue;
-        int f = 0;
-        if (filter[c] != RHI_TEX_FILTER_NEAREST)
-            for (f = 1; f < RHI_PIPE_FORMS && p.tex.filter[f] && p.tex.filter[f] != filter[c]; f++) { }
-        if (f == RHI_PIPE_FORMS) f = 0;
-        if (f) p.tex.filter[f] = (uint8_t)filter[c];
+        const int f = form_of(&p, from, filter[c], of ? of[c] : NULL, before ? before->choice.form[c] : 0);
         p.tex.used |= (uint8_t)(1u << f);
+        p.tex.map = p.tex.map << FORM_NO_BITS | (uint32_t)f;
         p.choice.form[c] = (uint8_t)f;
     }
     p.tex.terrain = p.choice.form[OP_CHAN_TERRAIN];
@@ -76,6 +101,79 @@ static nr_filter_plan plan_of(const int filter[CHANS])
     for (int c = 0; c < CHANS; c++)
         if (!k_chan[c] && p.tex.used == 1u << one) p.choice.form[c] = (uint8_t)one;
     return p;
+}
+
+_Static_assert(OPENPETE_TEXTURE_FILTER_CHANNELS <= CHANS, "a table's channels are among the tags'");
+
+nr_filter_plan nr_filter_plan_of_mod(const openpete_texture_filter_table_t *t)
+{
+    int filter[CHANS] = { 0 };
+    const openpete_filter_t *of[CHANS] = { 0 };
+    for (int c = 0; c < OPENPETE_TEXTURE_FILTER_CHANNELS; c++) {
+        if (t->channel[c] < 0 || t->channel[c] >= t->filters) continue;
+        of[c] = t->filter[t->channel[c]];
+        filter[c] = RHI_TEX_FILTER_SCENE_BOUND;
+    }
+    nr_filter_plan p = plan_of(filter, of, NULL);
+    p.table = t->serial;
+    snprintf(p.mod, sizeof p.mod, "%s", t->id);
+    return p;
+}
+
+bool nr_filter_plan_same(const nr_filter_plan *a, const nr_filter_plan *b)
+{
+    return rhi_tex_forms_same(a->tex, b->tex) && memcmp(a->choice.form, b->choice.form, sizeof a->choice.form) == 0;
+}
+
+bool nr_filter_plan_alike(const nr_filter_plan *a, const nr_filter_plan *b)
+{
+    bool alike = true;
+    for (int c = 0; c < CHANS; c++) {
+        const int f = a->choice.form[c], g = b->choice.form[c];
+        if (k_chan[c]) alike &= a->tex.filter[f] == b->tex.filter[g] && a->of[f] == b->of[g];
+    }
+    return alike;
+}
+
+nr_filter_plan nr_filter_plan_next(const nr_filter_plan *want, const nr_filter_plan *drawn, bool whole)
+{
+    const bool alike = nr_filter_plan_alike(want, drawn);
+    if (alike ? whole : !nr_filter_plan_by_mod(want) && !nr_filter_plan_by_mod(drawn)) return *want;
+    nr_filter_plan p = *drawn;
+    if (!alike) {
+        int filter[CHANS];
+        const openpete_filter_t *of[CHANS];
+        for (int c = 0; c < CHANS; c++) {
+            filter[c] = want->tex.filter[want->choice.form[c]];
+            of[c] = want->of[want->choice.form[c]];
+        }
+        p = plan_of(filter, of, drawn);
+    }
+    p.table = want->table;
+    memcpy(p.mod, want->mod, sizeof p.mod);
+    return p;
+}
+
+bool nr_filter_plan_by_mod(const nr_filter_plan *p)
+{
+    bool has = false;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) has |= p->of[f] != NULL;
+    return has;
+}
+
+unsigned nr_filter_plan_channels(const nr_filter_plan *p, int f)
+{
+    unsigned m = 0;
+    for (int c = 0; c < CHANS; c++)
+        if (k_chan[c] && p->choice.form[c] == f) m |= 1u << c;
+    return m;
+}
+
+void nr_filter_plan_was(nr_filter_plan *p, const nr_filter_plan *before)
+{
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) p->tex.was[f] = (uint8_t)(before->tex.terrain + 1u);
+    for (int c = CHANS - 1; c >= 0; c--)
+        if (k_chan[c]) p->tex.was[p->choice.form[c]] = (uint8_t)(before->choice.form[c] + 1u);
 }
 
 _Static_assert(RHI_TEX_FILTERS <= 16, "a filter fits its four bits of the word");
@@ -93,14 +191,14 @@ nr_filter_plan nr_filter_plan_of(uint32_t word)
 {
     int filter[CHANS] = { 0 };
     for (int c = 1; c <= OP_CHAN_TRACER; c++) filter[c] = (int)(word >> 4 * (c - 1) & 15u);
-    return plan_of(filter);
+    return plan_of(filter, NULL, NULL);
 }
 
 nr_filter_plan nr_filter_plan_one(int filter)
 {
     int all[CHANS];
     for (int c = 0; c < CHANS; c++) all[c] = filter;
-    return plan_of(all);
+    return plan_of(all, NULL, NULL);
 }
 
 /** @brief Read one entry of a table, `channel:filter`.
@@ -140,7 +238,7 @@ static int table_read(const char *s, size_t n, nr_filter_plan *out)
     }
     for (int c = 0; c < CHANS; c++)
         if (filter[c] < 0) filter[c] = any >= 0 ? any : RHI_TEX_FILTER_NEAREST;
-    *out = plan_of(filter);
+    *out = plan_of(filter, NULL, NULL);
     return 1;
 }
 
@@ -167,19 +265,33 @@ int nr_filter_plan_table(const char *text, unsigned vbl, unsigned still, nr_filt
     return 1;
 }
 
+/** @brief Write the name of a form's filter for the log: the engine's, or a mod's by the first digits of its key.
+ * @param p The plan.
+ * @param f The form.
+ * @param out Receives the name.
+ * @return @p out. */
+static const char *form_text(const nr_filter_plan *p, int f, char out[24])
+{
+    if (p->of[f]) snprintf(out, 24, "mod filter %.8s", p->of[f]->key);
+    else snprintf(out, 24, "%s", nr_filter_name(p->tex.filter[f]));
+    return out;
+}
+
 void nr_filter_plan_text(const nr_filter_plan *p, char *out, size_t size)
 {
+    char name[24];
     int same = 1, at = 0;
+    const int moby = p->choice.form[OP_CHAN_MOBY];
     for (int c = 0; c < CHANS; c++)
-        if (k_chan[c]) same &= p->choice.form[c] == p->choice.form[OP_CHAN_MOBY];
+        if (k_chan[c]) same &= p->tex.filter[p->choice.form[c]] == p->tex.filter[moby] && p->of[p->choice.form[c]] == p->of[moby];
     if (same) {
-        snprintf(out, size, "%s", nr_filter_name(p->tex.filter[p->choice.form[OP_CHAN_MOBY]]));
+        snprintf(out, size, "%s", form_text(p, moby, name));
         return;
     }
     if (size) out[0] = 0;
     for (int c = 0; c < CHANS; c++) {
         const int f = p->choice.form[c];
         if (!k_chan[c] || !f || at < 0 || (size_t)at >= size) continue;
-        at += snprintf(out + at, size - (size_t)at, "%s%s:%s", at ? "," : "", k_chan[c], nr_filter_name(p->tex.filter[f]));
+        at += snprintf(out + at, size - (size_t)at, "%s%s:%s", at ? "," : "", k_chan[c], form_text(p, f, name));
     }
 }

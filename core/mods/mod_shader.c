@@ -2032,6 +2032,7 @@ int openpete_mods_material_terrain_bucket_gpu(
     out->frag_spv = openpete_mods_shader_spv_terrain(m->frag, &out->frag_words);
     if (!out->frag_spv || out->frag_words == 0) return -1;
     out->frag_hash = shader_at(m->frag)->spv_ter_hash;
+    out->twin = shader_at(m->frag)->twin;
     out->pipeline_slot = &m->pipeline_ter[pipe_idx];
     shader_cdata(m->frag, 1, &out->frag_cdata);
     out->owner = m->owner;
@@ -2229,6 +2230,7 @@ int openpete_mods_material_enum_terrain(int i, int pipe_idx,
     out->frag_spv = openpete_mods_shader_spv_terrain(m->frag, &out->frag_words);
     if (!out->frag_spv || out->frag_words == 0) return -1;
     out->frag_hash = shader_at(m->frag)->spv_ter_hash;
+    out->twin = shader_at(m->frag)->twin;
     out->pipeline_slot = &m->pipeline_ter[pipe_idx];
     shader_cdata(m->frag, 1, &out->frag_cdata);
     out->owner = m->owner;
@@ -2348,6 +2350,7 @@ typedef struct {
      * (chain_member_stamp); a member without memory for it is left out. */
     char*    member_stamp[OPENPETE_MATERIAL_CHAIN_SET_MAX];
     int      members;
+    const char* named;                   /* the first member's mod, for the menus (openpete_mod_twin.named) */
     atomic_int state;                    /* CHAIN_* */
 } chain_module_t;
 
@@ -2590,11 +2593,14 @@ static void chain_twins_attach(chain_module_t* cm) {
         [OPENPETE_MOD_TWIN_STOCK] = &cm->mod[0], [OPENPETE_MOD_TWIN_PORTAL] = &cm->mod[1],
         [OPENPETE_MOD_TWIN_ACTOR] = &cm->actor, [OPENPETE_MOD_TWIN_TERRAIN] = &cm->mod[OPENPETE_MATERIAL_CHAIN_TERRAIN] };
     if (m[0]->words) cm->twin = mod_twin_new(chain_twin_build, "material composition", cm, 0);
+    if (cm->twin) cm->twin->named = cm->named;
     for (int p = 0; cm->twin && p < OPENPETE_MOD_TWIN_PROFILES; p++)
         if (m[p]->words) mod_twin_plain(cm->twin, p, m[p]->spv, m[p]->words, &m[p]->cdata, m[p]->alpha_kept);
     const openpete_mod_link_module_t* d = &cm->mod[OPENPETE_MATERIAL_CHAIN_DECAL];
     if (d->words) cm->twin_decal = mod_twin_new(chain_twin_build_decal, "material composition", cm, 0);
-    if (cm->twin_decal) mod_twin_plain(cm->twin_decal, OPENPETE_MOD_TWIN_STOCK, d->spv, d->words, &d->cdata, d->alpha_kept);
+    if (!cm->twin_decal) return;
+    cm->twin_decal->named = cm->named;
+    mod_twin_plain(cm->twin_decal, OPENPETE_MOD_TWIN_STOCK, d->spv, d->words, &d->cdata, d->alpha_kept);
 }
 
 void openpete_mods_forms_trim(const openpete_filter_t* const* use, int n) {
@@ -2729,6 +2735,7 @@ static void chain_request_put(chain_module_t* cm, const int* stock, int ns, cons
     const char* dir = shader_at(cm->set.shader[0])->mod_dir;
     snprintf(cm->build_dir, sizeof cm->build_dir, "%s/.build/shaders", dir);
     snprintf(cm->sdk_dir, sizeof cm->sdk_dir, "%s", openpete_mods_sdk_dir());
+    cm->named = shader_at(cm->set.shader[0])->owner;
     for (int k = 0; k < cm->members; k++) cm->member_stamp[k] = chain_member_stamp(shader_at(cm->set.shader[k]), dir);
 }
 
@@ -3569,6 +3576,7 @@ int openpete_mods_material_chain_terrain_gpu(int module, int pipe_idx, openpete_
         out->frag_cdata.len = tm->cdata.len;
         out->frag_cdata.gpu = &cm->cdata_gpu[OPENPETE_MATERIAL_CHAIN_TERRAIN];
     }
+    out->twin = cm->twin;
     out->owner = "material-composition";
     out->generation = cm->generation;
     out->index = -1;

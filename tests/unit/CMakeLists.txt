@@ -2828,6 +2828,18 @@ target_include_directories(nr_filter_plan_test PRIVATE
 set_target_properties(nr_filter_plan_test PROPERTIES C_STANDARD 11)
 add_test(NAME nr_filter_plan_test COMMAND nr_filter_plan_test)
 
+# nr_filter_form_test - nr_filter_form.c alone: when the presents of a material
+# and a mod's filter begin to count.
+add_executable(nr_filter_form_test nr_filter_form_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_form.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c)
+target_include_directories(nr_filter_form_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(nr_filter_form_test PROPERTIES C_STANDARD 11)
+add_test(NAME nr_filter_form_test COMMAND nr_filter_form_test)
+
 # rhi_pipe_forms_test - rhi_pipe_forms.c alone: which built object each form
 # of a pipeline names, and which forms need a build.
 add_executable(rhi_pipe_forms_test rhi_pipe_forms_test.c
@@ -2908,16 +2920,35 @@ foreach(src IN LISTS RHI_FILTER_CONST_SOURCES)
         set_source_files_properties(${src} PROPERTIES GENERATED TRUE)
     endif()
 endforeach()
-add_executable(rhi_filter_const_test rhi_filter_const_test.c ${RHI_FILTER_CONST_SOURCES}
-    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
-    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
-    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
-target_include_directories(rhi_filter_const_test PRIVATE ${RHI_STRESS_INCLUDES})
-target_compile_definitions(rhi_filter_const_test PRIVATE VK_NO_PROTOTYPES)
-target_link_libraries(rhi_filter_const_test PRIVATE SDL3::SDL3-static ${CMAKE_DL_LIBS})
-add_dependencies(rhi_filter_const_test openpete_rhi)
-set_target_properties(rhi_filter_const_test PROPERTIES C_STANDARD 11)
-add_test(NAME rhi_filter_const_test COMMAND rhi_filter_const_test)
+# rhi_rebuild_test - a change of texture filters over pipelines that draw with a
+# module for each filter: what is shown when, and with which object. The driver
+# is a table of functions of the test, and the pool's worker is the test.
+foreach(_t rhi_filter_const_test rhi_rebuild_test nr_filter_twins_test)
+    add_executable(${_t} ${_t}.c ${RHI_FILTER_CONST_SOURCES}
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(${_t} PRIVATE ${RHI_STRESS_INCLUDES})
+    target_compile_definitions(${_t} PRIVATE VK_NO_PROTOTYPES)
+    target_link_libraries(${_t} PRIVATE SDL3::SDL3-static ${CMAKE_DL_LIBS})
+    add_dependencies(${_t} openpete_rhi)
+    set_target_properties(${_t} PROPERTIES C_STANDARD 11)
+    add_test(NAME ${_t} COMMAND ${_t} ${CMAKE_CURRENT_BINARY_DIR}/${_t}.mark)
+endforeach()
+# nr_filter_twins_test - a material drawn with a mod's filter over the same
+# driver, from the renderer's word on it to the mark file: when the line of the
+# two goes.
+target_sources(nr_filter_twins_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_form.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_plan.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c)
+target_include_directories(nr_filter_twins_test PRIVATE ${CMAKE_SOURCE_DIR}/core/renderer/nr)
 
 # The same harness with the RHI compiled in under ThreadSanitizer. Built on
 # request only (cmake --build --preset linux-release --target

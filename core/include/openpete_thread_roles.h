@@ -480,6 +480,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:mod_filter_state.c@F@unlock") /* thread-roles: releases s_lock by clearing s_busy */ \
     ACCESSOR("c:mod_filter_store.c@F@store_lock") /* thread-roles: acquires s_store_lock by spinning on s_store_busy */ \
     ACCESSOR("c:mod_filter_store.c@F@store_unlock") /* thread-roles: releases s_store_lock by clearing s_store_busy */ \
+    ACCESSOR("c:nr_filter.c@F@plans_lock") /* thread-roles: acquires s_plan_lock by spinning on s_plan_busy */ \
+    ACCESSOR("c:nr_filter.c@F@plans_unlock") /* thread-roles: releases s_plan_lock by clearing s_plan_busy */ \
     ACCESSOR("c:mod_filter_mark.c@F@mark_lock") /* thread-roles: acquires s_mark_lock by locking s_mark_mx */ \
     ACCESSOR("c:mod_filter_mark.c@F@mark_unlock") /* thread-roles: releases s_mark_lock by unlocking s_mark_mx */ \
     ACCESSOR("c:mod_filter_mark.c@F@file_lock") /* thread-roles: acquires s_file_lock by locking s_file_mx */ \

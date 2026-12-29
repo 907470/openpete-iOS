@@ -96,6 +96,12 @@ static void pt_dump_maybe(int rendered, unsigned frame, uint32_t stamp, uint32_t
     (void)paired; (void)ntri;
 }
 
+typedef int nr_filter_picture;   /* stands for what a picture was drawn with, which the harness does not look at */
+static nr_filter_picture s_stage_filter[RHI_STAGE_RING];
+/** @brief Stub: no texture filter is told of its presents.
+ * @param p Unused. */
+static void nr_filter_presented(nr_filter_picture p) { (void)p; }
+
 static void *s_hold_mx;   /* the hold-redirect lock (native_render.c's hold_mx) */
 /** @brief Take and drop the hold-redirect lock as the engine's hold_redirect_begin does on its census path; no held scene is redirected.
  * @param prev Receives the compose source to restore.

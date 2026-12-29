@@ -94,6 +94,8 @@ extern int  GR_ReadPresentSceneRGBA(unsigned char *pixels, int w, int h,
 #include "nr/nr_carry.h"
 #include "nr/nr_carry_match.h"
 #include "nr/nr_filter.h"
+#include "nr/nr_filter_form.h"
+#include "openpete_texture_filter.h"
 #include "nr/nr_front.h"
 #include "nr/nr_pack_fog.h"
 #include "nr/nr_hd_cache.h"
@@ -6819,6 +6821,7 @@ static void nr_ahead_end(rhi_device *dev)
  * came. */
 static void nr_on_device_lost(void)
 {
+    openpete_texture_filter_device_lost();   /* ahead of the shutdown: the mark stands */
     OPL_ERROR_F("native", "the graphics device stopped responding; closing %s",
                 openpete_error_ref(OP_E_GPU_LOST));
     openpete_request_shutdown_device_lost();
@@ -13288,12 +13291,21 @@ int openpete_native_lazy_pipe(const rhi_pipeline_desc* desc, const uint32_t* ver
                                     PFX_PIPE_FAILED);
 }
 
+/** @brief Log how the mods' materials draw the texture filter of the last picture, when it is one they need modules for; shutdown, before the device goes. */
+static void nr_twins_report(void) {
+    unsigned with = 0, without = 0;
+    if (!rhi_tex_forms_on_models(rhi_pipe_variant_current().tex)) return;
+    rhi_stage_twins_drawn(s_nr.dev, &with, &without);
+    OPL_INFO_F("native", "filtered materials at the end: %u form(s) of their pipelines draw the filter, %u do not", with, without);
+}
+
 /** @brief Destroy every arrived late compile and log the late-compile counts; shutdown, before the device goes.
  *
  * Compiles still out are counted as in flight and dropped later by the
  * pool's stop, which hands them back cancelled (late_arrive). */
 static void late_shutdown(void) {
     unsigned in_flight = 0;
+    nr_twins_report();
     for (late_ent** pp = &s_late_head; *pp;) {
         late_ent* e = *pp;
         if (!e->arrived) { in_flight++; pp = &e->next; continue; }
@@ -13326,31 +13338,6 @@ static void late_shutdown(void) {
                    "for twins that came, %s still out", s_late.plain_ahead, s_late.twin_requests, s_twins_out ? "some" : "none");
 }
 
-/** @brief Compile-pool task: build a claimed record of filtered modules (openpete_mods_form_build). */
-static void nr_twin_task(void* tag) {
-    openpete_mods_form_build((struct openpete_mod_form*)tag);
-}
-
-/** @brief Return whether a material's modules for the engine's texture filter are built, starting their build when nobody has.
- *
- * As nr_chain_compiled: with @p now the build runs here, or this waits for
- * the pool task that holds it; otherwise it is queued on the compile pool
- * and no glslang runs on this thread.
- * @param t The material's head, or NULL for a material without twins.
- * @param now Nonzero to finish the build before returning.
- * @return 1 when built, 0 when not yet. */
-static int nr_twin_built(struct openpete_mod_twin* t, int now) {
-    struct openpete_mod_form* const f = openpete_mods_twin_form(t, NULL, NULL, NULL);
-    if (openpete_mods_form_state(f) == OPENPETE_MOD_FORM_READY) return 1;
-    if (openpete_mods_form_claim(f)) {
-        if (now) openpete_mods_form_build(f);
-        else rhi_compile_pool_submit_task(s_nr.dev, nr_twin_task, f);
-    } else if (now) {
-        rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
-    }
-    return openpete_mods_form_state(f) == OPENPETE_MOD_FORM_READY;
-}
-
 /** @brief Return the twin profile of the fragment module one draw-site request uses.
  *
  * @param q The request; not a portal sky, which is untextured and has no twin.
@@ -13360,20 +13347,15 @@ static int nr_twin_profile(const nr_mat_req* q) {
          : q->kind == NR_MAT_ACTOR  ? OPENPETE_MOD_TWIN_ACTOR : OPENPETE_MOD_TWIN_STOCK;
 }
 
-/** @brief Hand the rhi the filtered module that takes the place of the fragment module one draw-site request uses (rhi_stage_twin_put); one that failed to compile hands nothing.
- *
- * @param t The material's head, its record for the engine's filter built.
- * @param q The request. */
-static void nr_twin_put(struct openpete_mod_twin* t, const nr_mat_req* q) {
-    size_t n = 0;
-    const int profile = nr_twin_profile(q);
-    const uint32_t* words = openpete_mods_form_words(openpete_mods_twin_form(t, NULL, NULL, NULL), profile, &n);
-    (void)rhi_stage_twin_put(s_nr.dev, openpete_mods_twin_stage(t, profile), 0u, words, n, RHI_SPEC_MOD_TWIN);
-}
-
 /* The variant last requested of the rhi (rhi_rebuild_request). */
 static rhi_pipe_variant s_variant_req;
 static bool             s_variant_req_set;
+
+/** @brief Return the profile of the fragment module one draw-site request uses, as a bit; 0 for the portal's sky, which is untextured.
+ *
+ * @param q The request.
+ * @return The bit. */
+static unsigned nr_profile_bit(const nr_mat_req* q) { return q->kind == NR_MAT_SKY ? 0u : 1u << nr_twin_profile(q); }
 
 /** @brief Return whether a mod material pipeline made now must have its filtered twin.
  *
@@ -13407,9 +13389,9 @@ static int nr_twin_wanted(void) {
  * build queued on the open pipeline batch leaves the slot NULL until the
  * batch ends, and a late compile leaves it pending. While a texture filter
  * covers model faces, or is about to (nr_twin_wanted), the
- * rhi is handed the fragment module's filtered twin first. One whose twins are
+ * rhi is told of the fragment module's forms first (nr_twins_of). One whose form is
  * not built yet, or failed, is made without: it draws the material as its author
- * made it, with the nearest texel, until its twin comes (nr_twins_catch_up).
+ * made it, with the nearest texel, until its form comes (nr_twins_catch_up).
  * @param mg Resolved or enumerated mod material.
  * @param q The request.
  * @return The slot's content: an rhi_pipeline*, PFX_PIPE_FAILED,
@@ -13452,11 +13434,8 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
     md.filter_twin = q->kind != NR_MAT_SKY;
     if (md.filter_twin) md.frag_stage = openpete_mods_twin_stage(mg->twin, nr_twin_profile(q));
     if (md.filter_twin && nr_twin_wanted()) {
-        if (nr_twin_built(mg->twin, late_sync())) nr_twin_put(mg->twin, q);
-        else {
-            s_twins_out = true;
-            s_late.plain_ahead += !*slot;
-        }
+        s_late.plain_ahead += !nr_twins_of(s_nr.dev, mg->twin, nr_profile_bit(q), late_sync(), 0) && !*slot;
+        s_twins_out = true;   /* the next present looks at the material whole (nr_twins_settle) */
     }
     const int chain = mg->chain_module >= 0;
     const openpete_lazy_ref ref = { .kind = chain ? OPENPETE_LAZY_CHAIN : OPENPETE_LAZY_MATERIAL,
@@ -13468,6 +13447,14 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
         OPL_WARN_F("native", "material: pipeline build FAILED for %s (kind %d, blend %d, portal slot %d, mark %d)",
                    mg->owner, (int)q->kind, b, q->pslot, q->mark);
     return *slot;
+}
+
+uint64_t openpete_native_material_ground_stage(struct openpete_mod_twin* t) {
+    if (nr_twin_wanted()) {
+        (void)nr_twins_of(s_nr.dev, t, 1u << OPENPETE_MOD_TWIN_TERRAIN, late_sync(), 0);
+        s_twins_out = true;   /* as for nr_material_pipe's */
+    }
+    return openpete_mods_twin_stage(t, OPENPETE_MOD_TWIN_TERRAIN);
 }
 
 /** @brief Return whether a material draw takes the material's actor profile: an opaque draw whose group pipe is an opaque ACTOR twin, of a material with an actor profile, on a device that holds the snap table.
@@ -19188,55 +19175,80 @@ void openpete_native_set_wireframe(int on) {
 
 int openpete_native_get_wireframe(void) { return s_wireframe; }
 
-/** @brief Give the pipelines one material or combined module already has their filtered twins, building the twins first.
+/** @brief Return the profiles of a material or combined module that have a pipeline.
  *
- * A material without a pipeline needs nothing: the one it gets while the
- * filter is wanted finds its twins (nr_material_pipe). A late compile still
- * out was queued without them, so it is waited for.
+ * A late compile still out was queued without the forms asked for now, so it
+ * counts as one, and is waited for on demand.
  * @param mg The material or module.
  * @param q Its draw-site requests.
  * @param nq Their count.
- * @param now Nonzero to finish every build before returning.
- * @return 1 when each of its pipelines has what it can have, 0 when a build or a late compile is still out. */
-static int nr_twins_give(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q, int nq, int now) {
-    int have = 0;
+ * @param now Nonzero to wait for late compiles.
+ * @param out Set to 1 when a late compile is still out.
+ * @return Bit p for each profile. */
+static unsigned nr_profiles_drawn(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q, int nq, int now, int* out) {
+    unsigned have = 0;
     for (int k = 0; k < nq; k++) {
         void** slot = nr_material_slot(mg, &q[k]);
         if (now && *slot == OPENPETE_POSTFX_PIPE_PENDING) late_wait(slot);
-        if (*slot == OPENPETE_POSTFX_PIPE_PENDING) return 0;
-        have |= nr_pipe_of(*slot) != NULL;
+        *out |= *slot == OPENPETE_POSTFX_PIPE_PENDING;
+        if (nr_pipe_of(*slot) || *slot == OPENPETE_POSTFX_PIPE_PENDING) have |= nr_profile_bit(&q[k]);
     }
-    if (!have) return 1;
-    if (!nr_twin_built(mg->twin, now)) return 0;
-    for (int k = 0; k < nq; k++)
-        if (nr_pipe_of(*nr_material_slot(mg, &q[k]))) nr_twin_put(mg->twin, &q[k]);
-    return 1;
+    return have;
 }
 
-/** @brief Give every mod material pipeline its filtered twins before a filter that covers model faces is requested (nr_twins_give).
+/** @brief Return the ground's profile as a bit when a material or combined module has a pipeline of the retained terrain, one still out included, else 0.
+ *
+ * @param index The material's index, or the combined module's.
+ * @param chain Nonzero for a combined module.
+ * @param now Nonzero to wait for late compiles.
+ * @param out Set to 1 when a late compile is still out.
+ * @return The bit. */
+static unsigned nr_ground_drawn(int index, int chain, int now, int* out) {
+    openpete_mod_material_terrain_t tm;
+    unsigned have = 0;
+    for (int idx = 0; openpete_tercache_ready() && idx < OPENPETE_MATERIAL_TER_PIPES; idx++) {
+        if ((chain ? openpete_mods_material_chain_terrain_gpu(index, idx, &tm) : openpete_mods_material_enum_terrain(index, idx, &tm)) != 0) break;
+        if (now && *tm.pipeline_slot == OPENPETE_POSTFX_PIPE_PENDING) late_wait(tm.pipeline_slot);
+        *out |= *tm.pipeline_slot == OPENPETE_POSTFX_PIPE_PENDING;
+        if (*tm.pipeline_slot == OPENPETE_POSTFX_PIPE_PENDING || nr_pipe_of(*tm.pipeline_slot)) have = 1u << OPENPETE_MOD_TWIN_TERRAIN;
+    }
+    return have;
+}
+
+/** @brief Tell the device how every mod material that has a pipeline stands with the filters asked for and drawn (nr_twins_of).
  *
  * Visits each live material and each combined module set, under the registry
- * read side.
+ * read side. A material without a pipeline needs nothing: the one it gets
+ * brings its forms (nr_material_pipe).
  * @param now Nonzero to finish every build before returning.
- * @return 1 when nothing is still out, so one rebuild moves the mods' draws with the engine's. */
+ * @return 1 when nothing is still out. */
 static int nr_twins_settle(int now) {
     static const nr_mat_req k_decal = { NR_MAT_DECAL, 0, 0, 0 };
     openpete_mod_material_gpu_t mg;
     nr_mat_req q[NR_SCENE_REQS_MAX];
-    int done = 1, contract = 0;
+    int done = 1, contract = 0, out = 0;
     openpete_mods_registry_read_lock();
     for (int i = 0; i < openpete_mods_material_enum_count(); i++) {
         if (openpete_mods_material_enum_at(i, &contract, NULL, &mg) != 0) continue;
         const int decal = contract == OPENPETE_MATERIAL_CONTRACT_DECAL;
-        done &= decal ? nr_twins_give(&mg, &k_decal, 1, now) : nr_twins_give(&mg, q, nr_scene_reqs(&mg, q), now);
+        int late = 0;
+        unsigned p = nr_profiles_drawn(&mg, decal ? &k_decal : q, decal ? 1 : nr_scene_reqs(&mg, q), now, &late);
+        if (!decal) p |= nr_ground_drawn(i, 0, now, &late);
+        if (p) done &= nr_twins_of(s_nr.dev, mg.twin, p, now, !late);
+        out |= late;
     }
     for (int m = 0; m < openpete_mods_material_chain_modules(); m++) {
+        int late = 0, late_decal = 0;
+        unsigned p = nr_ground_drawn(m, 1, now, &late);
         if (openpete_mods_material_chain_gpu(m, 0, &mg) == 0 && mg.frag_words)
-            done &= nr_twins_give(&mg, q, nr_scene_reqs(&mg, q), now);
-        if (openpete_mods_material_chain_decal_gpu(m, 0, &mg) == 0) done &= nr_twins_give(&mg, &k_decal, 1, now);
+            p |= nr_profiles_drawn(&mg, q, nr_scene_reqs(&mg, q), now, &late);
+        if (p) done &= nr_twins_of(s_nr.dev, mg.twin, p, now, !late);
+        if (openpete_mods_material_chain_decal_gpu(m, 0, &mg) == 0 && nr_profiles_drawn(&mg, &k_decal, 1, now, &late_decal))
+            done &= nr_twins_of(s_nr.dev, mg.twin, 1u << OPENPETE_MOD_TWIN_STOCK, now, !late_decal);
+        out |= late | late_decal;
     }
     openpete_mods_registry_read_unlock();
-    return done;
+    return done && !out;
 }
 
 /** @brief Give the materials that were made plain ahead of their filtered twins those that have come, and request the shown filters again for the pipelines they concern.
@@ -19286,7 +19298,7 @@ static void variant_shown(const rhi_rebuild_stats* st) {
         OPL_INFO_F("native", "wireframe -> %s (pipelines re-baked)", s_wireframe ? "on" : "off");
         wireframe_report(s_nr.dev);
     }
-    if (st->failed)
+    if (st->ended && st->failed)
         OPL_ERROR_F("native", "variant switch: %u pipeline(s) failed to rebuild (kept previous mode)",
                     st->failed);
 }
@@ -19301,14 +19313,70 @@ static void variant_request_init(void) {
     s_variant_req_set = true;
 }
 
-/** @brief Return the texel filters a request may name now: the wanted ones, except that the first covering model faces wait until the mod materials have their twins (nr_twins_settle).
+/* How far the table of filters in force has come: the serials of the one the
+ * mark was told of and of the one that was refused, and whether the rebuild was
+ * stopped for a change (rhi_rebuild_halt) and has to be asked for again. */
+static _Atomic uint32_t s_plan_told, s_plan_refused;   /* thread-roles: the display owner's */
+static _Atomic bool     s_rebuild_halted;              /* thread-roles: the display owner's */
+
+/** @brief Return whether nothing of the filters asked for before is compiled any more, so that others can be asked for.
  *
- * @param want The wanted filters.
- * @param now true finishes the twins here, so the wanted filters are returned.
- * @return @p want, or the last requested filters while a twin is still out. */
-static rhi_tex_forms variant_filter_now(rhi_tex_forms want, bool now) {
-    if (!rhi_tex_forms_on_models(want) || rhi_tex_forms_on_models(s_variant_req.tex)) return want;
-    return nr_twins_settle(now) ? want : s_variant_req.tex;
+ * @param now true waits for what runs.
+ * @return true when it is so. */
+static bool rebuild_halted(bool now) {
+    s_rebuild_halted |= rhi_rebuild_pending(s_nr.dev);
+    if (rhi_rebuild_halt(s_nr.dev)) return true;
+    if (!now) return false;
+    rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
+    return rhi_rebuild_halt(s_nr.dev);
+}
+
+/** @brief Return whether the queued plan's filters may be asked for now, taking the steps that go ahead of it.
+ *
+ * The engine's stages have to have their modules with a mod's filters, so that
+ * the engine's surfaces change in one present; no material is waited for.
+ * Then what is left of the plan before is stopped, if one of the two has a
+ * mod's filter, and the mark against a filter that stops the game is told of
+ * the table: from there on the graphics driver sees it.
+ * @param want The queued plan.
+ * @param now true finishes every step here.
+ * @return true when they may. */
+static bool plan_ready(const nr_filter_plan* want, bool now) {
+    const nr_filter_plan asked = nr_filter_asked();
+    if (want->table && want->table == s_plan_refused) return false;
+    if (nr_filter_plan_by_mod(want) &&
+        !nr_filter_engine_part(s_nr.dev, want, nr_filter_table()->id, nr_filter_table()->dir, now)) return false;
+    if (!want->table || want->table == s_plan_told) return true;
+    if ((nr_filter_plan_by_mod(want) || nr_filter_plan_by_mod(&asked)) && !rebuild_halted(now)) return false;
+    if (!openpete_texture_filter_drawing(nr_filter_table())) {   /* no memory for the mark, without which no filter is drawn */
+        openpete_texture_filter_no_memory(want->table);
+        s_plan_refused = want->table;
+        return false;
+    }
+    if (nr_filter_plan_by_mod(want)) nr_filter_stop_plant("table");
+    s_plan_told = want->table;
+    s_twins_out |= nr_filter_plan_by_mod(want);   /* a material held so far may be drawn with it now */
+    return true;
+}
+
+/** @brief Take in that the driver refused the plan asked for: the plan is not asked for again, and the loader makes another.
+ *
+ * After a want of memory the next table is requested anew even where it is the
+ * same filter chosen again, so that what found none is tried again.
+ * @param st What the rebuild came to. */
+static void plan_refused(const rhi_rebuild_stats* st) {
+    const nr_filter_plan asked = nr_filter_asked();
+    for (int f = 0; f < RHI_PIPE_FORMS; f++)
+        if (!st->no_memory && st->refused_own && asked.of[f] && asked.tex.own[f] == st->refused_own)
+            openpete_texture_filter_refused(asked.of[f]->key, "the graphics driver refused a pipeline with it twice");
+    if (st->no_memory) {
+        openpete_texture_filter_no_memory(asked.table);
+        s_rebuild_halted = true;
+    }
+    s_plan_refused = asked.table;
+    if (!st->refused_own) return;
+    s_variant_req = st->shown;
+    nr_filter_unask();
 }
 
 /** @brief Plant the filter's changes ahead of a capture's latch: on at the first capture, on again at the second, which waits for the rebuild. */
@@ -19327,38 +19395,81 @@ static void flip_plant_latch(void) {
     if (s_flip_plant.step > 0) openpete_native_set_texture_filter(1);
 }
 
+/** @brief Free the modules of the filters that are neither drawn nor asked for (openpete_mods_forms_trim). */
+static void nr_forms_trim(void) {
+    const nr_filter_plan plan[2] = { nr_filter_asked(), nr_filter_drawn() };
+    const openpete_filter_t* use[2 * RHI_PIPE_FORMS];
+    int n = 0;
+    for (int i = 0; i < 2 * RHI_PIPE_FORMS; i++)
+        if (plan[i / RHI_PIPE_FORMS].of[i % RHI_PIPE_FORMS]) use[n++] = plan[i / RHI_PIPE_FORMS].of[i % RHI_PIPE_FORMS];
+    openpete_mods_registry_read_lock();
+    openpete_mods_forms_trim(use, n);
+    openpete_mods_registry_read_unlock();
+}
+
+/** @brief Install what of the rebuild has come (rhi_rebuild_poll).
+ *
+ * @param sync true goes on until nothing is out, since a refused compile is followed by another.
+ * @param held What holds the change up (nr_filter_held). */
+static void variant_take(bool sync, int held) {
+    rhi_rebuild_stats st;
+    for (int i = 0; i < 8 && held != NR_FILTER_IN_FLIGHT; i++) {
+        if (rhi_rebuild_poll(s_nr.dev, &st)) {
+            variant_shown(&st);
+            if (st.refused_own || st.no_memory) plan_refused(&st);
+            const nr_filter_plan asked = nr_filter_asked();
+            if (nr_filter_plan_by_mod(&asked)) s_twins_out = !nr_twins_settle(0);   /* the mark is told which pairs are drawn now */
+        }
+        if (!sync || !rhi_rebuild_pending(s_nr.dev)) return;
+        rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
+    }
+}
+
+/** @brief Return what the picture composed now is drawn with. */
+static nr_filter_picture nr_picture_now(void) {
+    return (nr_filter_picture){ nr_filter_drawn().table, !s_twins_out && !rhi_rebuild_pending(s_nr.dev) };
+}
+
 /** @brief Request a variant when it differs from the last request, then install a finished rebuild.
  *
- * Texel filters that cover model faces are requested once the mod materials'
- * filtered twins are built (variant_filter_now); the old picture stays until
- * then. Under one, a material that came later gets its twins as they are built
- * (nr_twins_catch_up). The choice of filter for each kind of surface becomes
- * the drawn one in the call that installs the last pipeline it names, before
- * anything of the present is drawn, so the picture never holds two choices.
- * One that needs no new pipeline is drawn from this call on.
+ * The filters are requested once the engine's stages have them (plan_ready);
+ * the old picture stays until then. The choice of filter for each kind of
+ * surface becomes the drawn one in the call that installs the last pipeline
+ * of the engine that it names, before anything of the present is drawn, so the
+ * engine's surfaces never show two choices. A material with a filter in it
+ * follows by itself (nr_twins_catch_up), between two presents, and draws with
+ * what it had until then. A choice that needs no new pipeline is drawn from
+ * this call on.
  * @param want The variant to draw.
  * @param sync true waits for the rebuild's compiles, so the swap lands in this call. */
 static void variant_request(rhi_pipe_variant want, bool sync) {
     variant_request_init();
     const int held = nr_filter_held();
-    want.tex = held == NR_FILTER_TWIN_OUT ? s_variant_req.tex : variant_filter_now(want.tex, sync);
+    nr_filter_plan queued = nr_filter_queued();
+    const nr_filter_plan drawn = nr_filter_drawn();
+    const bool ready = held != NR_FILTER_TWIN_OUT && plan_ready(&queued, sync);
+    nr_filter_plan_was(&queued, &drawn);
+    want.tex = ready ? queued.tex : s_variant_req.tex;
+    if (ready) nr_filter_ask();
     s_nr.words_filter |= rhi_tex_forms_on_models(want.tex);
-    if (!variant_same(want, s_variant_req)) {
+    if (s_rebuild_halted && !ready) return;
+    if (s_rebuild_halted || !variant_same(want, s_variant_req)) {
         s_variant_req = want;
+        s_rebuild_halted = false;
+        if (rhi_tex_forms_on_models(want.tex)) s_twins_out = !nr_twins_settle(sync);
         rhi_rebuild_request(s_nr.dev, want, sync && s_flip_plant.step != 1 && held != NR_FILTER_IN_FLIGHT);
     } else if (rhi_tex_forms_on_models(want.tex)) {
         nr_twins_catch_up(sync);
     }
-    if (rhi_tex_forms_same(want.tex, nr_filter_queued())) nr_filter_ask();
     if (s_flip_plant.step == 1) {   /* planted: the capture composes with the rebuild in flight and the filter off */
         openpete_native_set_texture_filter(0);
         s_flip_plant.step = 2;
         return;
     }
     if (held == NR_FILTER_RELEASED) rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
-    rhi_rebuild_stats st;
-    if (held != NR_FILTER_IN_FLIGHT && rhi_rebuild_poll(s_nr.dev, &st)) variant_shown(&st);
-    if (!rhi_rebuild_pending(s_nr.dev)) nr_filter_show();
+    variant_take(sync, held);
+    if (rhi_tex_forms_same(rhi_pipe_variant_current().tex, nr_filter_asked().tex) && nr_filter_show()) nr_forms_trim();
+    if (s_nr.headless) nr_filter_composed(nr_picture_now());
 }
 
 /** @brief Latch every present-read live setting from its wanted value, once per present, before the present's first reader.
@@ -19382,7 +19493,7 @@ static void present_knobs_latch(void) {
     (void)op_live_latch(&s_rr_want, &s_rr.bits);
     (void)op_live_latch(&s_perf_stats_want, &s_perf_stats);
     (void)op_live_latch(&s_texmap_want, &s_texmap_pending);
-    nr_filter_latch();
+    nr_filter_latch(nr_picture_now().whole);
     (void)op_live_latch(&s_notex_want, &s_notex_pending);
     (void)op_live_latch(&s_wireframe_want, &s_wireframe_pending);
     (void)op_live_latch(&s_vertex_snap_want, &s_vertex_snap_present);
@@ -19411,7 +19522,7 @@ static void variant_apply_pending(void) {
     const rhi_pipe_variant want = { .affine = s_texmap_pending != 0, .notex = s_notex_pending != 0,
                                     .wireframe = s_wireframe_pending != 0,
                                     .truescope = truescope_wanted() != 0,
-                                    .tex = nr_filter_queued() };
+                                    .tex = nr_filter_queued().tex };
     variant_request(want, openpete_interp_deterministic());
     rhi_precompile_walk_step(s_nr.dev);
     rhi_pipeline_lto_step(s_nr.dev, openpete_interp_deterministic());
@@ -19431,7 +19542,7 @@ static void truescope_apply_pending(void) {
                                         .notex = s_notex_pending != 0,
                                         .wireframe = s_wireframe_pending != 0,
                                         .truescope = truescope_wanted() != 0,
-                                        .tex = nr_filter_queued() };
+                                        .tex = nr_filter_queued().tex };
         variant_request(want, true);
         return;
     }
@@ -19694,6 +19805,7 @@ static int s_pc_cur = -1;
 /* The frame in progress ends in stage image `s_stage_target` instead of a
  * present (rhi_end_frame_to_stage) when >= 0. */
 static int s_stage_target = -1;
+static _Atomic nr_filter_picture s_stage_filter[RHI_STAGE_RING];   /* what the picture in each was drawn with; thread-roles: the display owner's */
 /* The clear colour and hold branch of the last compose (hold_redirect_begin), for the trace line. */
 static uint32_t s_pc_clear;
 static int      s_pc_hold = -1;
@@ -20815,8 +20927,11 @@ static void nr_chain_install(void) {
     const int nq = mg.frag_words ? nr_scene_reqs(&mg, q) : 0;
     const int decal = openpete_mods_material_chain_decal_gpu(m, 0, &dg) == 0;
     int ready = 1, failed = 0;
+    unsigned profiles = 0;
+    for (int k = 0; k < nq; k++) profiles |= nr_profile_bit(&q[k]);
     if (openpete_mods_material_chain_installed() && nr_twin_wanted() &&
-        (!nr_twin_built(nq ? mg.twin : NULL, late_sync()) || !nr_twin_built(decal ? dg.twin : NULL, late_sync())))
+        (!nr_twins_of(s_nr.dev, nq ? mg.twin : NULL, profiles, late_sync(), 0) ||
+         !nr_twins_of(s_nr.dev, decal ? dg.twin : NULL, 1u << OPENPETE_MOD_TWIN_STOCK, late_sync(), 0)))
         return;
     for (int k = 0; k < nq + decal; k++) {
         static const nr_mat_req dq = { NR_MAT_DECAL, 0, 0, 0 };
@@ -21357,10 +21472,7 @@ static unsigned nr_precompile_material(int i, void (*pump)(void*)) {
          idx++) {
         openpete_mod_material_terrain_t tm;
         if (openpete_mods_material_enum_terrain(i, idx, &tm) != 0) continue;
-        openpete_tercache_material_pipe(tm.pipeline_slot, idx / OPENPETE_MATERIAL_TER_SLOTS,
-                                        idx % OPENPETE_MATERIAL_TER_SLOTS, tm.frag_spv,
-                                        tm.frag_words, tm.frag_hash, tm.owner, i, -1,
-                                        tm.generation);
+        openpete_tercache_material_pipe(&tm, idx / OPENPETE_MATERIAL_TER_SLOTS, idx % OPENPETE_MATERIAL_TER_SLOTS);
         n++;
         if (pump) pump(NULL);
     }
@@ -21399,9 +21511,7 @@ static unsigned nr_precompile_chains(void (*pump)(void*)) {
     for (int idx = 0; openpete_tercache_ready() && idx < OPENPETE_MATERIAL_TER_PIPES &&
                       openpete_mods_material_chain_terrain_gpu(m, idx, &tm) == 0;
          idx++, n++) {
-        openpete_tercache_material_pipe(tm.pipeline_slot, idx / OPENPETE_MATERIAL_TER_SLOTS,
-                                        idx % OPENPETE_MATERIAL_TER_SLOTS, tm.frag_spv, tm.frag_words,
-                                        tm.frag_hash, tm.owner, -1, m, tm.generation);
+        openpete_tercache_material_pipe(&tm, idx / OPENPETE_MATERIAL_TER_SLOTS, idx % OPENPETE_MATERIAL_TER_SLOTS);
         if (pump) pump(NULL);
     }
     return n;
@@ -22522,6 +22632,7 @@ int openpete_native_present_stage(int stage)
     if (!s_nr.enabled || s_nr.headless || !s_nr.dev) return 0;
     rhi_set_present_blocking(s_nr.dev, true);
     const int ok = rhi_present_stage_submit(s_nr.dev, stage) ? 1 : 0;
+    if (ok) nr_filter_presented(s_stage_filter[stage]);
     rhi_set_present_blocking(s_nr.dev, false);
     return ok;
 }
@@ -22753,8 +22864,14 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     openpete_mods_hold_owners(NULL, 0);
     openpete_mods_registry_read_unlock();
     { OP_PROF_ACCUM_SCOPE("gpu.endframe");   /* submit + present (or submit into a stage) */
-      if (s_stage_target >= 0) rhi_end_frame_to_stage(s_nr.dev, s_stage_target);
-      else                     rhi_end_frame(s_nr.dev); }
+      const nr_filter_picture drawn = nr_picture_now();
+      if (s_stage_target >= 0) {
+          rhi_end_frame_to_stage(s_nr.dev, s_stage_target);
+          s_stage_filter[s_stage_target] = drawn;
+      } else {
+          rhi_end_frame(s_nr.dev);
+          nr_filter_presented(drawn);
+      } }
     s_last_frame_presented = 1;
     pc_note();
     if (pt_on) { pt_t1 = openpete_phase_now_us(); openpete_phase_add(OPPT_GPU_SYNC, pt_t1 - pt_t0);

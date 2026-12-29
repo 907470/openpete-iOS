@@ -30,25 +30,55 @@ rhi_tex_forms nr_filter_of_options(const openpete_options_t *opts);
  * @param opts The parsed options. */
 void nr_filter_boot(const openpete_options_t *opts);
 
-/** @brief Make the queued plan of the wanted filter; once per present, on the thread composing it (present_knobs_latch). */
-void nr_filter_latch(void);
-
-/** @brief Return the queued plan's forms, the ones the present's variant request names.
+/** @brief Make the queued plan of the wanted filter, or of the table in force where a mod is the choice; once per present, on the thread composing it (present_knobs_latch).
  *
- * @return The forms. */
-rhi_tex_forms nr_filter_queued(void);
+ * @param whole Whether every material draws what the drawn plan says (nr_filter_plan_next). */
+void nr_filter_latch(bool whole);
+
+/** @brief Return the queued plan, whose forms the present's variant request names.
+ *
+ * @return The plan. */
+nr_filter_plan nr_filter_queued(void);
+
+/** @brief Return the plan last asked for (nr_filter_ask); any thread.
+ *
+ * @return The plan. */
+nr_filter_plan nr_filter_asked(void);
+
+/** @brief Return the table of the mod's choice in force, as the calling thread's last nr_filter_latch copied it.
+ *
+ * @return The table, valid until the thread's next latch. */
+const openpete_texture_filter_table_t *nr_filter_table(void);
 
 /** @brief Take the queued plan as the one to draw once its pipelines stand; called when its forms have been requested. */
 void nr_filter_ask(void);
 
-/** @brief Make the plan last asked for the drawn one, and log a change.
+/** @brief Forget the plan asked for, which cannot be drawn: the drawn one takes its place. */
+void nr_filter_unask(void);
+
+/** @brief Make the plan last asked for the drawn one, and log a change of filter.
  *
- * Called at a present with no rebuild in flight, so that all its pipelines are
- * installed. */
-void nr_filter_show(void);
+ * Called once the pipelines draw its forms.
+ * @return true when what is drawn changed. */
+bool nr_filter_show(void);
+
+/* What a picture was drawn with, latched where it is composed. */
+typedef struct {
+    uint32_t table;   /* the serial of the drawn plan's table, 0 for none */
+    bool     whole;   /* nothing of the plan was still being made */
+} nr_filter_picture;
+
+/** @brief Tell the loader of a picture that was handed to the screen (openpete_texture_filter_presented), and publish whether the table is in it as a whole (openpete_native_texture_filter_whole).
+ * @param p What it was drawn with. */
+void nr_filter_presented(nr_filter_picture p);
+
+/** @brief Publish whether the drawn table is in the picture as a whole, for a run without a screen, whose pictures are handed to nobody.
+ * @param p What the picture is drawn with. */
+void nr_filter_composed(nr_filter_picture p);
 
 /** @brief Return the drawn plan: the forms of the pipelines installed and the choice the draws go by.
  *
+ * Any thread.
  * @return The plan; the presenting thread alone changes it. */
 nr_filter_plan nr_filter_drawn(void);
 
@@ -67,6 +97,13 @@ enum {
  * distribution build reads no plant.
  * @return An NR_FILTER_* value. */
 int nr_filter_held(void);
+
+/** @brief End the process on the spot, as a graphics driver that stops would, where OPENPETE_FILTER_STOP_PLANT asks for it; a distribution build reads no plant.
+ *
+ * Called between a mark and the first compile that it is for, so that the
+ * next start has to find the line.
+ * @param at `table` for the filters of a table, `pair` for a filter and a material. */
+void nr_filter_stop_plant(const char *at);
 
 /** @brief Return whether the draws are counted for the shutdown lines: in a run with OPENPETE_FILTER_CHANNELS set.
  * @return Nonzero when they are. */

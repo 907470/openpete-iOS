@@ -381,7 +381,7 @@ static void check_partial(rhi_device *dev)
     uint64_t key[RHI_PIPE_FORMS];
     (void)pipe_form_keys(dev, &p, dev->rb.target, key);
     pipe_compiled fresh[RHI_PIPE_FORMS] = { { .key = key[0] } };
-    (void)pipe_take(dev, &p, rhi_pipe_variant_current(), fresh, 1, false);
+    (void)pipe_take(dev, &p, rhi_pipe_variant_current(), fresh, 1, false, false);
     expect("the failed forms of a pipeline with nothing failed", "-", 0, rhi_pipeline_forms_failed(&p), 0);
     rhi_rebuild_stats st = { 0 };
     fresh[0].key = key[2];

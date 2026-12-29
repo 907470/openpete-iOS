@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <math.h>
 #include "openpete_thread_roles.h"   /* OP_REQUIRES */
+#include "openpete_mods.h"           /* openpete_mod_material_terrain_t */
 
 /* Forward decls only (full definitions in rhi.h) - this header is included
  * by targets that don't carry the RHI include path (knob registry test), so
@@ -501,23 +502,22 @@ int openpete_native_lazy_pipe(const struct rhi_pipeline_desc *desc,
  * OPENPETE_POSTFX_PIPE_FAILED, never retried; a build queued on the open
  * pipeline batch or as a late compile leaves the draw on the stock pipeline
  * meanwhile. Display owner only.
- * @param pslot The material's pipeline slot for (variant, slot).
+ * @param tm The material's or combined module's terrain binding for (variant, slot): its pipeline slot, modules, owner and index.
  * @param variant Vertex variant: 0 plain, 1 anim, 2 near, 3 anim cells, 4 near cells.
  * @param slot Colour slot: 0 world, 1 world with stencil mark, 2 fill,
  *             3 alpha, 4 add, 5 subtract.
- * @param frag Terrain-profile fragment SPIR-V words.
- * @param frag_words Their count.
- * @param frag_hash Their rhi_pc_bytes_hash from their producer, or 0 to hash them here.
- * @param owner Owning mod id for the failure log, or NULL.
- * @param mat_index The material's registry index.
- * @param chain_module The combined module whose slot @p pslot is, or -1 for a material's.
- * @param generation The material's or module's slot generation.
  * @return The pipeline (an rhi_pipeline*), or NULL when the slot failed,
  *         the build was queued or is pending, or the cache has no device. */
-void *openpete_tercache_material_pipe(void **pslot, int variant, int slot,
-                                      const uint32_t *frag, size_t frag_words, uint64_t frag_hash,
-                                      const char *owner, int mat_index, int chain_module,
-                                      unsigned generation);
+void *openpete_tercache_material_pipe(const openpete_mod_material_terrain_t *tm, int variant, int slot);
+
+struct openpete_mod_twin;
+/** @brief Return the id of a material's terrain module for the texture filters of mods, having told the device how the two stand; display owner only.
+ *
+ * A form of the module that is not built yet is asked for, and the pipeline
+ * draws plain until it comes.
+ * @param t The material's head, or NULL for one without forms.
+ * @return The id (rhi_pipeline_desc.frag_stage), 0 without a head. */
+uint64_t openpete_native_material_ground_stage(struct openpete_mod_twin *t);
 
 /* Per-build protocol (driven by the terrain feeder). The sub-tick spine
  * presents the PREVIOUS canonical extraction (the canonical-lag leg), so

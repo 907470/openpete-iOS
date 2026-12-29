@@ -4773,11 +4773,9 @@ static void tc_draw_anim(rhi_pipeline *p, int arena, int pass_sel,
  * arenas included: each runs its stock pass, then one pass per resolved
  * member. The depth prepass and key slots draw every face. */
 
-void *openpete_tercache_material_pipe(void **pslot, int variant, int slot,
-                                      const uint32_t *frag, size_t frag_words, uint64_t frag_hash,
-                                      const char *owner, int mat_index, int chain_module,
-                                      unsigned generation)
+void *openpete_tercache_material_pipe(const openpete_mod_material_terrain_t *tm, int variant, int slot)
 {
+    void **const pslot = tm->pipeline_slot;
     if (*pslot == OPENPETE_POSTFX_PIPE_FAILED) return NULL;
     if (*pslot && *pslot != OPENPETE_POSTFX_PIPE_PENDING) return *pslot;
     if (!s_tc.dev || variant < 0 || variant >= OPENPETE_MATERIAL_TER_VARIANTS) return NULL;
@@ -4793,7 +4791,8 @@ void *openpete_tercache_material_pipe(void **pslot, int variant, int slot,
     d.terrain_cells = (variant >= 3);
     d.tex_ssbo_set2 = true;   /* the stock layout: the cache binds set 2 once per draw */
     d.push_const_size = sizeof(tc_pc);
-    d.frag_words_hash = frag_hash;
+    d.frag_words_hash = tm->frag_hash;
+    d.frag_stage = openpete_native_material_ground_stage(tm->twin);
     switch (slot) {
         case 1: d.stencil = RHI_STENCIL_MARK; break;
         case 2: d.stencil = RHI_STENCIL_TEST_ZERO; break;
@@ -4805,16 +4804,16 @@ void *openpete_tercache_material_pipe(void **pslot, int variant, int slot,
         default: break;
     }
     const openpete_lazy_ref ref = {
-        .kind = chain_module >= 0 ? OPENPETE_LAZY_CHAIN_TERRAIN : OPENPETE_LAZY_TERRAIN,
-        .index = chain_module >= 0 ? chain_module : mat_index,
-        .sub = variant * OPENPETE_MATERIAL_TER_SLOTS + slot, .generation = generation,
-        .point = -1, .owner = owner,
+        .kind = tm->chain_module >= 0 ? OPENPETE_LAZY_CHAIN_TERRAIN : OPENPETE_LAZY_TERRAIN,
+        .index = tm->chain_module >= 0 ? tm->chain_module : tm->index,
+        .sub = variant * OPENPETE_MATERIAL_TER_SLOTS + slot, .generation = tm->generation,
+        .point = -1, .owner = tm->owner,
     };
-    const int rc = openpete_native_lazy_pipe(&d, NULL, 0, frag, frag_words, pslot, &ref);
+    const int rc = openpete_native_lazy_pipe(&d, NULL, 0, tm->frag_spv, tm->frag_words, pslot, &ref);
     if (rc < 0)
         fprintf(stderr, "[tercache] material: terrain pipeline build "
                         "FAILED for %s (variant %d slot %d) - its faces "
-                        "draw stock\n", owner ? owner : "?", variant, slot);
+                        "draw stock\n", tm->owner ? tm->owner : "?", variant, slot);
     return rc == 0 ? *pslot : NULL;
 }
 
@@ -4848,10 +4847,7 @@ static int tc_bind_material(int bucket, int variant, int slot,
     if (openpete_mods_material_terrain_bucket_gpu(bucket, idx, &mg) != 0)
         goto draw_stock;
     rhi_pipe_site_visit(RHI_PIPE_SITE_TERRAIN_MATERIAL, 1);
-    if (!openpete_tercache_material_pipe(mg.pipeline_slot, variant, slot, mg.frag_spv,
-                                         mg.frag_words, mg.frag_hash, mg.owner, mg.index,
-                                         mg.chain_module, mg.generation))
-        goto draw_stock;
+    if (!openpete_tercache_material_pipe(&mg, variant, slot)) goto draw_stock;
     {
         if (!openpete_native_material_ubo()) goto draw_stock;   /* no uniform source yet */
         if (mg.chain >= 0 && !openpete_native_material_chain_ready()) goto draw_stock;

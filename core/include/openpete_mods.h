@@ -2794,6 +2794,7 @@ typedef struct {
     uint64_t        frag_hash;   /* FNV-1a 64 of its bytes (rhi_pc_bytes_hash), 0 = not known */
     void**          pipeline_slot; /* cached rhi_pipeline* for this variant */
     openpete_mod_cdata_t frag_cdata; /* the terrain module's moved tables     */
+    struct openpete_mod_twin* twin;  /* the head of the module's forms (openpete_mods_twin_form), or NULL for one without */
     const char*     owner;
     int             uniform_slot;  /* material-UBO block (0 = no params)    */
     unsigned        generation;    /* the material's slot generation        */
