@@ -27148,7 +27148,6 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
         tn_feed_key_cells(t);
         openpete_native_scene_add_tri(&tri, t->fill ? OPENPETE_SCENE_WORLD_FILL
                                                     : OPENPETE_SCENE_WORLD, 0);
-        openpete_native_scene_set_tag(0);
         /* PSX mask-bit mirror: re-feed .s-deferred (near-band) tris as the
          * portal guard, drawn after the portal sky (see the category doc).
          * Opaque only (the defer test excludes ABE); gated on a portal having
@@ -27164,6 +27163,7 @@ static void terrain_feed_native(CPUState* cpu) OP_REQUIRES(sim) {
             if (tn_knob_i(TK_PORTAL_GUARD) && t->guard && tri.blend == 0 && terrain_game.portal_sky_recent())
                 openpete_native_scene_add_tri(&tri, OPENPETE_SCENE_PORTAL_GUARD, 0);
         }
+        openpete_native_scene_set_tag(0);
         openpete_native_scene_set_key_cells(NULL, NULL);
         openpete_native_scene_set_fog_delta(0);   /* never leak past this feeder */
         openpete_native_scene_set_hq_fog(0u, 0u);
