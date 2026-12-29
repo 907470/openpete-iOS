@@ -601,6 +601,27 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     endforeach()
     add_test(NAME filter_mix_walked_spyro1
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_mix.sh --game spyro-1 --walked)
+    # A mod whose filter is the engine's bilinear draws the engine's picture, in
+    # every stage that draws a filtered face, on the retained ground and on
+    # mods' materials. Four or five headless runs a view.
+    foreach(_fdg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _fdtag "${_fdg}")
+        add_test(NAME filter_mod_${_fdtag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_mod.sh --game ${_fdg})
+        list(APPEND _fdtests filter_mod_${_fdtag})
+    endforeach()
+    # switch: the player steps through the filters faster than the driver
+    # compiles, one windowed run on a private Xvfb a game. refused: a filter that
+    # the driver refuses, that memory runs out over, or that ended the game
+    # before, thirteen headless runs a game and one on a private Xvfb.
+    foreach(_fdg spyro-1 spyro-2 spyro-3)
+        string(REPLACE "-" "" _fdtag "${_fdg}")
+        foreach(_fdc switch refused)
+            add_test(NAME filter_${_fdc}_${_fdtag}
+                     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_${_fdc}.sh --game ${_fdg})
+            list(APPEND _fdtests filter_${_fdc}_${_fdtag})
+        endforeach()
+    endforeach()
     # The texture filter switched while the sim is paused reaches the mobys of
     # the held scene, its walked terrain and the retained terrain's neighbour
     # table. Four windowed runs on a private Xvfb per game.
@@ -623,7 +644,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                          material_solid_spyro2 material_runs_spyro1
                          material_fog_spyro1 material_fog_spyro2 material_fog_spyro3
                          terrain_odd_tile_spyro1 terrain_odd_tile_spyro2 terrain_odd_tile_spyro3
-                         ${_wftests}
+                         ${_wftests} ${_fdtests}
         PROPERTIES
         LABELS "mod-filter;slow"
         RESOURCE_LOCK openpete_game

@@ -1,0 +1,37 @@
+# filter-example: a texture filter, the smallest useful one. No src/: the mod is
+# this manifest and one file in GLSL, which says for a pixel which texels it
+# mixes and by what weights. The engine fetches the texels, lights and fogs
+# them, and draws every textured surface of the game with the filter, the ones
+# other mods' materials stand on too.
+#
+# The file is bilinear, written as a mod would: with it the picture is the one
+# of the TEX FILTER row's BILINEAR, to the last pixel. Copy the folder, give it
+# an id of your own, and change the weights.
+#
+# uses: `[[filter]]` - one filter, its footprint and how many texels it mixes
+# uses: `[texture_filter]` - the entry in the TEX FILTER row, and which kind of surface takes which filter
+# uses: `shaders/*.glsl` - the filter's function
+
+[mod]
+id      = "filter-example"
+name    = "Filter Example"
+version = "0.1.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 14           # texture filters
+state    = "none"      # nothing derived from guest history
+runahead = "pure"      # no tick hooks
+sim_mutative = false
+
+[[filter]]
+name      = "smooth"     # any but the engine's own: none, nearest and bilinear
+shader    = "shaders/smooth.glsl"
+footprint = "2x2"      # the four texels round the pixel
+picks     = 4          # and all four are mixed
+sees      = "nothing"  # by the pixel's place alone, not by what the texels show
+
+[texture_filter]
+label = "SOFT TEXELS"  # the row's text, at most 12 letters
+
+# A channel is a kind of surface; `any` is every one that is not named.
+[texture_filter.channels]
+any = "smooth"

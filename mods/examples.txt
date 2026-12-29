@@ -7,6 +7,7 @@ natural-gems
 hud-stopwatch
 crt-beans
 declarative-example
+filter-example
 channel-gallery
 teapot-dragons
 imgui-panel
