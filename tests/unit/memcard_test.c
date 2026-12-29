@@ -18,7 +18,9 @@
  *           frame until the game has written or read that frame; a lost save
  *           raises a notification; a loaded state ends the refusals.
  *   folder  a --card1 path in a folder that does not exist is refused by
- *           the startup check, and one in an existing folder passes.
+ *           the startup check, and one in an existing folder passes. One
+ *           that names a folder is refused, and the folder keeps its name
+ *           and files, also when the card is used without the check.
  *   bad     a truncated card, an unknown 131200-byte file and a 131200-
  *           byte image with the PSP/PS3 .vmp magic: the first two are
  *           renamed to <name>.bad-1 with their bytes intact and a fresh
@@ -599,6 +601,9 @@ static int case_replaced(void) {
     return rc;
 }
 
+/** @brief Another process: a save's creation is refused as an unusable card refuses it. */
+static int b_create_refused(void) { return openpete_memcard_create(0x00, "TESTFILE", 1) != 2; }
+
 /** @brief A --card1 path in a missing folder fails the startup check; one in an existing folder passes.
  * @return 0 when both verdicts hold. */
 static int case_folder(void) {
@@ -619,6 +624,34 @@ static int case_folder(void) {
     if (r_present != 0) rc |= fail("folder: a card in an existing folder was refused");
     struct stat st;
     if (stat(missing, &st) == 0) rc |= fail("folder: the refused card was created");
+    return rc;
+}
+
+/** @brief A --card1 path that is a folder, with or without a last separator, fails the startup check, refuses a save and stays as it is.
+ * @return 0 when every verdict holds. */
+static int case_folder_as_card(void) {
+    char dir[600];
+    struct stat st;
+    int rc = 0;
+    fresh_dir(dir, sizeof dir);
+    for (int sep = 0; sep < 2; sep++) {
+        char folder[700], named[720], inside[720];
+        snprintf(folder, sizeof folder, "%s/my cards", dir);
+        snprintf(named, sizeof named, "%s%s", folder, sep ? "/" : "");
+        snprintf(inside, sizeof inside, "%s/other.txt", folder);
+        (void)mkdir(folder, 0755);
+        FILE* f = fopen(inside, "wb");
+        if (!f || fclose(f) != 0) return fail("folder: setup failed");
+        openpete_memcard_set_paths(named, NULL);
+        openpete_memcard_set_presence(1, 0);
+        const int start = openpete_memcard_startup_check();
+        const int save = other_instance(b_create_refused);
+        const int kept = stat(inside, &st) == 0;
+        printf("folder: --card1 names a folder (separator=%d): check=%d save refused=%d folder kept=%d\n", sep, start, save == 0, kept);
+        if (start != OPENPETE_EXIT_SETUP_ERROR) rc |= fail("folder: a folder was taken for a card file");
+        if (save != 0) rc |= fail("folder: a save to a folder was not refused");
+        if (!kept) rc |= fail("folder: the folder was renamed");
+    }
     return rc;
 }
 
@@ -1717,6 +1750,7 @@ int main(int argc, char** argv) {
     rc |= run_case(bad_dexdrive);
     rc |= run_case(case_frames);
     rc |= run_case(case_folder);
+    rc |= run_case(case_folder_as_card);
     rc |= run_case(case_guard);
     rc |= run_case(case_merge);
     rc |= run_case(case_unread);

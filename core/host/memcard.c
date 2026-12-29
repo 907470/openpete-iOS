@@ -914,6 +914,13 @@ static int mc_load_container(int slot, FILE* f, long size)
     return 0;
 }
 
+/** @brief Report whether the slot's path names a folder. */
+static int mc_path_is_folder(int slot)
+{
+    struct stat st;
+    return stat(s_path[slot], &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+}
+
 /** @brief Rename the slot's image aside to the first free "<path>.bad-<n>", n from 1 to 999.
  *
  * @param slot Card slot, 0 or 1.
@@ -943,14 +950,21 @@ enum { MC_FILE_LOADED, MC_FILE_ABSENT, MC_FILE_UNUSABLE };
  *
  * A raw 131072-byte image loads as is and a known headered container loads
  * read-only. A file that exists but cannot be opened or read is unusable,
- * so provisioning never replaces a card it could not read. Any other file
+ * so provisioning never replaces a card it could not read, and so is a
+ * folder at the path, which POSIX opens as if it were a file. Any other file
  * (truncated, oversized, unknown header) is renamed aside so that
  * provisioning never writes over it.
  * @param slot Card slot, 0 or 1.
  * @return MC_FILE_LOADED, MC_FILE_ABSENT (no file, or moved aside), or
- *         MC_FILE_UNUSABLE (a bad file that could not be moved aside). */
+ *         MC_FILE_UNUSABLE (a folder, or a bad file that could not be read or moved aside). */
 static int mc_load_file(int slot)
 {
+    if (mc_path_is_folder(slot)) {
+        OPL_ERROR_F("memcard", "card %d: %s is a folder, not a card file; the slot runs in "
+                    "memory and saves are refused %s", slot, s_path[slot],
+                    openpete_error_ref(OP_E_CARD_OPEN));
+        return MC_FILE_UNUSABLE;
+    }
     FILE* f = fopen(s_path[slot], "rb");
     if (!f) {
         if (errno == ENOENT) return MC_FILE_ABSENT;
@@ -1230,6 +1244,13 @@ int openpete_memcard_startup_check(void)
                 OPL_ERROR_F("memcard", "card %d: the card folder %s does not exist and "
                             "could not be created %s", slot, folder,
                             openpete_error_ref(OP_E_CARD_OPEN));
+            rc = OPENPETE_EXIT_SETUP_ERROR;
+            continue;
+        }
+        if (mc_path_is_folder(slot)) {
+            OPL_ERROR_F("memcard", "card %d: %s is a folder, not a card file; name a file in it, "
+                        "such as card%d.mcr, or give the folder with --card-dir %s",
+                        slot, s_path[slot], slot + 1, openpete_error_ref(OP_E_CARD_OPEN));
             rc = OPENPETE_EXIT_SETUP_ERROR;
             continue;
         }
