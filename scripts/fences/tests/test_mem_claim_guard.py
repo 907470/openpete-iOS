@@ -132,10 +132,11 @@ class EscapeTest(unittest.TestCase):
 
 
 class TreeTest(unittest.TestCase):
-    # Not tried: ident-audit.sh, whose leg runs under cj_run, which claims as
-    # well, and a claim in front of `bash -c`, whose string the fence does not
-    # read.
-    BLIND = {"ident-audit.sh"}
+    # Not tried: ident-audit.sh, whose leg runs under cj_run, and
+    # check_filter_switch.sh, whose leg runs under an op_mem_claim of its own:
+    # both claim as well. Nor a claim in front of `bash -c`, whose string the
+    # fence does not read.
+    BLIND = {"ident-audit.sh", "check_filter_switch.sh"}
     CLAIM = re.compile(r"\b(?:op_own_run|op_mem_run) +(?!bash -c)")
 
     def test_checkout_clean(self):
