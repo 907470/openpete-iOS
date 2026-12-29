@@ -1371,6 +1371,22 @@ if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         PASS_REGULAR_EXPRESSION "WARNING: ThreadSanitizer: data race")
 endif()
 
+# state_ident_test - the identity in a state file's header
+# (core/record/state_ident.c): a module of the same disc with another codegen
+# stamp reads the same states; another disc, layout number or register file is
+# refused; both hashed forms equal values computed outside the program.
+add_executable(state_ident_test
+    state_ident_test.c
+    ${CMAKE_SOURCE_DIR}/core/record/state_ident.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c)
+target_include_directories(state_ident_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/host
+    ${CMAKE_SOURCE_DIR}/core/record)
+set_target_properties(state_ident_test PROPERTIES C_STANDARD 11)
+add_test(NAME state_ident_test COMMAND state_ident_test)
+set_tests_properties(state_ident_test PROPERTIES LABELS "savestate")
+
 # mod_save_block_test - the mod-save key's block a savestate carries
 # (core/mods/mod_save.c): a block with a legacy length, key, key slot or
 # save index out of range is refused at parse, and a well-formed block

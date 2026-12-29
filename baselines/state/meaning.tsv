@@ -1,0 +1,58 @@
+# What decides the layout and meaning of a savestate, by digest, at one
+# OPENPETE_STATE_ABI. Written by scripts/fences/state_meaning.py accept.
+# source	digest	why states of this number still read right
+# abi: 12
+core/host/texture_pack.c:tp_state_put	e4f81f18af3b2132	v0.5.x files have no texture registry
+core/include/openpete_cdrom_mmio.h:OPENPETE_CDROM_MMIO_FIFO	b17ef6d19c7a5b1e
+core/include/openpete_cdrom_mmio.h:OPENPETE_CDROM_MMIO_QUEUE	2c624232cdd22177
+core/include/openpete_cdrom_mmio.h:openpete_cdrom_mmio_pending_t	ce8d5fa1bdf39bad
+core/include/openpete_cdrom_mmio.h:openpete_cdrom_mmio_state_t	3a412f67871e6f1e
+core/include/openpete_mods.h:OPENPETE_ARENA_OWNER_MAX	a68b412c4282555f
+core/include/openpete_mods.h:OPENPETE_ARENA_RANGES	a6e8b6b556e240a6
+core/include/openpete_modsave.h:OPENPETE_MODSAVE_LEGACY_MAX	de0725026360e67c
+core/include/openpete_vstream.h:VSTREAM_HANDLE_BOUND	e9254da159aac5f2
+core/include/psxrt/psx_runtime.h:CPUState	0f3e75af8d97b632
+core/mods/mod_arena.c:DMA_BASE	af6a7d641b5e314e
+core/mods/mod_arena.c:GEN_BASE	15832e7a0bcdcf90
+core/mods/mod_arena.c:UPPER_OFF	7b8b3a306f1dfb8e
+core/mods/mod_arena.c:arena_rec_t	0cf00bc39e459e41
+core/mods/mod_arena.c:arena_state_hdr_t	84f5e8eab7af6636
+core/mods/mod_registry.c:registry_state_hdr_t	00c2837e6b433605
+core/mods/mod_registry.c:registry_state_row_t	85b202b21722216e
+core/mods/mod_save.c:HELD_NONE	7db4f2483e3a2fc4
+core/mods/mod_save.c:KEY_UNKNOWN	cb5c72a42341db14
+core/mods/mod_save.c:defines	1d8e40b87d90492d
+core/mods/mod_save.c:issue_record	e02fb184bbf91b64
+core/mods/mod_save.c:ms_block_t	9ede2633eb204c07
+core/mods/mod_save.c:ms_row_t	db28aecbeb6fe4c8
+core/mods/mod_save.c:openpete_modsave_block_save	9369f0fda4de92f8
+core/mods/mod_save.c:put_snap	65d9ae13a70ab711	v0.5.x wrote a snapshot without a tail; one that ends behind its records reads as having none
+core/psx/psx_bios.c:EV_HANDLE_BASE	ce094efb23a74f3f
+core/psx/psx_bios.c:defines	03c40a95d6582188
+core/record/savestate.c:OPENPETE_STATE_GAME_LEN	6b51d431df5d7f14
+core/record/savestate.c:STATE_CARD_PATH_LEN	6f13d39f5c466596
+core/record/savestate.c:openpete_state_header_t	b0633b92f06f70b1	v0.5.x files are version 7: 124 bytes, no texture registry, which reads as none
+core/record/savestate.c:state_card_t	112224dc29ee5ac2
+core/record/savestate.c:state_cd_t	66f5ca798a7c558c
+core/record/state_ident.h:OPENPETE_STATE_HASH_LEN	e29c9c180c6279b0
+games/common/psyq/psyq_thunk_state.h:PSYQ_THUNK_STATE_PACK_VER	40a57d0465e6bfa1
+games/common/psyq/psyq_thunk_state.h:PSYQ_THUNK_STATE_WORDS	aa43bcbb287eb7de
+games/common/psyq/psyq_thunks.cpp:CD_DEFER_NONE	42745839a34ecff9	v0.5.x wrote 0 and 1 with the same meaning; 2 is new
+games/common/psyq/psyq_thunks.cpp:CD_HEAD_TU	960be631a349739f
+games/common/psyq/psyq_thunks.cpp:k_pack_rows	1cb15830d3199449	the words of v0.5.x, now one table; words 31 and 32 (the song) were written 0, and 0 is looked up at the load
+games/common/psyq/psyq_thunks.cpp:pad_state_save	42c5f2ac0ac5826f	words 55 and 58 as in v0.5.x; the others moved into the table
+games/common/psyq/psyq_thunks.cpp:psyq_thunk_state_save	de1a0a4ccfc01cbb	writes the words of v0.5.x at their places
+games/spyro-1/game_extras_impl.c:sony_image_base	92205804adc07f1e
+games/spyro-1/game_extras_impl.c:spyro1_state_extra_save	94ebcf385a591843
+games/spyro-1/manifest/render_channels.toml:substitution_sites	0bca68e7ab54f909	the sites retired since v0.5.x could only withhold a store the game makes
+games/spyro-1/recomp.conf:SONY_IMAGE_WINDOW	9ad2a6fc5d799b4e
+games/spyro-2/recomp.conf:SONY_IMAGE_WINDOW	14e759b293401ce7
+games/spyro-3/recomp.conf:SONY_IMAGE_WINDOW	14e759b293401ce7
+third_party/PsyCross/include/psx/libspu.h:SpuVoiceAttr	9ab84f8135bcefcd
+third_party/PsyCross/include/psx/libspu.h:SpuVolume	c65a20b72843f236
+third_party/PsyCross/src/audio/PsyX_SPUAL.cpp:SPUALCommon	59070345c427c1fd	key_on_grid sits in padding older files hold as 0: the grid's first phase
+third_party/PsyCross/src/audio/PsyX_SPUAL.cpp:SPUALState	ed80736294f5d0e8
+third_party/PsyCross/src/audio/PsyX_SPUAL.cpp:SPUALVoice	c636cfa48a770720	start_silence and ov_pending sit in padding older files hold as 0: no start in progress
+third_party/PsyCross/src/audio/PsyX_SPUEnvelope.h:PsyX_SPUEnvelope	d27f3f3d9899e0f2
+third_party/PsyCross/src/audio/PsyX_SPUEnvelope.h:PsyX_SPUSweep	5cae73fd97b3bc76
+third_party/psxrecomp/recompiler:source	606463a5f0fc8304	the recompiler reads its paths as UTF-8 on Windows; the C it emits is the same byte for byte

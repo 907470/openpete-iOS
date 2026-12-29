@@ -1465,6 +1465,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME fs_path_guard_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_fs_path_guard.py)
     set_tests_properties(fs_path_guard_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
+    # The savestate fence's own tests, on a copy of the sources it names:
+    # moved, renamed and retyped fields, address bases, call sites and a
+    # recompiler edit refuse; comments and code outside the rows pass.
+    add_test(NAME state_meaning_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fences/tests/test_state_meaning.py)
+    set_tests_properties(state_meaning_selftest PROPERTIES LABELS "fence;savestate")
     # The provenance fence's own tests: the token and form rules, the
     # allow-list and marker, and planted-token controls in a scratch repo.
     add_test(NAME provenance_census_selftest

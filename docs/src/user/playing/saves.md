@@ -159,8 +159,9 @@ The savestate keys do nothing while the settings menu is open.
 A load is refused, and the running game left untouched, when:
 
 - the state was made by another game; the log names both games;
-- the state was made by a build whose compiled game differs from this one,
-  which includes most upgrades;
+- the state was made from a disc whose game code differs from this one's
+  (another region, or an image whose code is patched), or by a version whose savestates
+  this one does not read ([Upgrades](../getting-started/first-run.md#upgrades));
 - the state was made under a different set of game-changing mods, or the
   same mods in another order (the log says **MODSET MISMATCH (mods)** or
   **MODSET MISMATCH (order)** and prints the mods the state was made with;

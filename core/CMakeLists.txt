@@ -152,6 +152,7 @@ add_library(openpete_core STATIC
     record/bugreport_thumbs.c
     ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c
     record/savestate.c
+    record/state_ident.c
     record/rewind.c
     record/rewind_pages.c
     record/discontinuity.c
@@ -950,6 +951,17 @@ if(NOT CMAKE_HOST_WIN32)
         COMMAND ${CMAKE_COMMAND} -E echo "Checking realloc results..."
         COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/realloc_guard.py tree ${CMAKE_SOURCE_DIR}
         COMMENT "realloc fence: every realloc result is NULL-tested before it replaces its block"
+        VERBATIM)
+
+    # A savestate loads in every build of one OPENPETE_STATE_ABI, so a change to
+    # what a saved byte means moves that number. scripts/fences/
+    # state_meaning.py refuses a changed section layout, stored address base
+    # or recompiler source that is neither under a new number nor accepted
+    # with a reason in baselines/state/meaning.tsv.
+    add_custom_target(openpete_state_meaning ALL
+        COMMAND ${CMAKE_COMMAND} -E echo "Checking the savestate layout..."
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/scripts/fences/state_meaning.py check ${CMAKE_SOURCE_DIR}
+        COMMENT "state fence: a saved byte's meaning changes only with OPENPETE_STATE_ABI"
         VERBATIM)
 
     # The process environment is written only at boot: glibc's setenv of a new

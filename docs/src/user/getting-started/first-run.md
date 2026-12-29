@@ -244,6 +244,6 @@ What carries over:
 | --- | --- |
 | Settings (`openpete.toml`) | Kept. On Windows, extracting the new zip over the old folder replaces the shipped `openpete.toml` next to the exe; your in-game saved settings live in the same file, so extract into a new folder and copy the file across, or re-save after the upgrade. |
 | Memory cards | Kept. |
-| Savestates | Refused by a build whose compiled game differs from the one that wrote them; the log names the state as made against a different build. Finish with savestates before upgrading. |
-| Library | Kept; each release adds its own compiled build to the entry. |
+| Savestates | Kept, except where a release changes what a savestate holds; that release refuses the older ones, and the running game goes on untouched. A savestate also names the file of the memory card that was inserted, and is refused while no slot holds that file: on Windows, where cards stand in the program folder, the updated folder must have the old one's name and place. An older release may refuse the savestates of a newer one; v0.5.1 and earlier always do. |
+| Library | Kept. A release that changes how a game is compiled adds its own compiled build to the entry; any other goes on with the one that is there. |
 | `gamecontrollerdb.txt` next to the exe (Windows) | Replaced by the new zip. Keep your own mapping lines elsewhere; see [Controllers](../customizing/controllers.md). |

@@ -506,8 +506,8 @@ path is not in the bundle, and a replay without it is refused with
    the tester's module, compiled for the tester's CPU, is loaded as is.
 4. Admission: the game must match; the ROM stamps must match (when either
    side has none, the disc SHA-256 must); the anchor's state identity must
-   recompute from the manifest's codegen and ROM stamps under this build's
-   state ABI. Labels: `cross-disc` (ROM stamps equal, disc SHA-256
+   recompute from the manifest's ROM stamp, and in a bundle whose identity
+   names it the codegen stamp, under this build's state ABI. Labels: `cross-disc` (ROM stamps equal, disc SHA-256
    differs), `cross-module` (codegen stamp differs), `cross-build` (build
    version differs), `cross-regions` (the region tables do not share every
    name; totals are then not compared).

@@ -78,16 +78,11 @@
 // memory-callback function pointers - those point at host code and must
 // not survive a save/load roundtrip.
 //
-// Identity gating (v3): ident = sha256("stateabi:<N>|cg:<codegen_stamp>|
-// rom:<rom_sha256>") hex-truncated to 30 chars. This covers what actually
-// varies between installations - the recomp module (boot-compiled per
-// machine under the distribution model) and the ROM - and pins the state
-// LAYOUT via the curated OPENPETE_STATE_ABI number (bump it whenever any
-// section layout changes). Unlike the old __DATE__/__TIME__ hash, dev
-// rebuilds with unchanged layout keep their slots (the section-size checks
-// below still catch gross drift). Residual dev-only risk: a layout-only
-// change under an unbumped ABI on a "dev-static" codegen stamp - accepted,
-// same curation contract as OPENPETE_RECOMP_ABI_VERSION.
+// Identity gating: the header's ident (core/record/state_ident.h) is a hash of
+// the state layout number, the module ABI and the ROM stamp, so a state loads
+// in any build that reads its layout and runs the same game code. The
+// section-size checks below catch a size that moved under an unbumped
+// number; scripts/fences/state_meaning.py refuses the change that would.
 //
 // Game gating: the ident does not tell games apart when the module carries
 // no ROM hash (a CMake-built module), so the header names the saving game
@@ -112,7 +107,7 @@
 #include "game_extras.h"
 #include "../host/texture_pack.h" /* the texture-pack registry section */
 #include "openpete_modsave.h"
-#include "sha256.h"
+#include "state_ident.h"
 
 #include "PsyX/PsyX_public.h"
 
@@ -166,29 +161,8 @@ extern int g_cdXaStartVBL;
 /* The oldest header version this build reads: v4, the v6 header without
  * the park site and the consume position. */
 #define OPENPETE_STATE_VERSION_MIN 4u
-#define OPENPETE_STATE_HASH_LEN 32
 /* Bytes of the header's game id field; an id fills at most LEN - 1. */
 #define OPENPETE_STATE_GAME_LEN 12
-
-/* Curated state-layout ABI. Bump on any change to a section's layout
- * (header fields, SPUALVoiceState packing, cd_state_t, mods-section
- * framing, arena ledger, ...) except one: a field that takes padding older
- * files hold as zero, moves no other field and whose zero reads as the old
- * behaviour. Part of the ident hash, so a bump cleanly orphans older files.
- * 4 = arena section, MSv2 mods framing.
- * 5 = virtual XA music-head anchor joined the CD section. */
-/* 6 = arena section v2: high-arena ledger + the arena's used bytes.
- * 7 = arena section v3: one ledger with allocation + stream-handle rows;
- *     the low-park ledger is gone with the low allocator.
- * 8 = SPUALVoiceState carries the voice head (consumed_dec_fp).
- * 9 = header v4 carries the device VBL count; the PSYQ latch pack v9 the
- *     critical-section flag, the latched VBLANK and the dropped count.
- * 10 = the CD section carries the CD-ROM controller model (registers,
- *     response FIFO, interrupt queue, VBL count).
- * 11 = the card section (port FLAG bytes, the card each port held).
- * 12 = SPUALVoiceState and the SPU common block hold the envelope and
- *     sweep generators of PsyX_SPUEnvelope.h and a latched key-off. */
-#define OPENPETE_STATE_ABI 12u
 
 /* Just the register file - the function-pointer tail of CPUState is
  * runtime-only, must not be saved or restored. */
@@ -475,46 +449,21 @@ static int read_section(FILE* fp, const char* path, const char* what,
     return 0;
 }
 
-/** @brief Fill a 32-byte state identity field from the state ABI and the given codegen and ROM stamps.
+/** @brief Fill the 32-byte state identity field for the running module's ROM.
  *
- * Hashes the string "stateabi:<ABI>|cg:<codegen_stamp>|rom:<rom_sha256>"
- * with SHA-256, where a NULL stamp reads as "?". The field holds the first
- * 15 digest bytes as 30 lowercase hex characters, then zero bytes to 32. A
- * source string longer than the 512-byte buffer is hashed as its first 512
- * bytes, the last being the terminating NUL.
- * @param out Receives OPENPETE_STATE_HASH_LEN bytes.
- * @param cg The codegen stamp, or NULL.
- * @param rom The ROM stamp, or NULL. */
-static void ident_fill_terms(char out[OPENPETE_STATE_HASH_LEN], const char* cg, const char* rom) {
-    char src[512];
-    int n = snprintf(src, sizeof(src), "stateabi:%u|cg:%s|rom:%s",
-                     OPENPETE_STATE_ABI, cg ? cg : "?", rom ? rom : "?");
-    if (n < 0) n = 0;
-    if ((size_t)n > sizeof(src)) n = (int)sizeof(src);
-
-    uint8_t digest[32];
-    openpete_sha256_ctx c;
-    openpete_sha256_init(&c);
-    openpete_sha256_update(&c, src, (size_t)n);
-    openpete_sha256_final(&c, digest);
-
-    memset(out, 0, OPENPETE_STATE_HASH_LEN);
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < (OPENPETE_STATE_HASH_LEN - 1) / 2; ++i) {
-        out[i * 2]     = hex[digest[i] >> 4];
-        out[i * 2 + 1] = hex[digest[i] & 0xF];
-    }
-    /* 15 bytes of digest as 30 hex chars + NUL padding to 32. */
-}
-
-/** @brief Fill the 32-byte state identity field from the state ABI, the running module's codegen stamp and its ROM hash.
- *
- * A missing recomp module or a missing stamp reads as "?". Both the save
- * header and the load check use it.
  * @param out Receives OPENPETE_STATE_HASH_LEN bytes. */
 static void ident_fill(char out[OPENPETE_STATE_HASH_LEN]) {
     const openpete_recomp_module* m = openpete_recomp_module_get();
-    ident_fill_terms(out, m ? m->codegen_stamp : NULL, m ? m->rom_sha256 : NULL);
+    state_ident_fill(out, m ? m->rom_sha256 : NULL);
+}
+
+/** @brief Decide whether a file's identity is one the running module can load (state_ident_admit).
+ *
+ * @param have The file's identity field.
+ * @return What the identity is, or NULL when it is refused. */
+static const char* ident_admit(const char have[OPENPETE_STATE_HASH_LEN]) {
+    const openpete_recomp_module* m = openpete_recomp_module_get();
+    return state_ident_admit(have, m ? m->codegen_stamp : NULL, m ? m->rom_sha256 : NULL);
 }
 
 /** @brief Format a 32-byte identity field as 64 lowercase hex digits.
@@ -528,7 +477,15 @@ static void ident_hex(const char id[OPENPETE_STATE_HASH_LEN], char out[2 * OPENP
 int openpete_state_ident_from_terms(const char* cg, const char* rom, char* out, size_t cap) {
     if (cap < 2 * OPENPETE_STATE_HASH_LEN + 1) return -1;
     char id[OPENPETE_STATE_HASH_LEN];
-    ident_fill_terms(id, cg, rom);
+    state_ident_fill_stamped(id, cg, rom);
+    ident_hex(id, out);
+    return 0;
+}
+
+int openpete_state_ident_from_rom(const char* rom, char* out, size_t cap) {
+    if (cap < 2 * OPENPETE_STATE_HASH_LEN + 1) return -1;
+    char id[OPENPETE_STATE_HASH_LEN];
+    state_ident_fill(id, rom);
     ident_hex(id, out);
     return 0;
 }
@@ -649,10 +606,8 @@ static int shared_slot_belongs(const char* path, const char** why) {
         *why = "names no game and this module carries no ROM hash to prove its game";
         return -1;
     }
-    char ident[OPENPETE_STATE_HASH_LEN];
-    ident_fill(ident);
     *why = "names no game and its identity is another game's or build's";
-    return memcmp(hdr.ident, ident, OPENPETE_STATE_HASH_LEN) == 0;
+    return ident_admit(hdr.ident) != NULL;
 }
 
 /** @brief Report whether the shared states directory holds a slot's file, formatting its path.
@@ -1098,6 +1053,33 @@ static int state_site_check(const char* path, const openpete_state_header_t* hdr
     return 0;
 }
 
+/** @brief Name what admits a file's identity: the running module (state_ident_admit), or the caller's openpete_state_admit_ident.
+ *
+ * @param have The file's identity field.
+ * @return The name, for the log, or NULL when nothing admits it. */
+static const char* ident_origin(const char have[OPENPETE_STATE_HASH_LEN]) {
+    const char* what = ident_admit(have);
+    if (what) return what;
+    return s_admit_ident_set && memcmp(have, s_admit_ident, OPENPETE_STATE_HASH_LEN) == 0
+         ? "another module's stamps, recomputed by the caller" : NULL;
+}
+
+/** @brief Refuse a state whose identity nothing admits (ident_origin).
+ *
+ * @param path The state file, for the log lines.
+ * @param hdr The header read from it.
+ * @return 0 when the identity is admitted, -1 otherwise (logged). */
+static int state_ident_check(const char* path, const openpete_state_header_t* hdr) {
+    if (ident_origin(hdr->ident)) return 0;
+    char want[OPENPETE_STATE_HASH_LEN];
+    ident_fill(want);
+    OPL_ERROR_F("savestate",
+                "%s: identity mismatch (file=%.*s, this build=%s) - the state was made from another "
+                "disc's game code, or by a version whose states this one does not read",
+                path, OPENPETE_STATE_HASH_LEN, hdr->ident, want);
+    return -1;
+}
+
 /** @brief Check a state file's header against this build: magic, version, game, identity, the fixed section sizes, and the variable sections against the file's length.
  *
  * Each refusal is logged with the values that differ. The park site is
@@ -1121,24 +1103,7 @@ static int state_header_check(FILE* fp, const char* path, const openpete_state_h
      * that rather than as an identity mismatch. */
     if (state_game_check(path, hdr) != 0) return -1;
 
-    char want_ident[OPENPETE_STATE_HASH_LEN];
-    ident_fill(want_ident);
-    if (s_admit_ident_set && memcmp(hdr->ident, want_ident, OPENPETE_STATE_HASH_LEN) != 0 &&
-        memcmp(hdr->ident, s_admit_ident, OPENPETE_STATE_HASH_LEN) == 0) {
-        OPL_WARN_F("savestate", "%s: identity of another module admitted (recomputed from its "
-                   "stamps by the caller)", path);
-    } else if (memcmp(hdr->ident, want_ident, OPENPETE_STATE_HASH_LEN) != 0) {
-        char hh[OPENPETE_STATE_HASH_LEN + 1];
-        char wh[OPENPETE_STATE_HASH_LEN + 1];
-        memcpy(hh, hdr->ident,  OPENPETE_STATE_HASH_LEN); hh[OPENPETE_STATE_HASH_LEN] = '\0';
-        memcpy(wh, want_ident, OPENPETE_STATE_HASH_LEN); wh[OPENPETE_STATE_HASH_LEN] = '\0';
-        OPL_ERROR_F("savestate",
-                    "%s: identity mismatch (file=%s, this build=%s) - "
-                    "state was made against a different ROM / recomp module "
-                    "/ state ABI",
-                    path, hh, wh);
-        return -1;
-    }
+    if (state_ident_check(path, hdr) != 0) return -1;
 
     if (hdr->cpu_bytes != CPU_REG_BYTES ||
         hdr->ram_bytes != OPENPETE_PSX_RAM_SIZE ||
@@ -1534,6 +1499,7 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
 
     if (out_frame) *out_frame = hdr.frame;
     openpete_mods_bus_note_state("load");
+    OPL_INFO_F("savestate", "%s: file version %u, admitted by %s", path, hdr.version, ident_origin(hdr.ident));
     OPL_INFO_F("savestate", "loaded %s (frame=%u) cards held %u/%u flags 0x%02X/0x%02X "
                "-> 0x%02X/0x%02X", path, hdr.frame, card.held[0], card.held[1],
                live_flag[0], live_flag[1], card.flag[0], card.flag[1]);
