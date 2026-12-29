@@ -414,17 +414,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # compile; prepare: the off-thread prepare of a live enable, one run;
     # filters: a mod's texture filters, 183 s beside other work;
     # prepare_step: a mod's prepare step at boot, 185 s at load 50).
-    # On top of that comes the longest a launch waits for its memory claim
-    # (CJ_CLAIM_WAIT_S in scripts/lib/mem_claim.sh), which a machine full of
-    # games makes the section spend: ctest ends only a section that hangs.
     # `ctest -L mods`, or tests/harness/check_mods.sh with no --section for
     # the whole ladder.
-    set(_claim_wait 1200)
     foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370 prepare_step:420)
         string(REPLACE ":" ";" _sec_to "${_sec_to}")
         list(GET _sec_to 0 _sec)
         list(GET _sec_to 1 _to)
-        math(EXPR _to "${_to} + ${_claim_wait}")
         add_test(NAME mod_ladder_${_sec}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mods.sh
                          --section ${_sec})
@@ -446,7 +441,6 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         list(GET _leg 0 _sec)
         list(GET _leg 1 _g)
         list(GET _leg 2 _to)
-        math(EXPR _to "${_to} + ${_claim_wait}")
         string(REPLACE "spyro-" "_spyro" _gvar "${_g}")
         add_test(NAME mod_ladder_${_sec}_${_g}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mods.sh
@@ -4618,3 +4612,17 @@ endif()
 # run; deferred to the end of this file so every target exists.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/openpete_build_lock.cmake)
 cmake_language(DEFER CALL openpete_build_lock_all)
+
+# The TIMEOUT a row is given above is about twice its measured time. A game
+# waits for its memory claim (CJ_CLAIM_WAIT_S in scripts/lib/mem_claim.sh,
+# 1200 s a launch), for a timing window and for a build, and ctest counts those
+# waits: on a machine full of games a row would end without one red line. So
+# ctest gets a limit far above, for a row that hangs.
+get_property(_rows DIRECTORY PROPERTY TESTS)
+foreach(_row IN LISTS _rows)
+    get_test_property(${_row} TIMEOUT _to)
+    if(_to MATCHES "^[0-9]+$")
+        math(EXPR _to "2 * ${_to} + 1200")
+        set_tests_properties(${_row} PROPERTIES TIMEOUT ${_to})
+    endif()
+endforeach()
