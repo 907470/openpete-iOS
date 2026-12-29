@@ -158,12 +158,16 @@ Each save, load and slot change raises an [on-screen notification](../graphics/d
 naming the slot and the result: **STATE SAVED**, **SAVE FAILED**,
 **STATE LOADED**, **LOAD REFUSED** (the reasons are below; the log names
 the one that applied), **LOAD WAITS** (see the last reason below),
-**LOAD: SLOT 2 EMPTY**, or, after the slot key,
+**LOAD: SLOT 2 EMPTY**, **LOAD DROPPED** (you saved over the slot before its
+state was loaded), or, after the slot key,
 **STATE SLOT: 3 EMPTY** or **STATE SLOT: 3 OCCUPIED**. One notification
 carries all three keys, so pressing them in quick succession updates it in
 place. The log records the same events.
 
-The savestate keys do nothing while the settings menu is open.
+The savestate keys do nothing while the settings menu is open. When you
+ask for a save and a load at the same moment, with the keys or in the dev
+overlay, neither is done, so the slot keeps its state; the notification says
+**SAVE AND LOAD TOGETHER**.
 
 A load is refused, and the running game left untouched, when:
 
@@ -186,7 +190,7 @@ A load is refused, and the running game left untouched, when:
   pause menu or a level transition is running; the load waits that long,
   and its notification appears when it is refused. A state saved while a
   load waits holds the moment you see; saved over the slot being loaded, it
-  ends the wait;
+  ends the wait and the load is dropped;
 - the file is damaged: its sizes do not add up, or it holds a value the
   machine cannot have.
 

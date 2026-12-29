@@ -143,7 +143,53 @@ static void test_long_paths(void) {
     }
 }
 
+/** @brief A save and a load of one slot found by one collection: neither runs, so the slot and the run stay, whether or not the load's park site is met. */
+static void test_at_once(void) {
+    static const struct { const char* what; int req, n, slot, now; } k[] = {
+        /* The slot holds 10, the run is at 100. */
+        {"save and load", STATE_REQ_SAVE | STATE_REQ_LOAD, -1, 10, 100},
+        {"load alone", STATE_REQ_LOAD, 1, 10, 10},
+        {"save alone", STATE_REQ_SAVE, 1, 100, 100},
+        {"nothing", 0, 0, 10, 100},
+    };
+    for (size_t i = 0; i < 2 * sizeof k / sizeof k[0]; i++) {
+        const size_t c = i / 2;
+        state_op_kind op = STATE_OP_BUG_REPORT;
+        reset();
+        s_site = (int)(i % 2);
+        const int got = state_req_op(k[c].req, &op);
+        if (got > 0) push(op, 0);
+        yield();
+        s_site = 1;
+        yield();
+        check(k[c].what, got, k[c].n);
+        check(k[c].what, s_slot[0], k[c].slot);
+        check(k[c].what, s_now, k[c].now);
+    }
+}
+
+/** @brief Report whether a load's notification holds a word. */
+static int load_notice_has(int rc, int present, const char* word) {
+    const char* fmt = state_op_notice(STATE_OP_LOAD_SLOT, rc, present);
+    return fmt && strstr(fmt, word) != NULL;
+}
+
+/** @brief Every end of a player's save or load has a notification, a load whose state was saved over among them; a scheduled request has none. */
+static void test_notices(void) {
+    static const int k_rc[] = {STATE_OP_DONE, STATE_OP_FAILED, STATE_OP_SITE, STATE_OP_SITE_REFUSED, STATE_OP_SUPERSEDED};
+    for (size_t i = 0; i < sizeof k_rc / sizeof k_rc[0]; i++) {
+        check("a load's end is told", state_op_notice(STATE_OP_LOAD_SLOT, k_rc[i], 1) != NULL, 1);
+        check("a scheduled load's is not", state_op_notice(STATE_OP_LOAD_FILE, k_rc[i], 1) != NULL, 0);
+    }
+    check("a dropped load is not told as a loaded one",
+          load_notice_has(STATE_OP_SUPERSEDED, 1, "DROPPED"), 1);
+    check("a missing file is told as an empty slot",
+          load_notice_has(STATE_OP_FAILED, 0, "EMPTY"), 1);
+}
+
 int main(void) {
+    test_at_once();
+    test_notices();
     test_second_load();
     test_same_file();
     test_long_paths();
