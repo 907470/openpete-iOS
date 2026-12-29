@@ -1687,7 +1687,6 @@ core/renderer/native_render.c	sync_vram_texture_locked	v_unverified	local	-
 core/renderer/native_render.c	sync_vram_texture_locked	v_verbose	local	-	
 core/renderer/native_render.c	sync_vram_texture_locked	vrow	local	-	
 core/renderer/native_render.c	terrain_key_readback_on	v	local	once	= -1, one filler, first reference tests it
-core/renderer/native_render.c	tex_mat_sort	slots	local	-	
 core/renderer/native_render.c	texsel_draw_forensics	pr	local	-	
 core/renderer/native_render.c	texsel_draw_forensics	s_ts2	local	-	
 core/renderer/native_render.c	thumb_cycle	s_due	local	-	

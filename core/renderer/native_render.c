@@ -5141,6 +5141,7 @@ typedef struct {
 typedef struct {
     const nr_view *view;    /* the mapping its vertices were packed with */
     const nr_filter_choice *filter; /* the texel filter of each kind of surface */
+    const nr_filter_choice *split;  /* the same where runs divide by it, or NULL (nr_filter_split) */
 } nr_draw;
 
 /* --resolution state. bits is the value latched for this present (packed,
@@ -12571,18 +12572,29 @@ static int tex_mat_cmp(const void* pa, const void* pb) {
  * present costs ~750us of every compose; the key space is actually a few
  * dozen distinct materials, so this interns each tri's material to a bucket
  * (one hash probe per tri), orders the UNIQUE materials with the comparator
- * semantics above (tpage_y, tpage_x, clut_y, clut_x, bpp[, tag], form - the packed
- * key preserves exactly that priority), and scatters - O(n + m log m).
+ * semantics above (tpage_y, tpage_x, clut_y, clut_x, bpp[, tag][, form] - the
+ * packed key and tag preserve exactly that priority), and scatters -
+ * O(n + m log m).
  * Stable within a material (submission order), which qsort never guaranteed;
  * grouping and cross-material order match tex_mat_cmp exactly. Falls back to
  * qsort if the bucket table overflows (pathological material count). */
 #define TXMAT_BUCKETS 1024   /* power of two; distinct materials per scene ~dozens */
-typedef struct { uint64_t key, hq; uint32_t tag; int form, count, offset, used; } txmat_bucket_t;
+typedef struct { uint64_t key, hq, tag; int count, offset, used; } txmat_bucket_t;   /* tag: txmat_tag */
 static txmat_bucket_t s_txmat_b[TXMAT_BUCKETS];
 #define s_txmat_of  ((uint16_t *)s_cz_txof.data)    /* tri -> bucket slot */
 #define s_txmat_out ((int *)s_cz_txout.data)        /* scatter target */
 
-/** @brief Order two material-bucket slots by key, then tag, then filter form, for qsort (tex_mat_cmp).
+/** @brief Return the last sort key of a triangle's material: its tag, 0 while the tag is no key, and below it the filter form where the forms divide the runs.
+ * @param filter The form of each kind of surface where they differ, else NULL.
+ * @param with_tag Nonzero while the tag is a key (tag_split_on).
+ * @param tag The triangle's provenance tag.
+ * @return The key. */
+static inline __attribute__((always_inline)) uint64_t txmat_tag(const nr_filter_choice* filter, int with_tag, uint32_t tag) {
+    const uint64_t key = with_tag ? tag : 0u;
+    return filter ? key << 8 | (uint64_t)nr_filter_form(filter, tag) : key;
+}
+
+/** @brief Order two material-bucket slots by key, then tag and filter form, for qsort (tex_mat_cmp).
  *
  * Reads the buckets through s_txmat_b.
  * @param pa Pointer to a uint16_t bucket slot.
@@ -12593,29 +12605,30 @@ static int txmat_bucket_cmp(const void* pa, const void* pb) {
     const txmat_bucket_t* b = &s_txmat_b[*(const uint16_t*)pb];
     if (a->key != b->key) return a->key < b->key ? -1 : 1;
     if (a->hq  != b->hq)  return a->hq  < b->hq  ? -1 : 1;
-    if (a->tag != b->tag) return a->tag < b->tag ? -1 : 1;
-    return a->form - b->form;
+    return (a->tag > b->tag) - (a->tag < b->tag);
 }
 
 /** @brief Reorder scene indices so triangles of one material are contiguous, in material-key order.
  *
  * Interns each triangle's material (packed tpage_y, tpage_x, clut_y, clut_x,
- * bpp, then the HQ fade words, plus the tag while tag_split_on holds, plus the filter form) into a 1024-bucket open-
+ * bpp, then the HQ fade words, then txmat_tag) into a 1024-bucket open-
  * addressing table, sorts the distinct materials by key, then scatters the
  * indices, stable within a material. The packed key gives the same grouping and
  * order as tex_mat_cmp for fields within VRAM extents. When the table reaches
  * TXMAT_BUCKETS - 1 materials it falls back to qsort with tex_mat_cmp. Uses
  * static tables and the scratch runs s_cz_txof and s_cz_txout, so it is not
- * reentrant.
+ * reentrant. Inlined for a constant NULL as well (tex_mat_sort): that copy does
+ * nothing for the form.
  * @param scene Scene triangles.
  * @param idx Scene indices, reordered in place.
  * @param n Number of indices; at most 1 does nothing.
- * @param filter The form of each kind of surface, or NULL where the draws have no filter. */
-static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n, const nr_filter_choice* filter)
+ * @param filter The form of each kind of surface where they differ, else NULL. */
+static inline __attribute__((always_inline)) void tex_mat_sort_by(const scene_tri_t* scene, int* idx, int n,
+                                                                  const nr_filter_choice* filter)
 {
     if (n <= 1) return;
     const int with_tag = tag_split_on();
-    static uint16_t slots[TXMAT_BUCKETS];   /* used slot list */
+    uint16_t slots[TXMAT_BUCKETS];   /* used slot list */
     int m = 0;
     for (int i = 0; i < n; i++) {
         const scene_tri_t* t = &scene[idx[i]];
@@ -12626,15 +12639,14 @@ static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n, const nr_fil
                        ((uint64_t)(uint32_t)t->clut_y  << 22) |
                        ((uint64_t)(uint32_t)t->clut_x  << 11) |
                         (uint64_t)(uint32_t)t->bpp;
-        uint32_t tag = with_tag ? t->tag : 0;
-        const int form = nr_filter_form(filter, t->tag);
+        const uint64_t tag = txmat_tag(filter, with_tag, t->tag);
         const uint64_t hq = ((uint64_t)t->hqfog_a << 32) | t->hqfog_b;
-        uint64_t h = (key ^ ((uint64_t)(tag ^ (uint32_t)form) * 0x9E3779B97F4A7C15ull) ^ hq) *
+        uint64_t h = (key ^ (tag * 0x9E3779B97F4A7C15ull) ^ hq) *
                      0x9E3779B97F4A7C15ull >> 48;
         int s = (int)(h & (TXMAT_BUCKETS - 1));
         for (;;) {
             txmat_bucket_t* b = &s_txmat_b[s];
-            if (b->used && b->key == key && b->hq == hq && b->tag == tag && b->form == form) break;
+            if (b->used && b->key == key && b->hq == hq && b->tag == tag) break;
             if (!b->used) {
                 if (m >= TXMAT_BUCKETS - 1) {   /* table full: comparison sort */
                     for (int j = 0; j < m; j++) s_txmat_b[slots[j]].used = 0;
@@ -12643,7 +12655,7 @@ static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n, const nr_fil
                     qsort(idx, (size_t)n, sizeof(int), tex_mat_cmp);
                     return;
                 }
-                b->used = 1; b->key = key; b->hq = hq; b->tag = tag; b->form = form; b->count = 0;
+                b->used = 1; b->key = key; b->hq = hq; b->tag = tag; b->count = 0;
                 slots[m++] = (uint16_t)s;
                 break;
             }
@@ -12662,6 +12674,17 @@ static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n, const nr_fil
         s_txmat_out[s_txmat_b[s_txmat_of[i]].offset++] = idx[i];
     memcpy(idx, s_txmat_out, (size_t)n * sizeof(int));
     for (int j = 0; j < m; j++) s_txmat_b[slots[j]].used = 0;
+}
+
+/** @brief Reorder scene indices by material (tex_mat_sort_by).
+ * @param scene Scene triangles.
+ * @param idx Scene indices, reordered in place.
+ * @param n Number of indices.
+ * @param filter The form of each kind of surface where they differ, else NULL. */
+static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n, const nr_filter_choice* filter)
+{
+    if (filter) tex_mat_sort_by(scene, idx, n, filter);
+    else tex_mat_sort_by(scene, idx, n, NULL);
 }
 
 /* ---- HD texture replacement ---------------------------------------------
@@ -13828,14 +13851,41 @@ static void tex_run_note(const scene_tri_t* scene, int tri0, int ntri) {
  * @param split_blend Nonzero when the bucket draws each blend class and
  *        STP selection through its own pipe.
  * @return 1 when @p s1 joins the run, else 0. */
-static int tex_run_continues(const nr_filter_choice* filter, const scene_tri_t* s0, const scene_tri_t* s1,
-                             int split_blend) {
+static inline __attribute__((always_inline)) int tex_run_continues(const nr_filter_choice* filter, const scene_tri_t* s0,
+                                                                   const scene_tri_t* s1, int split_blend) {
     if (s1->tpage_x != s0->tpage_x || s1->tpage_y != s0->tpage_y ||
         s1->clut_x != s0->clut_x || s1->clut_y != s0->clut_y || s1->bpp != s0->bpp) return 0;
     if (s1->hqfog_a != s0->hqfog_a || s1->hqfog_b != s0->hqfog_b) return 0;
     if (tag_split_on() && s1->tag != s0->tag) return 0;
     if (nr_filter_form(filter, s1->tag) != nr_filter_form(filter, s0->tag)) return 0;
     return !split_blend || (s1->blend == s0->blend && s1->stp_sel == s0->stp_sel);
+}
+
+/** @brief Return how many entries of s_txscene the run headed by one of them takes in.
+ * @param filter The form of each kind of surface where they differ, else NULL.
+ * @param scene Scene triangles.
+ * @param at The run head's entry.
+ * @param left Entries from the head to the bucket's end.
+ * @param split_blend As tex_run_continues takes it.
+ * @return The count, at least 1. */
+static inline __attribute__((always_inline)) int tex_run_length_by(const nr_filter_choice* filter, const scene_tri_t* scene,
+                                                                   int at, int left, int split_blend) {
+    const scene_tri_t* const s0 = &scene[s_txscene[at]];
+    int run = 1;
+    while (run < left && tex_run_continues(filter, s0, &scene[s_txscene[at + run]], split_blend)) run++;
+    return run;
+}
+
+/** @brief Return the length of a textured run (tex_run_length_by), with a copy of the loop that asks for no form.
+ * @param filter The form of each kind of surface where they differ, else NULL.
+ * @param scene Scene triangles.
+ * @param at The run head's entry.
+ * @param left Entries from the head to the bucket's end.
+ * @param split_blend As tex_run_continues takes it.
+ * @return The count, at least 1. */
+static int tex_run_length(const nr_filter_choice* filter, const scene_tri_t* scene, int at, int left, int split_blend) {
+    return filter ? tex_run_length_by(filter, scene, at, left, split_blend)
+                  : tex_run_length_by(NULL, scene, at, left, split_blend);
 }
 
 /** @brief Return the material a textured run headed by s pushes.
@@ -14409,13 +14459,11 @@ static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, i
     rhi_pipeline* self = pipes[0];              /* bound by the caller, in form 0 */
     int bound = 0;                              /* the form self is bound in */
     const nr_filter_choice* const filter = split_blend ? NULL : draw->filter;   /* the 2D layer takes no filter */
+    const nr_filter_choice* const split = split_blend ? NULL : draw->split;
     int base = (first_vert - tx_start) / 3, ntri = vert_count / 3, i = 0;
     while (i < ntri) {
         const scene_tri_t* s0 = &scene[s_txscene[base + i]];
-        int run = 1;
-        while (i + run < ntri &&
-               tex_run_continues(filter, s0, &scene[s_txscene[base + i + run]], split_blend))
-            run++;
+        const int run = tex_run_length(split, scene, base + i, ntri - i, split_blend);
         const tex_run r = { scene, base + i, run, (uint32_t)(first_vert + i * 3),
                             tex_run_material(s0), nr_filter_form(filter, s0->tag) };
         rhi_pipeline* const pipe = tex_run_pipe(pipes, npipes, s0);
@@ -17353,7 +17401,7 @@ static void cz_emit_textured(compose_t* c)
             if (b == 11 && !c->scene[t].textured && s_bw_deferred[t]) continue;
             s_txscene[c->txtri++] = t;
         }
-        tx_bucket_order(b, c->scene, &s_txscene[run_start], c->txtri - run_start, c->draw.filter);
+        tx_bucket_order(b, c->scene, &s_txscene[run_start], c->txtri - run_start, c->draw.split);
         c->txg_count[b] = (c->tx_start + c->txtri * 3) - c->txg_first[b];
     }
     NR_PROF_END();   /* cmp.build_tex */
@@ -18720,6 +18768,7 @@ static bool draw_native_scene(const nr_view *view)
     c.draw.view = view;
     const nr_filter_plan filter = nr_filter_drawn();
     c.draw.filter = &filter.choice;
+    c.draw.split = nr_filter_split(&filter.choice);
     words_plant_after(&c);
     compose_pack(&c, scene_freeze);
     words_plant_check(&c);

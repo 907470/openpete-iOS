@@ -33,6 +33,16 @@ typedef struct {
  * @return The form. */
 static inline int nr_filter_form(const nr_filter_choice *c, uint32_t tag) { return c ? c->form[tag >> 28] : 0; }
 
+/** @brief Return a choice where it divides the textured runs, else NULL: with one form for every kind of surface no triangle need be asked for its own.
+ * @param c The choice.
+ * @return @p c, or NULL. */
+static inline const nr_filter_choice *nr_filter_split(const nr_filter_choice *c)
+{
+    for (int k = 1; k < 16; k++)
+        if (c->form[k] != c->form[0]) return c;
+    return NULL;
+}
+
 /** @brief Return the filter a harness name stands for: nearest, bilinear, or a value of OPENPETE_TEXFILTER.
  * @param name The name.
  * @param n Its length.

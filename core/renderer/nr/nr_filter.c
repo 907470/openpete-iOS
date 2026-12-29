@@ -66,12 +66,18 @@ static int tex_filter_of(int bilinear)
     return bilinear ? RHI_TEX_FILTER_SCENE_BOUND : RHI_TEX_FILTER_NEAREST;
 }
 
-/** @brief Return the table of OPENPETE_FILTER_CHANNELS, a harness variable (nr_filter_plan_table), or NULL.
+/** @brief Return the table of OPENPETE_FILTER_CHANNELS, a harness variable (nr_filter_plan_table), or NULL; looked up once a run, since every present asks.
  * @return The text. */
 static const char *table_text(void)
 {
-    const char *e = op_envrow_get("OPENPETE_FILTER_CHANNELS");
-    return e && *e ? e : NULL;
+    static _Atomic(const char *) s_text;   /* thread-roles: the same value from any thread */
+    static _Atomic(int) s_read;            /* thread-roles: set behind s_text */
+    if (!s_read) {
+        const char *e = op_envrow_get("OPENPETE_FILTER_CHANNELS");
+        s_text = e && *e ? e : NULL;
+        s_read = 1;
+    }
+    return s_text;
 }
 
 /** @brief Return the plan to draw: the harness table's at this VBL, else one filter for every surface.

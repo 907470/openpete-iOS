@@ -26,6 +26,8 @@ static void hold(const char *what, const nr_filter_plan *p, int terrain, int mob
         const int want = c == OP_CHAN_TERRAIN ? terrain : c == OP_CHAN_MOBY ? moby : rest;
         wrong |= nr_filter_channel(c) ? !(p->tex.used >> f & 1u) || p->tex.filter[f] != want : f != (used == 2);
     }
+    /* One form for all, and only then, divides no run. */
+    wrong |= (nr_filter_split(&p->choice) == NULL) != ((used & (used - 1u)) == 0u);
     const nr_filter_plan again = nr_filter_plan_of(nr_filter_plan_word(p));
     wrong |= again.tex.used != p->tex.used || memcmp(again.choice.form, p->choice.form, sizeof again.choice.form) != 0;
     if (wrong) printf("FAIL: %s (used %#x)\n", what, p->tex.used);
