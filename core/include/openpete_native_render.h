@@ -3871,7 +3871,9 @@ void openpete_native_render_snapshot_settle(void) OP_REQUIRES_SHARED(sim);
  * earlier copy, is dropped and the next call retries it.
  * OPENPETE_FBSNAP_RESOLVE_FAIL=N fails the Nth window compose of the run
  * (fault injection). Runs on the host loop with the display in hand, after
- * the present. No-op when native render is off or nothing is pending. */
+ * the present, and in a windowed run waits for no pipeline compile: a face
+ * whose pipeline is missing is drawn without its material and keeps that look
+ * in the image. No-op when native render is off or nothing is pending. */
 void openpete_native_render_snapshot_fb_window(void) OP_REQUIRES(sim);
 
 /** @brief Log the run's engagement summaries and tear down the device and window.

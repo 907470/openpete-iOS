@@ -19549,7 +19549,27 @@ static struct {
     int                 vram_owed;  /* the composed image still is it; copy before the next write */
     int                 vram_ok;    /* vram holds it */
     unsigned            bare;       /* renders that passed a kept slot over (freeze_bd_from_slot) */
+    /* The newest framebuffer window, as far as a pipeline of its picture was
+     * still being compiled when it was taken. A game may lay it over the
+     * backdrop, in its place (Spyro 3's Options page), so the two have to show
+     * the same materials for as long as the pause lasts. The resolve writes it
+     * with the display borrowed (fbw_note). */
+    struct {
+        unsigned pin;       /* hold_bd_gen() at the copy, 0 for a window that wants nothing */
+        unsigned came;      /* late_returned() then */
+        int      owed;      /* no backdrop has been drawn or kept since the copy */
+        unsigned parts, waits;   /* windows and areas with a pipeline missing; synchronous waits on a compile in a resolve, 0 wanted */
+        unsigned held;      /* presents that left the backdrop as the window is */
+        float    ms_max;    /* the longest resolve, as the sim waited for it */
+    } win;
 } s_bdl;
+
+static unsigned hold_bd_gen(void);
+
+/** @brief Return whether the newest world scene was copied into a window with a pipeline missing, so that the backdrop has to match it.
+ *
+ * True until the game draws the world again. */
+static bool fbw_part(void) { return s_bdl.win.pin && s_bdl.win.pin == hold_bd_gen(); }
 
 /** @brief Copy the composed VRAM image for the kept freeze-backdrop slot before its first overwrite since the keep.
  *
@@ -21435,7 +21455,8 @@ static void late_present_begin(void) {
     late_async_set(true);
     if (!s_late_async) return;
     rhi_compile_pool_drain(s_nr.dev);
-    late_install(false);
+    /* A window without a material waits for the backdrop to be drawn from the same pipelines (freeze_bd_edge). */
+    if (!s_bdl.win.owed || !fbw_part()) late_install(false);
     late_queue_entered();
     /* After the entered mods' slots: the pool takes the task behind them. */
     if (openpete_mods_material_chain_links_claim())
@@ -23021,7 +23042,6 @@ static struct {
     unsigned     vmatch, vdiff;
 } s_frz;
 
-static unsigned hold_bd_gen(void);
 static int hold_bd_take(unsigned *gen);
 static void hold_bd_give(int k);
 static const scene_slot_t *hold_bd_slot(int k);
@@ -23654,6 +23674,20 @@ static int freeze_bd_draw(int ds, float wf, const openpete_render_res_plan_t *ba
     return drew;
 }
 
+/** @brief Return whether the backdrop was drawn without a pipeline that may have come back since.
+ *
+ * Once for all the compiles that came back. While a window copied from the
+ * same pipelines lies over the backdrop (fbw_part) it is left as it is, since
+ * the window keeps its picture.
+ * @return true when it is to be drawn again. */
+static bool freeze_bd_late(void)
+{
+    if (!s_bdl.part || late_returned() == s_bdl.came) return false;
+    const bool held = fbw_part() && s_bdl.win.came == s_bdl.came;
+    s_bdl.win.held += held;
+    return !held;
+}
+
 /** @brief Render the live freeze backdrop at the first present that is not a source since its source changed, or since frozen_tex lost its image.
  *
  * Runs on the presenting thread before the present's frame opens, with the
@@ -23684,9 +23718,9 @@ static void freeze_bd_edge(void)
     const unsigned key = ds >= 0 ? (s_bdl.gen << 1) | 1u : hold_bd_gen() << 1;
     if (key == 0) return;
     const unsigned look = freeze_bd_look();
-    /* Owed until a present that is not a source draws it, and once for all the compiles that came back since. */
-    if (s_bdl.part && late_returned() != s_bdl.came) s_bdl.key = s_bdl.part = 0;
-    if (key == s_bdl.key && look == s_bdl.look && (s_nr.frozen_tex.valid || !on)) return;
+    /* Owed until a present that is not a source draws it. */
+    if (freeze_bd_late()) s_bdl.key = s_bdl.part = 0;
+    if (key == s_bdl.key && look == s_bdl.look && (s_nr.frozen_tex.valid || !on)) { s_bdl.win.owed = 0; return; }
     const scene_view_t v = scene_present_view();
     openpete_tercache_frame_select(v.stamp);
     if (scene_is_freeze_source(v.tri, v.n, v.freeze)) return;
@@ -23702,6 +23736,7 @@ static void freeze_bd_edge(void)
     const int drew = freeze_bd_draw(ds, wf, base, &r);
     /* The source stays owed: the next present that is not a source renders it. */
     if (r.refused) s_bdl.key = 0;
+    s_bdl.win.owed &= r.refused;
     freeze_bd_note_render(drew, &r);
 }
 
@@ -24184,7 +24219,9 @@ static int hold_take_for_compose(int area, unsigned stamp)
  * (fallback), the world presents that kept their slot, and the world
  * presents with no slot of their own that dropped the keep; and the renders
  * that wanted a pipeline still being compiled, the waits for a compile inside
- * a render, and the longest render. */
+ * a render, and the longest render. The `[fbsnap-late]` line counts the same
+ * for the pictures of framebuffer copies (openpete_native_render_snapshot_fb_window),
+ * and the presents that left the backdrop as such a copy shows it. */
 static void hold_report(void)
 {
     unsigned tk = 0, tm = 0, td = 0;
@@ -24204,6 +24241,8 @@ static void hold_report(void)
             s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops, s_hold.bd_refused, s_bdl.bare,
             s_bdl.parts, s_bdl.waits, (double)s_bdl.ms_max,
             freeze_bd_on() ? "" : " (OPENPETE_FREEZE_BD=0)");
+    fprintf(stderr, "[fbsnap-late] part=%u waits=%u held=%u ms_max=%.1f\n",
+            s_bdl.win.parts, s_bdl.win.waits, s_bdl.win.held, (double)s_bdl.win.ms_max);
 }
 
 /* The held scene an empty compose stands in, with its fade composed with
@@ -24806,7 +24845,8 @@ int openpete_native_render_capture_rgba(unsigned char **out, int *w, int *h) OP_
     if (!out) return 1;
     *out = NULL;
     freeze_src_settle();   /* as in openpete_native_render_screenshot_all */
-    truescope_apply_pending();
+    /* A framebuffer copy of a live run is drawn by the pipelines its presents have, and waits for no other. */
+    if (!s_fbsnap_compose || late_sync()) truescope_apply_pending();
     scene_debug_filters(0);   /* a capture can compose the open scene */
     s_scene_shot_compose = 1;
     s_scene_shot_lag = s_nr.headless ? 1 : 0;
@@ -25068,6 +25108,20 @@ static int fbsnap_resolve_fault(void)
     return 1;
 }
 
+/** @brief Note whether a pipeline was missing in the picture of a framebuffer copy, for the backdrop and the report.
+ *
+ * @param missed late_missed() before the picture was drawn.
+ * @param window true for a window, which the game may lay over the backdrop. */
+static void fbw_note(unsigned missed, bool window)
+{
+    const bool part = late_missed() != missed;
+    s_bdl.win.parts += part;
+    if (!window) return;
+    s_bdl.win.pin = part ? hold_bd_gen() : 0;
+    s_bdl.win.came = late_returned();
+    s_bdl.win.owed = part;
+}
+
 void openpete_native_render_snapshot_fb_window(void) OP_REQUIRES(sim)
 {
     if (!s_nr.enabled) return;
@@ -25077,9 +25131,14 @@ void openpete_native_render_snapshot_fb_window(void) OP_REQUIRES(sim)
      * would otherwise take them again. */
     int failed[OPENPETE_FB_SNAPSHOT_AREA_BASE + OPENPETE_FB_SNAPSHOT_AREA_MAX];
     int nfailed = 0;
+    const unsigned waits = s_late.waits;
+    const uint64_t t0 = SDL_GetTicksNS();  /* clock-guard: wall: how long the copies held the sim, for the report */
+    late_async_set(true);
     while (openpete_fb_snapshot_take_pending(&idx, &sx, &sy, &w, &h, &frame)) {
         int pw = 0, ph = 0;
+        const unsigned missed = late_missed();
         unsigned char *px = fbsnap_capture_crop(frame, idx, sx, sy, w, h, &pw, &ph);
+        fbw_note(missed, true);
         if (fbsnap_resolve_fault()) { free(px); px = NULL; }
         fbsnap_band_census("win", idx, frame, px, pw, ph);
         if (px) { openpete_fb_snapshot_store(idx, px, pw, ph); fbsnap_queue_upload(idx); }
@@ -25087,11 +25146,16 @@ void openpete_native_render_snapshot_fb_window(void) OP_REQUIRES(sim)
     }
     while (openpete_fb_snapshot_take_pending_area(&idx, &sx, &sy, &w, &h, &frame)) {
         int pw = 0, ph = 0;
+        const unsigned missed = late_missed();
         unsigned char *px = fbsnap_capture_crop(frame, -1, sx, sy, w, h, &pw, &ph);
+        fbw_note(missed, false);
         fbsnap_band_census("area", idx, frame, px, pw, ph);
         if (px) { openpete_fb_snapshot_store_area(idx, px, pw, ph); fbsnap_queue_upload(OPENPETE_FB_SNAPSHOT_AREA_BASE + idx); }
         else failed[nfailed++] = OPENPETE_FB_SNAPSHOT_AREA_BASE + idx;
     }
+    late_async_set(false);
+    s_bdl.win.waits += s_late.waits - waits;
+    s_bdl.win.ms_max = fmaxf(s_bdl.win.ms_max, (float)(SDL_GetTicksNS() - t0) / 1e6f);  /* clock-guard: wall: as above */
     static unsigned s_failures;
     for (int i = 0; i < nfailed; i++) {
         openpete_fb_snapshot_resolve_failed(failed[i]);

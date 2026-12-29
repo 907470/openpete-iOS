@@ -2780,9 +2780,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-    # The live backdrop waits for no compile: a Spyro 1 movie pauses while
-    # the pipelines of a mod's material are out, held back by
-    # OPENPETE_VK_FAULT=compile:MS, on a private Xvfb display. Exit 64 = no
+    # The picture behind the pause menu waits for no compile: a movie of each
+    # game pauses while the pipelines of a mod's material are out, held back
+    # by OPENPETE_VK_FAULT=compile:MS, on a private Xvfb display. Exit 64 = no
     # xvfb-run, binary, disc or movie.
     add_test(NAME freeze_backdrop_late
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_freeze_backdrop_late.sh
