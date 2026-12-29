@@ -260,7 +260,7 @@ int  terrain_snap_capture_listed(const terrain_snap_box* b, int nb, const uint64
  * @param b The box.
  * @param fk The listed faces.
  * @param nfk Their count.
- * @param out Receives the triangles, valid until the next capture.
+ * @param out Receives the triangles, valid until the next capture. Sectors the last build walked add those of faces that are not listed.
  * @return The triangle count, or -1 when terrain_snap_ready does not hold. */
 int  terrain_snap_capture_clear(const terrain_snap_box* b, const terrain_snap_fkey* fk, int nfk,
                                 const terrain_snap_tri** out) OP_REQUIRES(sim);

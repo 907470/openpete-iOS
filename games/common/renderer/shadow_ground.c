@@ -295,21 +295,25 @@ static void ground_serve(const ground_fan* g) OP_REQUIRES(sim) {
     ground_face face[GROUND_FACES];
     if (!terrain_snap_camera(L, P)) return;
     const int n = ground_read(g, P, clear, opaque, face);
-    int points = 0, nfk = 0;
+    int points = 0;
     for (int i = 0; i < GROUND_POINTS; i++) points += clear[i] <= SHADOW_GROUND_REACH && !(opaque[i] < clear[i]);
     ground_trace(g, clear[0], opaque[0], points);
     if (!points) return;
     float view[3];
     terrain_snap_view(&view[0], &view[1], &view[2]);
     openpete_native_shadow_footprint_on_ground(g->fan, (float)SHADOW_GROUND_REACH, g->floor);
-    terrain_snap_fkey bent[GROUND_FACES];
-    for (int i = 0; i < n; i++) {
-        if (face[i].flat) ground_feed_face(g->fan, &face[i], L, view);
-        else bent[nfk++] = face[i].key;
+    int bent = 0;
+    for (int i = 0; i < n; i++) bent += !face[i].flat;
+    if (!bent) {
+        for (int i = 0; i < n; i++) ground_feed_face(g->fan, &face[i], L, view);
+        return;
     }
-    if (!nfk) return;
+    /* A bent face comes from the capture, which can return the triangles of others
+     * too, listed or not. Then all of them do, so that none is fed twice. */
+    terrain_snap_fkey key[GROUND_FACES];
+    for (int i = 0; i < n; i++) key[i] = face[i].key;
     const terrain_snap_tri* t;
-    const int nt = terrain_snap_capture_clear(&g->box, bent, nfk, &t);
+    const int nt = terrain_snap_capture_clear(&g->box, key, n, &t);
     ground_feed(g, t, nt, view);
 }
 

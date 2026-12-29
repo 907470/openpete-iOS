@@ -21,6 +21,7 @@ static const double CAM[3] = { 70000.0, 30000.0, 9000.0 };   /* the camera's wor
 static struct { double w[4][3]; int kind; } s_face[MAX_FACE];
 static int s_face_n, s_on_ground, s_other_fan, s_fed, s_walked, s_failed;
 static float s_near;          /* the least view-Z fed */
+static int s_walk_all;        /* the capture returns faces that are not listed */
 static float s_reach;         /* how far below the fan the shadow stage takes the ground */
 static float s_floor;         /* the least height it takes opaque ground at */
 static unsigned s_epoch = 1, s_terrain_epoch;
@@ -70,22 +71,27 @@ int terrain_snap_face_corners(const terrain_snap_face* f, double w[4][3], int* k
     *kind = s_face[f->face].kind;
     return 4;
 }
-/* The listed faces as the walk draws them: two triangles each, projected. */
+/* The faces as the walk draws them: two triangles each, projected; the listed ones, or every see-through one under s_walk_all. */
 int terrain_snap_capture_clear(const terrain_snap_box* b, const terrain_snap_fkey* fk, int nfk, const terrain_snap_tri** out) OP_REQUIRES(sim) {
     static terrain_snap_tri t[2 * MAX_FACE];
     static const int k[2][3] = { { 0, 1, 3 }, { 1, 2, 3 } };
+    int f[MAX_FACE], n = 0;
     (void)b; *out = t;
-    s_walked += nfk;
+    for (int i = 0; i < (s_walk_all ? s_face_n : nfk); i++) {
+        const int q = s_walk_all ? i : fk[i].face;
+        if (s_face[q].kind == TERRAIN_GROUND_CLEAR) f[n++] = q;
+    }
+    s_walked += n;
     memset(t, 0, sizeof t);
-    for (int i = 0; i < 2 * nfk; i++)
+    for (int i = 0; i < 2 * n; i++)
         for (int c = 0; c < 3; c++) {
-            const double* w = s_face[fk[i / 2].face].w[k[i % 2][c]];
+            const double* w = s_face[f[i / 2]].w[k[i % 2][c]];
             const double z = w[0] - CAM[0];
             t[i].vz[c] = (float)z;
             t[i].sx[c] = (float)(-(w[1] - CAM[1]) * H / z);
             t[i].sy[c] = (float)(-(w[2] - CAM[2]) * H / z);
         }
-    return 2 * nfk;
+    return 2 * n;
 }
 unsigned openpete_feed_key_now(void) { return 0; }
 int openpete_subtick_view_active(void) { return 0; }
@@ -198,6 +204,16 @@ static void scenes(void) OP_REQUIRES(sim) {
         scene(); terrain_fed(); queue(0, 0);
         check("a bent face comes from the walk", s_on_ground == 1 && s_walked == 1 && s_fed > 0);
     }
+    for (s_walk_all = 0; s_walk_all < 2; s_walk_all++) {
+        const double flat[4][3] = { { 1000, -900, -500 }, { 1900, -900, -500 }, { 1900, 900, -500 }, { 1000, 900, -500 } };
+        const double bent[4][3] = { { 1900, -900, -500 }, { 3000, -900, -500 }, { 3000, 900, -490 }, { 1900, 900, -500 } };
+        s_face_n = 0;
+        face(TERRAIN_GROUND_CLEAR, flat); face(TERRAIN_GROUND_CLEAR, bent);
+        scene(); terrain_fed(); queue(0, 0);
+        check(s_walk_all ? "a flat face beside a bent one, in a sector the build walked" :
+                           "a flat face beside a bent one, in a sector the cache owns", s_on_ground == 1 && s_fed == 4);
+    }
+    s_walk_all = 0;
     s_face_n = 0;
 }
 
