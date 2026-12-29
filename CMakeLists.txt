@@ -2416,6 +2416,21 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # The music under runahead: the attract demo of Spyro 1 to VBLANK 20000 and
+    # of Spyro 2 to 10200, at --runahead 3 and without. The two mixes must be the
+    # same sample for sample, but for four named places of Spyro 1's; vacuous
+    # when no rollback took music back.
+    foreach(_ra_game spyro-1 spyro-2)
+        add_test(NAME runahead_music_${_ra_game}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_runahead_music.sh
+                         --game ${_ra_game} --build-dir=${CMAKE_BINARY_DIR})
+        set_tests_properties(runahead_music_${_ra_game} PROPERTIES
+            LABELS "runahead"
+            TIMEOUT 3600
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # 2D-UI carry identity across sub-tick presents. Per row of
     # games/<slug>/corpus/carry-subtick-corpus.manifest, three headless replays of one
     # bk2 with the intermediate presents pinned at alpha 0.25, 0.5 and 0.75,

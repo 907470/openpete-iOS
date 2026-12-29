@@ -44,6 +44,9 @@
  * any public include path. A speculation runs the SPU speculatively; its
  * frames are committed on adoption or dropped on rollback. */
 extern void PsyX_SPUAL_Speculate(int on, int commit);
+/* Declared in PsyCross's private src/audio/PsyX_XA.h: the music decoder's
+ * half of the same bracket, closed after the SPU's. */
+extern void PsyX_XA_Speculate(int on, int commit);
 
 int ra_pc_on(void) {
     static int v = -1;
@@ -645,6 +648,7 @@ static int ra_speculate(int* left) OP_REQUIRES(sim)
     unsigned ra_prims = openpete_primitives_drawn;
     const host_input_ovr_t ra_ovr = host_input_ovr_save();
     PsyX_SPUAL_Speculate(1, 0);
+    PsyX_XA_Speculate(1, 0);
     ra_rows_reset();
     const ra_wait_t ra_wait = s_ra_wait;
     openpete_speculative = 1;
@@ -666,6 +670,7 @@ static int ra_speculate(int* left) OP_REQUIRES(sim)
      * are fed. A rolled-back one is rendered again by the
      * committed ticks. */
     PsyX_SPUAL_Speculate(0, ra_adopted);
+    PsyX_XA_Speculate(0, ra_adopted);
     if (!ra_adopted) {
         openpete_present_pending  = ra_pp;
         openpete_primitives_drawn = ra_prims;

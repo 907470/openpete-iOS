@@ -2783,6 +2783,20 @@ target_link_libraries(xa_image_end_test PRIVATE SDL3::SDL3-static)
 set_target_properties(xa_image_end_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME xa_image_end_test COMMAND xa_image_end_test)
 
+# xa_speculation_test - a rolled-back speculation leaves the music where it
+# was, at a track's start and over gaps in its channel. The TU includes
+# PsyX_XA.cpp with the image reader stubbed and a CD input of the SPU's
+# semantics.
+add_executable(xa_speculation_test xa_speculation_test.cpp)
+target_include_directories(xa_speculation_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio)
+target_link_libraries(xa_speculation_test PRIVATE SDL3::SDL3-static)
+set_target_properties(xa_speculation_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME xa_speculation_test COMMAND xa_speculation_test)
+
 # sfx_name_parse_test - sound pack file names classify as hash, symbolic or
 # ignored, with case-insensitive ".wav" and "-flat". sfx_ident.c compiles
 # with PsyCross's include/psx on the path, as in openpete_core.
