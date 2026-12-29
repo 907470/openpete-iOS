@@ -34,6 +34,15 @@ void openpete_crash_terminate_now(int code);
  * @param code The status, or -1. */
 void openpete_crash_set_fatal_status(int code);
 
+/** @brief End the process with OPENPETE_EXIT_PANIC unless it has ended by itself within a time.
+ *
+ * For a shutdown that something outside the engine may hold: a thread waits
+ * and, with the process still alive, logs @p holder and leaves through
+ * openpete_crash_terminate_now. Without a thread the shutdown has no limit.
+ * @param ms The time.
+ * @param holder Static text naming what may hold the shutdown. */
+void openpete_crash_exit_within(unsigned ms, const char* holder);
+
 /* Longest breadcrumb kept, terminator included; longer text is cut. */
 #define OPENPETE_CRASH_CRUMB_MAX 768
 

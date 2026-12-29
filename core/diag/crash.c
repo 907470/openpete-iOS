@@ -29,6 +29,8 @@
 #include "openpete_paths.h"
 
 #include <SDL3/SDL_atomic.h>
+#include <SDL3/SDL_thread.h>
+#include <SDL3/SDL_timer.h>
 
 #if defined(_WIN32)
 #  include <windows.h>
@@ -638,4 +640,33 @@ void openpete_crash_run_exit_flush(const char* reason) {
 
 const char* openpete_crash_exit_reason(void) {
     return (const char*)SDL_GetAtomicPointer(&s_exit_reason);
+}
+
+/* What openpete_crash_exit_within hands its thread, which frees nothing: it ends the process or dies with it. */
+typedef struct { unsigned ms; const char* holder; } exit_limit_t;
+
+/** @brief Wait out the shutdown's limit, then end the process.
+ * @param arg The limit.
+ * @return 0, never reached. */
+static int SDLCALL exit_limit_main(void* arg) {
+    OP_ROLE_BIND(crashdump);
+    const exit_limit_t* limit = (const exit_limit_t*)arg;
+    SDL_Delay(limit->ms);
+    OPL_ERROR_F("boot", "still shutting down after %u ms, held by %s: ending the process",
+                limit->ms, limit->holder);
+    openpete_log_file_sync();
+    openpete_crash_terminate_now(OPENPETE_EXIT_PANIC);
+    return 0;
+}
+
+void openpete_crash_exit_within(unsigned ms, const char* holder) {
+    exit_limit_t* limit = (exit_limit_t*)malloc(sizeof *limit);
+    if (limit) *limit = (exit_limit_t){ms, holder};
+    SDL_Thread* t = limit ? SDL_CreateThread(exit_limit_main, "openpete-exitlimit", limit) : NULL;
+    if (t) {
+        SDL_DetachThread(t);
+        return;
+    }
+    free(limit);
+    OPL_WARN_F("boot", "no thread to limit the shutdown with");
 }

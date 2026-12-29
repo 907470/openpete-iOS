@@ -113,6 +113,56 @@ void fakevk_force(int kind, int ordinal, int result);
  * @return 1 when lost. */
 int fakevk_lost(void);
 
+/** Device-loss extensions and features fakevk_offer adds to the device's list. */
+enum {
+    FK_OFFER_MARKER  = 1u << 0,   /**< VK_AMD_buffer_marker */
+    FK_OFFER_FAULT   = 1u << 1,   /**< VK_EXT_device_fault with its feature */
+    FK_OFFER_ADDRESS = 1u << 2,   /**< bufferDeviceAddress */
+    FK_OFFER_CPU     = 1u << 3,   /**< the device is a CPU implementation */
+    FK_OFFER_FEATURELESS = 1u << 6, /**< VK_EXT_device_fault is listed and its feature is not offered */
+    FK_OFFER_OWN     = 1u << 5,   /**< every host-visible memory type is the card's own */
+    FK_OFFER_REFUSE  = 1u << 4,   /**< vkCreateDevice fails while a loss extension is asked for */
+};
+
+/** @brief Set what the device offers; call before rhi_create.
+ * @param bits FK_OFFER_*. */
+void fakevk_offer(unsigned bits);
+
+/** @brief Return the FK_OFFER_* bits the last successful vkCreateDevice enabled.
+ * @return The bits, FK_OFFER_ADDRESS for the chained feature. */
+unsigned fakevk_enabled(void);
+
+/** @brief Stop the GPU after a number of further timestamps and buffer markers.
+ *
+ * Nothing recorded past the stop is executed. A submission it reaches never
+ * completes, unless @p fences is set: a driver that lost its device signals
+ * every fence.
+ * @param ops Timestamps and markers still written; negative for no stop.
+ * @param fences Nonzero: submissions still complete. */
+void fakevk_gpu_stop(long ops, int fences);
+
+/** @brief Lose the device: every later call that can report it does. */
+void fakevk_lose(void);
+
+/** @brief Make the driver stop answering: a later vkDeviceWaitIdle, which would never return, aborts the test. */
+void fakevk_hang(void);
+
+/** @brief Set the driver's answer to vkGetDeviceFaultInfoEXT, which aborts on a device that is not lost.
+ * @param result The VkResult of both calls.
+ * @param address One address record's address, 0 for no record.
+ * @param precision Its precision. */
+void fakevk_set_fault(int result, uint64_t address, uint64_t precision);
+
+/** @brief Return the address of a live buffer, or of the last one destroyed.
+ * @param size The buffer's size, which tells it from the others.
+ * @param freed Nonzero for a destroyed one.
+ * @return Its device address, 0 when none has that size. */
+uint64_t fakevk_buffer_address(uint64_t size, int freed);
+
+/** @brief Return how often vkDestroyDevice was called.
+ * @return The count. */
+unsigned long fakevk_devices_destroyed(void);
+
 /** @brief Return the virtual time the calling thread has spent inside modelled calls.
  * @param thread Scheduler thread id.
  * @return Nanoseconds. */

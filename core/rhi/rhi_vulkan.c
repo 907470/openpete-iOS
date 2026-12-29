@@ -30,6 +30,7 @@
 #include <stddef.h>
 
 #include "rhi_gpu_audit.h" /* must follow volk.h: redirects the vk* globals */
+#include "rhi_loss.h"
 #include "rhi_memtype.h"
 #include "rhi_pipe_census.h"
 #include "rhi_pipe_forms.h"
@@ -265,30 +266,12 @@ bool rhi_display_caller_owns(void)
  * link goes core -> rhi, not back. */
 static void (*s_device_lost_cb)(void) = NULL;
 void rhi_set_device_lost_handler(void (*fn)(void)) { s_device_lost_cb = fn; }
-static const char *s_last_gpu_zone;   /* set by rhi_gpu_zone_begin */
 /* Set once the device is lost or a submit failed; every later frame and
  * present entry point refuses, so no caller waits on a fence whose
  * submission never happened. */
 static bool s_device_lost;
 
-/** @brief Record device loss, log it once, and run the registered handler once.
- *
- * Also reached from a failed queue submit: the frame's fence then has no
- * pending signal and the acquire semaphore no pending wait, a state no later
- * frame can recover, so it is handled as a loss.
- * @param where Name of the call that reported the loss. */
-static void rhi_signal_device_lost(const char *where) {
-    if (s_device_lost) return;
-    s_device_lost = true;
-    RHI_LOG("FATAL: device lost on %s - requesting shutdown\n", where);
-    if (s_last_gpu_zone)
-        RHI_LOG("device-lost suspect: last GPU zone begun = \"%s\" "
-                "(a runaway mod shader TDRs here)\n", s_last_gpu_zone);
-    else
-        RHI_LOG("re-run with OPENPETE_GPU_TIMERS=1 to attribute the hang "
-                "to a named pass/mod\n");
-    if (s_device_lost_cb) s_device_lost_cb();
-}
+static void rhi_signal_device_lost(rhi_device *dev, const char *where, VkResult r);
 
 #define VK_CHECK(expr)                                                       \
     do {                                                                     \
@@ -382,8 +365,8 @@ static VkResult queue_wait_idle(VkQueue q)
  *
  * OPENPETE_VK_FAULT=submit:N makes the N-th fenced vkQueueSubmit of the
  * process (a frame or present submit; N >= 1, "submit" alone means 1)
- * return VK_ERROR_DEVICE_LOST without submitting, which exercises the
- * submit-failure path on a working device. Unfenced one-shot submits are
+ * fail without submitting, which exercises the submit-failure path on a
+ * working device. Unfenced one-shot submits are
  * not counted.
  * @return 1 for the scheduled submit, else 0. */
 static int fault_submit_due(void)
@@ -490,12 +473,13 @@ static void create_note(VkResult r)
 
 /** @brief Route a fence wait or status result to the device-lost handler when it reports loss.
  *
- * @param r The vkWaitForFences or vkGetFenceStatus result.
+ * @param dev Device waited on.
+ * @param r The vkWaitForFences, vkGetFenceStatus or idle wait's result.
  * @param where Name of the wait, for the log.
  * @return @p r unchanged. */
-static VkResult fence_result(VkResult r, const char *where)
+static VkResult fence_result(rhi_device *dev, VkResult r, const char *where)
 {
-    if (r == VK_ERROR_DEVICE_LOST) rhi_signal_device_lost(where);
+    if (r == VK_ERROR_DEVICE_LOST) rhi_signal_device_lost(dev, where, r);
     return r;
 }
 
@@ -1089,12 +1073,81 @@ struct rhi_device {
     rhi_gpu_zone_result gpu_results[RHI_GPU_ZONES_MAX];
     int         gpu_results_n;
     uint64_t    gpu_results_token;                  /* tag of harvested slot   */
+    /* GPU progress marks: slots 0 to RHI_FRAMES_IN_FLIGHT - 1 are the frame
+     * slots, the RHI_STAGE_RING after them the present steps. */
+    rhi_loss    loss;
     /* Storage a grown ring vertex buffer replaced (rhi_vertex_buffer_reserve),
      * kept until no submitted frame can still read it. */
     struct rhi_retired_buf *retired;
     struct rhi_texture *retired_tex;   /* rhi_destroy_texture_deferred, linked by retire_next */
     struct rhi_retired_pipe *retired_pipes;   /* pipelines replaced by a live rebuild */
 };
+
+_Static_assert(RHI_FRAMES_IN_FLIGHT == RHI_LOSS_FRAMES && RHI_FRAMES_IN_FLIGHT + RHI_STAGE_RING <= RHI_LOSS_SLOTS,
+               "a loss slot per submission slot");
+_Static_assert(RHI_GPU_ZONES_MAX == RHI_LOSS_ZONES, "a loss mark pair per zone");
+
+/** @brief Record device loss, log it once with the GPU's progress, and run the registered handler once.
+ *
+ * Also reached from a failed queue submit: the frame's fence then has no
+ * pending signal and the acquire semaphore no pending wait, a state no later
+ * frame can recover, so it is handled as a loss. Such a device is not lost
+ * to the driver, which is then not asked for its fault records.
+ * @param dev Device; a loss of its bring-up included.
+ * @param where Name of the call that reported the loss.
+ * @param r Its result. */
+static void rhi_signal_device_lost(rhi_device *dev, const char *where, VkResult r)
+{
+    if (s_device_lost) return;
+    s_device_lost = true;
+    RHI_LOG("FATAL: device lost on %s (VkResult=%d) - requesting shutdown\n", where, (int)r);
+    rhi_loss_view v = { .slots = RHI_FRAMES_IN_FLIGHT + (dev->headless ? 0u : RHI_STAGE_RING),
+                        .lost = r == VK_ERROR_DEVICE_LOST };
+    memcpy(v.qp, dev->gpu_qp, sizeof v.qp);
+    memcpy(v.fence, dev->in_flight, sizeof dev->in_flight);
+    memcpy(v.fence + RHI_FRAMES_IN_FLIGHT, dev->pfence, sizeof dev->pfence);
+    rhi_loss_report(&dev->loss, &v);
+    if (s_device_lost_cb) s_device_lost_cb();
+}
+
+bool rhi_driver_stuck(const rhi_device *dev) { return dev && dev->loss.stuck; }
+
+/** @brief Allocate an image's memory and record its address range for the loss report.
+ * @param dev Device.
+ * @param mai The allocation; its pNext is written.
+ * @param out Receives the memory.
+ * @param what Static label.
+ * @param w Image width.
+ * @param h Image height.
+ * @return The vkAllocateMemory result. */
+static VkResult image_mem_alloc(rhi_device *dev, VkMemoryAllocateInfo *mai, VkDeviceMemory *out,
+                                const char *what, uint32_t w, uint32_t h)
+{
+    VkMemoryAllocateFlagsInfo af;
+    mai->pNext = rhi_loss_buf_alloc(&dev->loss, &af);
+    const VkResult r = vkAllocateMemory(dev->device, mai, NULL, out);
+    mai->pNext = NULL;
+    if (r == VK_SUCCESS) rhi_loss_image_made(&dev->loss, *out, mai, what, w, h);
+    return r;
+}
+
+/** @brief Destroy a buffer and mark its recorded range freed.
+ * @param dev Device.
+ * @param buffer The buffer. */
+static void buffer_free(rhi_device *dev, VkBuffer buffer)
+{
+    rhi_loss_buf_gone(&dev->loss, buffer);
+    vkDestroyBuffer(dev->device, buffer, NULL);
+}
+
+/** @brief Free an image's memory and mark its recorded range freed.
+ * @param dev Device.
+ * @param mem The memory. */
+static void image_mem_free(rhi_device *dev, VkDeviceMemory mem)
+{
+    rhi_loss_image_gone(&dev->loss, mem);
+    vkFreeMemory(dev->device, mem, NULL);
+}
 
 /* One replaced buffer allocation and the frame serial current when it was
  * replaced: frames up to that serial may have recorded binds of it. */
@@ -2179,6 +2232,36 @@ static int choose_physical_device(const rhi_device *dev, const VkPhysicalDevice 
 
 static void compute_caps_init(rhi_device *dev);
 
+/** @brief Create the logical device with the loss report's extensions, or without them when the driver refuses it with them, and record the names enabled.
+ *
+ * The report diagnoses a crash; no device is given up for it.
+ * @param dev Device; device and loss are written.
+ * @param dci The creation without them.
+ * @param ext The names @p dci lists, with room for two more.
+ * @param avail The extensions the physical device lists.
+ * @param n Their count.
+ * @return The vkCreateDevice result. */
+static VkResult device_create(rhi_device *dev, const VkDeviceCreateInfo *dci, const char **ext,
+                              const VkExtensionProperties *avail, uint32_t n)
+{
+    rhi_loss_fault_features ff;
+    VkDeviceCreateInfo with = *dci;
+    with.enabledExtensionCount += rhi_loss_exts(&dev->loss, dev->phys, avail, n, rhi_knob("OPENPETE_GPU_MARKS"),
+                                                ext + dci->enabledExtensionCount);
+    with.pNext = rhi_loss_features(&dev->loss, &ff, dci->pNext);
+    VkResult r = vkCreateDevice(dev->phys, &with, NULL, &dev->device);
+    if (r != VK_SUCCESS && with.enabledExtensionCount > dci->enabledExtensionCount) {
+        RHI_LOG("vkCreateDevice failed (%d): trying without the loss-report extensions\n", (int)r);
+        rhi_loss_decline(&dev->loss);
+        with = *dci;
+        r = vkCreateDevice(dev->phys, &with, NULL, &dev->device);
+    }
+    s_dev_exts[0] = '\0';
+    for (uint32_t i = 0, at = 0; i < with.enabledExtensionCount && at < sizeof s_dev_exts; i++)
+        at += (uint32_t)snprintf(s_dev_exts + at, sizeof s_dev_exts - at, "%s%s", i ? " " : "", ext[i]);
+    return r;
+}
+
 /** @brief Choose the physical device and queue family and create the logical device and its graphics queue.
  *
  * Every enumerated device is logged (log_physical_devices), then the choice
@@ -2194,10 +2277,11 @@ static void compute_caps_init(rhi_device *dev);
  * OPENPETE_PRESENT_TIMING, OPENPETE_PACE_FLIP_LOG or OPENPETE_EAGER_LATTICE
  * asks for them (OPENPETE_PRESENT_TIMING=0 declines); dev->has_present_timing
  * records the outcome. pipeline_exts_select adds the pipeline extensions on
- * every device, headless included, and logs the pipeline feature report; a
- * headless device enables no other extension. With the graphics pipeline
- * library enabled, its feature is chained and its lock created. Then
- * compute_caps_init decides compute availability, enabling nothing.
+ * every device, headless included, and logs the pipeline feature report, and
+ * device_create the loss report's; a headless device enables no other
+ * extension. With the graphics pipeline library enabled, its feature is
+ * chained and its lock created. Then compute_caps_init decides compute
+ * availability, enabling nothing.
  * @param dev Device whose instance, gpu_choice, headless flag and surface are
  *            read and whose phys, gfx_family, device, gfx_queue, depth and feature
  *            fields are written.
@@ -2305,12 +2389,12 @@ static bool pick_physical_and_device(rhi_device *dev)
     dev->has_present_timing = pt_want && !dev->headless &&
                               have_present_id && have_present_wait;
     /* Swapchain first, the present-timing pair after it, then the pipeline
-     * extensions; a headless device takes only the last. */
-    const char *dev_ext[7] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+     * and the loss-report extensions; a headless device takes only the last
+     * two sets. */
+    const char *dev_ext[9] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME,
                                "VK_KHR_present_id", "VK_KHR_present_wait" };
     uint32_t ext_n = dev->headless ? 0u : (dev->has_present_timing ? 3u : 1u);
     ext_n += pipeline_exts_select(dev, dev_avail, dev_ext_n, dev_ext + ext_n);
-    free(dev_avail);
     VkPhysicalDevicePresentWaitFeaturesKHR feat_wait = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
         .presentWait = VK_TRUE,
@@ -2327,15 +2411,12 @@ static bool pick_physical_and_device(rhi_device *dev)
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &qci,
         .enabledExtensionCount = ext_n,
-        .ppEnabledExtensionNames = ext_n ? dev_ext : NULL,
+        .ppEnabledExtensionNames = dev_ext,
         .pEnabledFeatures = &enable,
     };
-    VkResult r = vkCreateDevice(dev->phys, &dci, NULL, &dev->device);
+    const VkResult r = device_create(dev, &dci, dev_ext, dev_avail, dev_ext_n);
+    free(dev_avail);
     if (r != VK_SUCCESS) { RHI_LOG("vkCreateDevice failed: %d\n", (int)r); return false; }
-    s_dev_exts[0] = '\0';
-    for (uint32_t i = 0, at = 0; i < ext_n && at < sizeof s_dev_exts; i++)
-        at += (uint32_t)snprintf(s_dev_exts + at, sizeof s_dev_exts - at, "%s%s", i ? " " : "",
-                                 dev_ext[i]);
     vkGetDeviceQueue(dev->device, chosen_family, 0, &dev->gfx_queue);
     pipeline_library_locks(dev);
     compute_caps_init(dev);
@@ -3069,7 +3150,8 @@ static bool create_offscreen(rhi_device *dev)
         .allocationSize = mr.size,
         .memoryTypeIndex = mt,
     };
-    if (vkAllocateMemory(dev->device, &mai, NULL, &dev->off_mem) != VK_SUCCESS) {
+    if (image_mem_alloc(dev, &mai, &dev->off_mem, "offscreen colour",
+                        dev->off_extent.width, dev->off_extent.height) != VK_SUCCESS) {
         RHI_LOG("offscreen vkAllocateMemory failed\n");
         return false;
     }
@@ -3117,7 +3199,8 @@ static bool create_offscreen(rhi_device *dev)
         .allocationSize = dmr.size,
         .memoryTypeIndex = dmt,
     };
-    if (vkAllocateMemory(dev->device, &dmai, NULL, &dev->off_depth_mem) != VK_SUCCESS) {
+    if (image_mem_alloc(dev, &dmai, &dev->off_depth_mem, "offscreen depth",
+                        dev->off_extent.width, dev->off_extent.height) != VK_SUCCESS) {
         RHI_LOG("offscreen depth vkAllocateMemory failed\n");
         return false;
     }
@@ -3292,7 +3375,8 @@ static void gpu_timers_harvest(rhi_device *dev)
                                        (uint32_t)(n * 2),
                                        sizeof(uint64_t) * (size_t)(n * 2), ts,
                                        sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
-    if (r != VK_SUCCESS) return;    /* shouldn't happen post-fence; drop the frame */
+    rhi_loss_harvested(&dev->loss, (uint32_t)slot, r == VK_SUCCESS ? ts : NULL, (uint32_t)(n * 2));
+    if (r != VK_SUCCESS) return;    /* a lost device signals the fence of a frame it never finished */
     /* Frame anchor = earliest begin timestamp, so start_us places every zone
      * on one per-present timeline the trace can lay out. */
     uint64_t t_min = ts[0];
@@ -3314,30 +3398,39 @@ int rhi_gpu_timers_on(const rhi_device *dev)
     return dev && dev->gpu_timers;
 }
 
-/* s_last_gpu_zone (declared beside rhi_signal_device_lost, which prints
- * it): the device-lost suspect - populated only when timers are on. */
+/** @brief Return whether zones are recorded in the current frame: for the timers, or for the loss report's marks.
+ * @param dev Device, or NULL.
+ * @return true inside a frame with either on. */
+static bool zones_on(const rhi_device *dev)
+{
+    return dev && (dev->gpu_timers || dev->loss.map) && dev->frame_active;
+}
+
 void rhi_gpu_zone_begin(rhi_device *dev, const char *name)
 {
-    if (!dev || !dev->gpu_timers || !dev->frame_active) return;
+    if (!zones_on(dev)) return;
     int slot = (int)dev->frame;
     if (dev->gpu_zone_n[slot] >= RHI_GPU_ZONES_MAX ||
         dev->gpu_zone_sp >= RHI_GPU_ZONES_MAX) return;
     int idx = dev->gpu_zone_n[slot]++;          /* reserve the query pair now  */
-    s_last_gpu_zone = name;
     dev->gpu_zone_name[slot][idx]  = name;
     dev->gpu_zone_depth[slot][idx] = (uint8_t)dev->gpu_zone_sp;
     dev->gpu_zone_stack[dev->gpu_zone_sp++] = idx;
-    vkCmdWriteTimestamp(dev->cmd[slot], VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                        dev->gpu_qp[slot], (uint32_t)(idx * 2));
+    rhi_loss_zone_begin(&dev->loss, dev->cmd[slot], (uint32_t)slot, idx, name);
+    if (dev->gpu_timers)
+        vkCmdWriteTimestamp(dev->cmd[slot], VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                            dev->gpu_qp[slot], (uint32_t)(idx * 2));
 }
 
 void rhi_gpu_zone_end(rhi_device *dev)
 {
-    if (!dev || !dev->gpu_timers || !dev->frame_active || dev->gpu_zone_sp <= 0) return;
+    if (!zones_on(dev) || dev->gpu_zone_sp <= 0) return;
     int slot = (int)dev->frame;
     int idx = dev->gpu_zone_stack[--dev->gpu_zone_sp];
-    vkCmdWriteTimestamp(dev->cmd[slot], VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                        dev->gpu_qp[slot], (uint32_t)(idx * 2 + 1));
+    if (dev->gpu_timers)
+        vkCmdWriteTimestamp(dev->cmd[slot], VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                            dev->gpu_qp[slot], (uint32_t)(idx * 2 + 1));
+    rhi_loss_zone_end(&dev->loss, dev->cmd[slot], (uint32_t)slot, idx);
 }
 
 int rhi_gpu_zone_results(rhi_device *dev, rhi_gpu_zone_result *out, int cap)
@@ -3643,6 +3736,18 @@ static VkCommandBuffer one_shot_begin(rhi_device *dev)
     return cb;
 }
 
+/** @brief End a command buffer's recording and log a failure under the submitting call's name.
+ *
+ * A recording that ran out of memory reports it only here, and its submit
+ * then fails as a device loss.
+ * @param cb Command buffer.
+ * @param where Name of the submission, for the log. */
+static void cb_end(VkCommandBuffer cb, const char *where)
+{
+    const VkResult r = vkEndCommandBuffer(cb);
+    if (r != VK_SUCCESS) RHI_LOG("vkEndCommandBuffer (%s) failed: VkResult=%d\n", where, (int)r);
+}
+
 /** @brief Submit one batch to the graphics queue; a failure is handled as device loss.
  *
  * Any failed result (an injected one included) is logged with @p where and
@@ -3656,11 +3761,17 @@ static bool queue_submit(rhi_device *dev, const VkSubmitInfo *si, VkFence fence,
                          const char *where)
 {
     const VkResult r = (fence != VK_NULL_HANDLE && fault_submit_due())
-                           ? VK_ERROR_DEVICE_LOST
+                           ? VK_ERROR_UNKNOWN
                            : vkQueueSubmit(dev->gfx_queue, 1, si, fence);
-    if (r == VK_SUCCESS) return true;
+    if (r == VK_SUCCESS) {
+        for (uint32_t i = 0; i < RHI_FRAMES_IN_FLIGHT; i++)
+            if (fence == dev->in_flight[i]) rhi_loss_submitted(&dev->loss, i);
+        for (uint32_t i = 0; i < RHI_STAGE_RING; i++)
+            if (fence == dev->pfence[i]) rhi_loss_submitted(&dev->loss, RHI_FRAMES_IN_FLIGHT + i);
+        return true;
+    }
     RHI_LOG("vkQueueSubmit (%s) failed: VkResult=%d\n", where, (int)r);
-    rhi_signal_device_lost(where);
+    rhi_signal_device_lost(dev, where, r);
     return false;
 }
 
@@ -3672,13 +3783,13 @@ static bool queue_submit(rhi_device *dev, const VkSubmitInfo *si, VkFence fence,
  * @param cb Command buffer from one_shot_begin. */
 static void one_shot_end(rhi_device *dev, VkCommandBuffer cb)
 {
-    vkEndCommandBuffer(cb);
+    cb_end(cb, "one-shot");
     VkSubmitInfo si = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .commandBufferCount = 1, .pCommandBuffers = &cb,
     };
     if (queue_submit(dev, &si, VK_NULL_HANDLE, "one-shot"))
-        fence_result(queue_wait_idle(dev->gfx_queue), "one-shot wait");
+        fence_result(dev, queue_wait_idle(dev->gfx_queue), "one-shot wait");
     vkFreeCommandBuffers(dev->device, dev->pool, 1, &cb);
 }
 
@@ -3693,7 +3804,7 @@ static void destroy_stages(rhi_device *dev)
 {
     for (int i = 0; i < RHI_STAGE_RING; i++) {
         if (dev->stage_image[i]) { vkDestroyImage(dev->device, dev->stage_image[i], NULL); dev->stage_image[i] = VK_NULL_HANDLE; }
-        if (dev->stage_mem[i])   { vkFreeMemory(dev->device, dev->stage_mem[i], NULL); dev->stage_mem[i] = VK_NULL_HANDLE; }
+        if (dev->stage_mem[i])   { image_mem_free(dev, dev->stage_mem[i]); dev->stage_mem[i] = VK_NULL_HANDLE; }
         dev->stage_layout[i] = VK_IMAGE_LAYOUT_UNDEFINED;
     }
     dev->stage_gen++;
@@ -3729,7 +3840,8 @@ static bool create_stages(rhi_device *dev)
             .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             .allocationSize = mr.size, .memoryTypeIndex = mt,
         };
-        if (vkAllocateMemory(dev->device, &mai, NULL, &dev->stage_mem[i]) != VK_SUCCESS) {
+        if (image_mem_alloc(dev, &mai, &dev->stage_mem[i], "stage image",
+                            dev->off_extent.width, dev->off_extent.height) != VK_SUCCESS) {
             RHI_LOG("stage vkAllocateMemory failed\n"); return false;
         }
         vkBindImageMemory(dev->device, dev->stage_image[i], dev->stage_mem[i], 0);
@@ -3751,10 +3863,10 @@ static void destroy_swapchain_resources(rhi_device *dev)
     if (dev->off_fb)    { vkDestroyFramebuffer(dev->device, dev->off_fb, NULL); dev->off_fb = VK_NULL_HANDLE; }
     if (dev->off_view)  { vkDestroyImageView(dev->device, dev->off_view, NULL); dev->off_view = VK_NULL_HANDLE; }
     if (dev->off_image) { vkDestroyImage(dev->device, dev->off_image, NULL); dev->off_image = VK_NULL_HANDLE; }
-    if (dev->off_mem)   { vkFreeMemory(dev->device, dev->off_mem, NULL); dev->off_mem = VK_NULL_HANDLE; }
+    if (dev->off_mem)   { image_mem_free(dev, dev->off_mem); dev->off_mem = VK_NULL_HANDLE; }
     if (dev->off_depth_view)  { vkDestroyImageView(dev->device, dev->off_depth_view, NULL); dev->off_depth_view = VK_NULL_HANDLE; }
     if (dev->off_depth_image) { vkDestroyImage(dev->device, dev->off_depth_image, NULL); dev->off_depth_image = VK_NULL_HANDLE; }
-    if (dev->off_depth_mem)   { vkFreeMemory(dev->device, dev->off_depth_mem, NULL); dev->off_depth_mem = VK_NULL_HANDLE; }
+    if (dev->off_depth_mem)   { image_mem_free(dev, dev->off_depth_mem); dev->off_depth_mem = VK_NULL_HANDLE; }
     for (uint32_t i = 0; i < RHI_MAX_SC_IMAGES; i++) {
         if (dev->render_done[i]) {
             vkDestroySemaphore(dev->device, dev->render_done[i], NULL);
@@ -3995,9 +4107,9 @@ static bool swapchain_replace(rhi_device *dev)
  * and reading back at that extent without a present while the window is
  * minimized.
  * @param dev Windowed device.
- * @return false when the surface extent is zero, or when the swapchain,
- *         offscreen targets or stage images cannot be created; the caller
- *         retries because needs_recreate stays set. */
+ * @return false when the surface extent is zero, the device is lost, or the
+ *         swapchain, offscreen targets or stage images cannot be created; the
+ *         caller retries because needs_recreate stays set. */
 static bool recreate(rhi_device *dev)
 {
     if (!dev->surface && !surface_create(dev)) return false;   /* a failed surface rebuild */
@@ -4008,7 +4120,10 @@ static bool recreate(rhi_device *dev)
     }
     const VkExtent2D pxt_old = dev->sc_extent;
     const uint64_t pxt_t0 = SDL_GetTicksNS(); /* clock-guard: wall: trace timestamp */
-    vkDeviceWaitIdle(dev->device);
+    /* A device lost here is a loss like any other: past this point the fences
+     * are new, no later poll would report it, and every rebuild would fail. */
+    if (fence_result(dev, vkDeviceWaitIdle(dev->device), "swapchain rebuild") == VK_ERROR_DEVICE_LOST)
+        return false;
     /* The acquire semaphores and slot fences start over too. A binary
      * acquire semaphore can be left ARMED with no waiter (an acquire whose
      * frame was refused or superseded before its submit), and Vulkan has no
@@ -4827,6 +4942,7 @@ static rhi_device *rhi_create_impl(struct SDL_Window *window, const char *app_na
     if (!pick_physical_and_device(dev)) goto fail;
     log_active_layers(dev);
     volkLoadDevice(dev->device);        /* device-specific dispatch (faster) */
+    rhi_loss_open(&dev->loss, dev->phys, dev->device);
     step = "The Vulkan swapchain could not be created.";
     if (!headless) {
         if (create_swapchain(dev, VK_NULL_HANDLE) != VK_SUCCESS) goto fail;
@@ -5000,6 +5116,7 @@ static void device_objects_destroy(rhi_device *dev)
         if (dev->in_flight[i]) vkDestroyFence(dev->device, dev->in_flight[i], NULL);
         if (dev->gpu_qp[i])    vkDestroyQueryPool(dev->device, dev->gpu_qp[i], NULL);
     }
+    rhi_loss_close(&dev->loss);
     pipeline_cache_close(dev);
     if (dev->pool)   vkDestroyCommandPool(dev->device, dev->pool, NULL);
     vkDestroyDevice(dev->device, NULL);
@@ -5036,6 +5153,12 @@ void rhi_destroy(rhi_device *dev)
     rhi_pc_report();
     /* A creation that failed before vkCreateDevice (no surface, no
      * qualifying physical device) has no device-level object to destroy. */
+    if (dev->loss.stuck) {
+        /* A thread is still inside the dead device's driver: destroying the
+         * device under it is not allowed and could wait for it. */
+        RHI_LOG("the lost device is left to the process's end: its driver never answered\n");
+        return;
+    }
     if (dev->device) device_objects_destroy(dev);
     if (dev->surface) vkDestroySurfaceKHR(dev->instance, dev->surface, NULL);
     if (dev->debug) {
@@ -5271,7 +5394,7 @@ static int acquire_fault(rhi_device *dev, Uint64 budget)
 static void note_busy_recycle(rhi_device *dev, VkFence owner)
 {
     if (dev->sc_recycles_busy || dev->headless) return;
-    if (fence_result(vkGetFenceStatus(dev->device, owner), "image fence poll") != VK_NOT_READY) return;
+    if (fence_result(dev, vkGetFenceStatus(dev->device, owner), "image fence poll") != VK_NOT_READY) return;
     dev->sc_recycles_busy = true;
     RHI_LOG("swapchain returned an image its last submission still renders to: "
             "the inline presenter refuses such a present before acquiring\n");
@@ -5346,13 +5469,13 @@ static bool image_owners_retired(rhi_device *dev)
         const VkFence f = dev->images_in_flight[i];
         bool listed = f == VK_NULL_HANDLE;
         for (uint32_t j = 0; j < n && !listed; j++) listed = busy[j] == f;
-        if (!listed && fence_result(vkGetFenceStatus(dev->device, f), "image fence poll") != VK_SUCCESS)
+        if (!listed && fence_result(dev, vkGetFenceStatus(dev->device, f), "image fence poll") != VK_SUCCESS)
             busy[n++] = f;
     }
     if (n == 0) return true;
     const Uint64 grace = image_fence_grace(dev);
     const Uint64 t0 = SDL_GetTicksNS();
-    const VkResult w = fence_result(vkWaitForFences(dev->device, n, busy, VK_TRUE, grace),
+    const VkResult w = fence_result(dev, vkWaitForFences(dev->device, n, busy, VK_TRUE, grace),
                                     "image fence grace");
     dev->grace_waited_ns += SDL_GetTicksNS() - t0;
     rhi_note_stall_phase("image-fence-grace", RHI_BLOCK_IMAGE_FENCE, t0);
@@ -5431,7 +5554,7 @@ static int acquire_image(rhi_device *dev, VkSemaphore sem, VkFence *owner_fence)
             pxt_skip(dev, "acquire out of date");
             return 0;
         } else if (acq == VK_ERROR_DEVICE_LOST) {
-            rhi_signal_device_lost("acquire");
+            rhi_signal_device_lost(dev, "acquire", acq);
             return 0;
         } else if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
             RHI_LOG("vkAcquireNextImageKHR failed: %d\n", (int)acq);
@@ -5451,8 +5574,7 @@ static int acquire_image(rhi_device *dev, VkSemaphore sem, VkFence *owner_fence)
              * present before acquiring instead (image_owners_retired). */
             note_busy_recycle(dev, dev->images_in_flight[dev->image_index]);
             Uint64 iif_t0 = SDL_GetTicksNS();
-            VkResult iw = fence_result(
-                vkWaitForFences(dev->device, 1, &dev->images_in_flight[dev->image_index],
+            VkResult iw = fence_result(dev, vkWaitForFences(dev->device, 1, &dev->images_in_flight[dev->image_index],
                                 VK_TRUE, (dev->headless || dev->capture_mode) ? UINT64_MAX
                                        : RHI_BLOCKING_FENCE_TIMEOUT_NS),
                 "image fence wait");
@@ -5592,7 +5714,7 @@ static void retired_reclaim(rhi_device *dev, bool all)
         *pp = r->next;
         vkUnmapMemory(dev->device, r->memory);
         vkFreeMemory(dev->device, r->memory, NULL);
-        vkDestroyBuffer(dev->device, r->buffer, NULL);
+        buffer_free(dev, r->buffer);
         free(r);
     }
 }
@@ -5622,7 +5744,7 @@ static bool slot_fence_retired(rhi_device *dev, bool bounded)
 {
     Uint64 t0 = SDL_GetTicksNS();
     if (dev->headless || dev->capture_mode) {
-        if (fence_result(vkWaitForFences(dev->device, 1, &dev->in_flight[dev->frame],
+        if (fence_result(dev, vkWaitForFences(dev->device, 1, &dev->in_flight[dev->frame],
                                          VK_TRUE, UINT64_MAX), "fence wait") != VK_SUCCESS)
             return false;
     } else if (dev->present_blocking || bounded) {
@@ -5632,7 +5754,7 @@ static bool slot_fence_retired(rhi_device *dev, bool bounded)
          * a timed-out wait resets a fence and re-records a command buffer the
          * GPU is still executing, which is a device loss a few submits
          * later. */
-        VkResult fw = fence_result(vkWaitForFences(dev->device, 1, &dev->in_flight[dev->frame],
+        VkResult fw = fence_result(dev, vkWaitForFences(dev->device, 1, &dev->in_flight[dev->frame],
                                                    VK_TRUE, RHI_BLOCKING_FENCE_TIMEOUT_NS),
                                    "fence wait");
         if (fw != VK_SUCCESS) {
@@ -5640,7 +5762,7 @@ static bool slot_fence_retired(rhi_device *dev, bool bounded)
             rhi_note_stall_phase("fence-wait", RHI_BLOCK_FENCE, t0);
             return false;
         }
-    } else if (fence_result(vkGetFenceStatus(dev->device, dev->in_flight[dev->frame]),
+    } else if (fence_result(dev, vkGetFenceStatus(dev->device, dev->in_flight[dev->frame]),
                             "fence poll") != VK_SUCCESS) {
         dev->fence_sheds++;
         rhi_note_stall_phase("fence-poll", RHI_BLOCK_FENCE, t0);
@@ -5724,6 +5846,7 @@ static void frame_open(rhi_device *dev)
      * still-executing submission reads. Every counted begin is followed by
      * its submit, so slot alternation is exact and the promise holds. */
     s_frame_serial++;
+    rhi_loss_begin(&dev->loss, dev->frame, dev->gpu_qp[dev->frame]);
     census_frame();
     retired_reclaim(dev, false);
     pcache_autosave(dev);
@@ -5741,8 +5864,9 @@ static void frame_open(rhi_device *dev)
     if (dev->gpu_timers) {
         /* Reset must be recorded outside a render pass - here, before any. */
         vkCmdResetQueryPool(cb, dev->gpu_qp[dev->frame], 0, RHI_GPU_ZONES_MAX * 2);
-        dev->gpu_zone_sp = 0;   /* fresh nesting stack for this frame */
     }
+    dev->gpu_zone_sp = 0;   /* fresh nesting stack for this frame */
+    dev->gpu_zone_n[dev->frame] = 0;
 }
 
 /** @brief Begin recording a frame: retire the slot's previous submission, optionally acquire a swapchain image, reset and begin the command buffer.
@@ -6060,7 +6184,8 @@ void rhi_end_frame(rhi_device *dev)
     if (!dev->frame_active) return;
     VkCommandBuffer cb = dev->cmd[dev->frame];
     record_pending_inits(dev);
-    vkEndCommandBuffer(cb);
+    rhi_loss_end(&dev->loss, cb);
+    cb_end(cb, "frame");
 
     /* No acquired image (headless, or a capture-mode frame the swapchain
      * could not take): no acquire semaphore to wait on and nothing to
@@ -6117,7 +6242,7 @@ void rhi_end_frame(rhi_device *dev)
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
         dev->needs_recreate = true;
     } else if (pr == VK_ERROR_DEVICE_LOST) {
-        rhi_signal_device_lost("present");
+        rhi_signal_device_lost(dev, "present", pr);
     } else if (pr != VK_SUCCESS) {
         RHI_LOG("vkQueuePresentKHR failed: %d\n", (int)pr);
     }
@@ -6176,7 +6301,8 @@ void rhi_end_frame_to_stage(rhi_device *dev, int stage)
                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     dev->stage_layout[stage] = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     record_pending_inits(dev);
-    vkEndCommandBuffer(cb);
+    rhi_loss_end(&dev->loss, cb);
+    cb_end(cb, "stage frame");
     /* No swapchain image was acquired for this frame, so nothing to wait on
      * or signal: the fence alone gates the slot's reuse. */
     VkSubmitInfo si = {
@@ -6201,7 +6327,7 @@ bool rhi_present_stage_acquire(rhi_device *dev)
      * command buffer is re-recorded. A dedicated presenter blocks here by
      * design; the bound is honoured (a stale re-record is a device loss). */
     Uint64 t0 = SDL_GetTicksNS();
-    VkResult fw = fence_result(vkWaitForFences(dev->device, 1, &dev->pfence[p], VK_TRUE,
+    VkResult fw = fence_result(dev, vkWaitForFences(dev->device, 1, &dev->pfence[p], VK_TRUE,
                                                RHI_BLOCKING_FENCE_TIMEOUT_NS), "stage fence wait");
     if (fw != VK_SUCCESS) { dev->fence_sheds++; rhi_note_stall_phase("stage-fence", RHI_BLOCK_FENCE, t0); return false; }
     rhi_note_stall_phase("stage-fence", RHI_BLOCK_FENCE, t0);
@@ -6236,6 +6362,8 @@ bool rhi_present_stage_submit(rhi_device *dev, int stage)
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     vkBeginCommandBuffer(cb, &bi);
+    rhi_loss_begin(&dev->loss, RHI_FRAMES_IN_FLIGHT + p, VK_NULL_HANDLE);
+    rhi_loss_zone_begin(&dev->loss, cb, RHI_FRAMES_IN_FLIGHT + p, 0, "present blit");
     VkImage sc = dev->sc_images[dev->image_index];
     /* First scope TRANSFER, the stage the submit waits for the acquire at. */
     image_barrier(cb, sc, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -6245,7 +6373,9 @@ bool rhi_present_stage_submit(rhi_device *dev, int stage)
     image_barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                   VK_ACCESS_TRANSFER_WRITE_BIT, 0,
                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-    vkEndCommandBuffer(cb);
+    rhi_loss_zone_end(&dev->loss, cb, RHI_FRAMES_IN_FLIGHT + p, 0);
+    rhi_loss_end(&dev->loss, cb);
+    cb_end(cb, "present step");
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo si = {
@@ -6288,7 +6418,7 @@ bool rhi_present_stage_submit(rhi_device *dev, int stage)
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
         dev->needs_recreate = true;
     } else if (pr == VK_ERROR_DEVICE_LOST) {
-        rhi_signal_device_lost("present");
+        rhi_signal_device_lost(dev, "present", pr);
         return false;
     } else if (pr != VK_SUCCESS) {
         RHI_LOG("vkQueuePresentKHR failed: %d\n", (int)pr);
@@ -6327,12 +6457,16 @@ bool rhi_present_stage_release(rhi_device *dev)
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     vkBeginCommandBuffer(cb, &bi);
+    rhi_loss_begin(&dev->loss, RHI_FRAMES_IN_FLIGHT + p, VK_NULL_HANDLE);
+    rhi_loss_zone_begin(&dev->loss, cb, RHI_FRAMES_IN_FLIGHT + p, 0, "stage release");
     /* PRESENT_SRC -> PRESENT_SRC via UNDEFINED keeps whatever pixels the
      * image last held; no draw, no blit. */
     image_barrier(cb, dev->sc_images[dev->image_index], VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, 0,
                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-    vkEndCommandBuffer(cb);
+    rhi_loss_zone_end(&dev->loss, cb, RHI_FRAMES_IN_FLIGHT + p, 0);
+    rhi_loss_end(&dev->loss, cb);
+    cb_end(cb, "stage release");
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     VkSubmitInfo si = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -6359,7 +6493,7 @@ bool rhi_present_stage_release(rhi_device *dev)
     VkResult pr = vkQueuePresentKHR(dev->gfx_queue, &pi);
     pxt_present(dev, "release", pr, VK_NULL_HANDLE);
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) dev->needs_recreate = true;
-    else if (pr == VK_ERROR_DEVICE_LOST) { rhi_signal_device_lost("stage-release"); return false; }
+    else if (pr == VK_ERROR_DEVICE_LOST) { rhi_signal_device_lost(dev, "stage-release", pr); return false; }
     return true;
 }
 
@@ -6548,6 +6682,11 @@ bool rhi_device_has_fill_non_solid(const rhi_device *dev)
 static rhi_buffer *create_host_buffer(rhi_device *dev, size_t bytes,
                                       VkBufferUsageFlags usage, bool prefer_cached)
 {
+    const char *const what = usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT    ? "host vertex buffer"
+                             : usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT ? "host storage buffer"
+                             : usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT ? "host uniform buffer"
+                             : prefer_cached                              ? "readback buffer"
+                                                                          : "host transfer buffer";
     rhi_buffer *b = calloc(1, sizeof(*b));
     if (!b) return NULL;
     b->size = (VkDeviceSize)bytes;
@@ -6555,7 +6694,7 @@ static rhi_buffer *create_host_buffer(rhi_device *dev, size_t bytes,
     VkBufferCreateInfo bi = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = bytes,
-        .usage = usage,
+        .usage = usage | rhi_loss_buf_usage(&dev->loss),
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
     if (vkCreateBuffer(dev->device, &bi, NULL, &b->buffer) != VK_SUCCESS) {
@@ -6580,8 +6719,10 @@ static rhi_buffer *create_host_buffer(rhi_device *dev, size_t bytes,
         RHI_LOG("no host-visible memory type\n");
         vkDestroyBuffer(dev->device, b->buffer, NULL); free(b); return NULL;
     }
+    VkMemoryAllocateFlagsInfo af;
     VkMemoryAllocateInfo mai = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext = rhi_loss_buf_alloc(&dev->loss, &af),
         .allocationSize = mr.size,
         .memoryTypeIndex = mt,
     };
@@ -6590,6 +6731,7 @@ static rhi_buffer *create_host_buffer(rhi_device *dev, size_t bytes,
         vkDestroyBuffer(dev->device, b->buffer, NULL); free(b); return NULL;
     }
     vkBindBufferMemory(dev->device, b->buffer, b->memory, 0);
+    rhi_loss_buf_made(&dev->loss, b->buffer, b->size, what);
     vkMapMemory(dev->device, b->memory, 0, VK_WHOLE_SIZE, 0, &b->mapped);
     b->dev = dev;
     return b;
@@ -6670,7 +6812,7 @@ static rhi_buffer *create_device_mapped_buffer(rhi_device *dev, size_t bytes,
     VkBufferCreateInfo bi = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = bytes,
-        .usage = usage,
+        .usage = usage | rhi_loss_buf_usage(&dev->loss),
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
     if (vkCreateBuffer(dev->device, &bi, NULL, &b->buffer) != VK_SUCCESS) {
@@ -6685,8 +6827,10 @@ static rhi_buffer *create_device_mapped_buffer(rhi_device *dev, size_t bytes,
                                        (int)(sizeof cand / sizeof cand[0]));
     VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     for (int i = 0; i < ncand; i++) {
+        VkMemoryAllocateFlagsInfo af;
         VkMemoryAllocateInfo mai = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .pNext = rhi_loss_buf_alloc(&dev->loss, &af),
             .allocationSize = mr.size,
             .memoryTypeIndex = cand[i],
         };
@@ -6707,6 +6851,7 @@ static rhi_buffer *create_device_mapped_buffer(rhi_device *dev, size_t bytes,
         vkDestroyBuffer(dev->device, b->buffer, NULL); free(b); return NULL;
     }
     vkBindBufferMemory(dev->device, b->buffer, b->memory, 0);
+    rhi_loss_buf_made(&dev->loss, b->buffer, b->size, what);
     vkMapMemory(dev->device, b->memory, 0, VK_WHOLE_SIZE, 0, &b->mapped);
     b->dev = dev;
     return b;
@@ -6879,7 +7024,7 @@ void rhi_destroy_buffer(rhi_device *dev, rhi_buffer *buf)
         vkUnmapMemory(dev->device, buf->memory);
         vkFreeMemory(dev->device, buf->memory, NULL);
     }
-    if (buf->buffer) vkDestroyBuffer(dev->device, buf->buffer, NULL);
+    if (buf->buffer) buffer_free(dev, buf->buffer);
     free(buf->slot_hwm);
     free(buf);
 }
@@ -6945,7 +7090,7 @@ static rhi_texture *create_sampled_image(rhi_device *dev, uint32_t width,
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
         .allocationSize = mr.size, .memoryTypeIndex = mt,
     };
-    if (vkAllocateMemory(dev->device, &mai, NULL, &t->mem) != VK_SUCCESS) {
+    if (image_mem_alloc(dev, &mai, &t->mem, "texture", width, height) != VK_SUCCESS) {
         RHI_LOG("vram vkAllocateMemory failed\n"); goto fail;
     }
     vkBindImageMemory(dev->device, t->image, t->mem, 0);
@@ -7179,9 +7324,11 @@ static void rt_srgb_mutable(const rhi_device *dev, bool srgb, VkImageCreateInfo 
  * @param t The target; its byte count grows by the allocation.
  * @param out Receives the memory.
  * @return true on success. */
-static bool rt_memory(rhi_device *dev, const VkMemoryAllocateInfo *mai, rhi_texture *t, VkDeviceMemory *out)
+static bool rt_memory(rhi_device *dev, VkMemoryAllocateInfo *mai, rhi_texture *t, VkDeviceMemory *out)
 {
-    if (fault_target_due(mai->allocationSize) || vkAllocateMemory(dev->device, mai, NULL, out) != VK_SUCCESS)
+    const char *const what = out == &t->mem ? "render target" : "render target depth";
+    if (fault_target_due(mai->allocationSize) ||
+        image_mem_alloc(dev, mai, out, what, t->width, t->height) != VK_SUCCESS)
         return false;
     t->rt_dev_bytes += (int64_t)mai->allocationSize;
     s_census.rt_dev_bytes += (int64_t)mai->allocationSize;
@@ -8088,7 +8235,7 @@ bool rhi_cycle_readback(rhi_device *dev, uint64_t tag, void *out, size_t out_byt
 static void thumb_slot_free(rhi_device *dev, int i)
 {
     if (dev->thumb_ring[i].image) vkDestroyImage(dev->device, dev->thumb_ring[i].image, NULL);
-    if (dev->thumb_ring[i].mem) vkFreeMemory(dev->device, dev->thumb_ring[i].mem, NULL);
+    if (dev->thumb_ring[i].mem) image_mem_free(dev, dev->thumb_ring[i].mem);
     if (dev->thumb_ring[i].staging) rhi_destroy_buffer(dev, dev->thumb_ring[i].staging);
     memset(&dev->thumb_ring[i], 0, sizeof dev->thumb_ring[i]);
 }
@@ -8128,7 +8275,8 @@ static bool thumb_slot_ensure(rhi_device *dev, int i, int w, int h)
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
         .allocationSize = mr.size, .memoryTypeIndex = mt,
     };
-    if (mt == UINT32_MAX || vkAllocateMemory(dev->device, &mai, NULL, &dev->thumb_ring[i].mem) != VK_SUCCESS) {
+    if (mt == UINT32_MAX || image_mem_alloc(dev, &mai, &dev->thumb_ring[i].mem, "thumbnail",
+                                                (uint32_t)w, (uint32_t)h) != VK_SUCCESS) {
         dev->thumb_ring[i].mem = VK_NULL_HANDLE;
         thumb_slot_free(dev, i);
         return false;
@@ -8354,7 +8502,7 @@ void rhi_shot_drain(rhi_device *dev)
     int queued = 0;
     for (int i = 0; i < RHI_SHOT_POOL; i++)
         queued |= atomic_load(&dev->shot_pool[i].state) == RHI_SHOT_QUEUED;
-    if (!queued) return;
+    if (!queued || dev->loss.stuck) return;   /* a driver that never answers holds the wait too */
     vkDeviceWaitIdle(dev->device);
     for (int i = 0; i < RHI_SHOT_POOL; i++)
         if (atomic_load(&dev->shot_pool[i].state) == RHI_SHOT_QUEUED) dev->shot_pool[i].retired = true;
@@ -8635,12 +8783,12 @@ void rhi_destroy_texture(rhi_device *dev, rhi_texture *tex)
     if (tex->view)    vkDestroyImageView(dev->device, tex->view, NULL);
     if (tex->srgb_view) vkDestroyImageView(dev->device, tex->srgb_view, NULL);
     if (tex->image)   vkDestroyImage(dev->device, tex->image, NULL);
-    if (tex->mem)     vkFreeMemory(dev->device, tex->mem, NULL);
+    if (tex->mem)     image_mem_free(dev, tex->mem);
     /* Render-target extras. */
     if (tex->rt_fb)         vkDestroyFramebuffer(dev->device, tex->rt_fb, NULL);
     if (tex->rt_depth_view) vkDestroyImageView(dev->device, tex->rt_depth_view, NULL);
     if (tex->rt_depth_image) vkDestroyImage(dev->device, tex->rt_depth_image, NULL);
-    if (tex->rt_depth_mem)  vkFreeMemory(dev->device, tex->rt_depth_mem, NULL);
+    if (tex->rt_depth_mem)  image_mem_free(dev, tex->rt_depth_mem);
     free(tex);
 }
 
@@ -14710,7 +14858,8 @@ rhi_gpu_buffer *rhi_gpu_buffer_create(rhi_device *dev, size_t bytes)
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = bytes,
         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                 rhi_loss_buf_usage(&dev->loss),
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
     bool ok = vkCreateBuffer(dev->device, &bi, NULL, &b->buffer) == VK_SUCCESS;
@@ -14719,12 +14868,15 @@ rhi_gpu_buffer *rhi_gpu_buffer_create(rhi_device *dev, size_t bytes)
         vkGetBufferMemoryRequirements(dev->device, b->buffer, &mr);
         uint32_t mt = find_memtype(dev->phys, mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         if (mt == UINT32_MAX) mt = find_memtype(dev->phys, mr.memoryTypeBits, 0);
+        VkMemoryAllocateFlagsInfo af;
         const VkMemoryAllocateInfo mai = {
             .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .pNext = rhi_loss_buf_alloc(&dev->loss, &af),
             .allocationSize = mr.size, .memoryTypeIndex = mt,
         };
         ok = mt != UINT32_MAX && vkAllocateMemory(dev->device, &mai, NULL, &b->memory) == VK_SUCCESS &&
              vkBindBufferMemory(dev->device, b->buffer, b->memory, 0) == VK_SUCCESS;
+        if (ok) rhi_loss_buf_made(&dev->loss, b->buffer, b->size, "compute buffer");
     }
     ok = ok && desc_alloc(dev, dev->ssbo1_set_layout, &b->set, &b->set_pool);
     VkCommandBuffer cb = ok ? one_shot_begin(dev) : VK_NULL_HANDLE;
@@ -14770,7 +14922,7 @@ void rhi_gpu_buffer_destroy(rhi_device *dev, rhi_gpu_buffer *b)
 {
     if (!b) return;
     if (b->set) vkFreeDescriptorSets(dev->device, b->set_pool, 1, &b->set);
-    if (b->buffer) vkDestroyBuffer(dev->device, b->buffer, NULL);
+    if (b->buffer) buffer_free(dev, b->buffer);
     if (b->memory) vkFreeMemory(dev->device, b->memory, NULL);
     free(b);
 }

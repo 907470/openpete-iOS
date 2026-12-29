@@ -41,6 +41,40 @@ static struct { int x; } g_inst, g_phys, g_dev, g_queue;
 #define NH(T) ((T)(uintptr_t)nh())
 #define RA __builtin_return_address(0)
 
+/* ---- the device-loss extensions ---- */
+static unsigned s_offer, s_enabled;
+static unsigned long s_devices_destroyed;
+static int s_lost, s_hang;
+void fakevk_offer(unsigned bits) { s_offer = bits; }
+unsigned fakevk_enabled(void) { return s_enabled; }
+unsigned long fakevk_devices_destroyed(void) { return s_devices_destroyed; }
+void fakevk_lose(void) { s_lost = 1; }
+void fakevk_hang(void) { s_hang = 1; }
+#define FK_ST_FAULT_FEATURES ((VkStructureType)1000341000)
+/** VkPhysicalDeviceFaultFeaturesEXT, which the vendored headers predate; so are the three below. */
+typedef struct fk_fault_features { VkStructureType sType; void *pNext; VkBool32 deviceFault, vendorBinary; } fk_fault_features;
+typedef struct fk_fault_counts { VkStructureType sType; void *pNext; uint32_t addresses, vendors; VkDeviceSize binary; } fk_fault_counts;
+typedef struct fk_fault_address { int32_t type; VkDeviceAddress address; VkDeviceSize precision; } fk_fault_address;
+typedef struct fk_fault_info {
+    VkStructureType sType; void *pNext; char description[VK_MAX_DESCRIPTION_SIZE];
+    fk_fault_address *addresses; void *vendors, *binary;
+} fk_fault_info;
+static struct { VkResult r; uint64_t address, precision; } s_fault;
+void fakevk_set_fault(int result, uint64_t address, uint64_t precision)
+{ s_fault.r = (VkResult)result; s_fault.address = address; s_fault.precision = precision; }
+static VkResult f_GetDeviceFaultInfoEXT(VkDevice d, fk_fault_counts *c, fk_fault_info *i)
+{
+    (void)d;
+    if (!s_lost) { fprintf(stderr, "fakevk: vkGetDeviceFaultInfoEXT on a device that is not lost\n"); abort(); }
+    if (s_fault.r != VK_SUCCESS) return s_fault.r;
+    c->addresses = s_fault.address != 0;
+    c->vendors = 0;
+    if (!i) return VK_SUCCESS;
+    snprintf(i->description, sizeof i->description, "fakevk fault");
+    if (c->addresses) i->addresses[0] = (fk_fault_address){ 1, s_fault.address, s_fault.precision };
+    return VK_SUCCESS;
+}
+
 /* ---- instance and physical device ---- */
 static VkResult f_CreateInstance(const VkInstanceCreateInfo *ci, const VkAllocationCallbacks *a, VkInstance *o)
 { (void)ci; (void)a; R(vkCreateInstance); *o = (VkInstance)&g_inst; return VK_SUCCESS; }
@@ -53,7 +87,7 @@ static void fill_props(VkPhysicalDeviceProperties *p)
 {
     memset(p, 0, sizeof *p);
     p->apiVersion = VK_API_VERSION_1_3; p->driverVersion = 1; p->vendorID = 0x10de; p->deviceID = 1;
-    p->deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    p->deviceType = s_offer & FK_OFFER_CPU ? VK_PHYSICAL_DEVICE_TYPE_CPU : VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     snprintf(p->deviceName, sizeof p->deviceName, "fakevk");
     VkPhysicalDeviceLimits *l = &p->limits;
     l->maxImageDimension2D = 16384; l->maxPushConstantsSize = 256; l->timestampPeriod = 1.0f;
@@ -101,6 +135,11 @@ static void f_GetPhysicalDeviceFeatures2(VkPhysicalDevice d, VkPhysicalDeviceFea
     (void)d; R(vkGetPhysicalDeviceFeatures2);
     VkBool32 *b = (VkBool32 *)&f->features; for (size_t i = 0; i < sizeof f->features / sizeof *b; i++) b[i] = VK_TRUE;
     for (VkBaseOutStructure *s = (VkBaseOutStructure *)f->pNext; s; s = s->pNext) {
+        if (s->sType == FK_ST_FAULT_FEATURES) { ((fk_fault_features *)s)->deviceFault = (s_offer & (FK_OFFER_FAULT | FK_OFFER_FEATURELESS)) == FK_OFFER_FAULT; continue; }
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES) {
+            ((VkPhysicalDeviceBufferDeviceAddressFeatures *)s)->bufferDeviceAddress = (s_offer & FK_OFFER_ADDRESS) != 0;
+            continue;
+        }
         const size_t sz = feature_size(s->sType);
         if (!sz) { fprintf(stderr, "fakevk: features2 chain sType %d not modelled (left zero)\n", (int)s->sType); continue; }
         VkBool32 *w = (VkBool32 *)((char *)s + sizeof(VkBaseOutStructure));
@@ -119,6 +158,7 @@ static void f_GetPhysicalDeviceMemoryProperties(VkPhysicalDevice d, VkPhysicalDe
     p->memoryTypes[0] = (VkMemoryType){ VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0 };
     p->memoryTypes[1] = (VkMemoryType){ VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 1 };
     p->memoryTypes[2] = (VkMemoryType){ VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0 };
+    if (s_offer & FK_OFFER_OWN) p->memoryTypes[1].propertyFlags |= VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 }
 static void f_GetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice d, uint32_t *n, VkQueueFamilyProperties *p)
 {
@@ -126,12 +166,14 @@ static void f_GetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice d, uint32_
     if (p && *n) p[0] = (VkQueueFamilyProperties){ VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT, 1, 64, { 1, 1, 1 } };
     *n = 1;
 }
-static const char *const k_dev_ext[] = { "VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait" };
 static VkResult f_EnumerateDeviceExtensionProperties(VkPhysicalDevice d, const char *l, uint32_t *n, VkExtensionProperties *p)
 {
     (void)d; (void)l; R(vkEnumerateDeviceExtensionProperties);
-    const uint32_t k = 3;
-    if (p) for (uint32_t i = 0; i < k && i < *n; i++) { memset(&p[i], 0, sizeof p[i]); snprintf(p[i].extensionName, sizeof p[i].extensionName, "%s", k_dev_ext[i]); p[i].specVersion = 1; }
+    const char *ext[5] = { "VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait" };
+    uint32_t k = 3;
+    if (s_offer & FK_OFFER_MARKER) ext[k++] = "VK_AMD_buffer_marker";
+    if (s_offer & FK_OFFER_FAULT) ext[k++] = "VK_EXT_device_fault";
+    if (p) for (uint32_t i = 0; i < k && i < *n; i++) { memset(&p[i], 0, sizeof p[i]); snprintf(p[i].extensionName, sizeof p[i].extensionName, "%s", ext[i]); p[i].specVersion = 1; }
     if (!p || *n >= k) *n = k;
     return VK_SUCCESS;
 }
@@ -151,8 +193,23 @@ static void f_DestroySurfaceKHR(VkInstance i, VkSurfaceKHR s, const VkAllocation
 
 /* ---- device ---- */
 static VkResult f_CreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *o)
-{ (void)p; (void)ci; (void)a; R(vkCreateDevice); *o = (VkDevice)&g_dev; return VK_SUCCESS; }
-static void f_DestroyDevice(VkDevice d, const VkAllocationCallbacks *a) { (void)d; (void)a; R(vkDestroyDevice); }
+{
+    (void)p; (void)a; R(vkCreateDevice);
+    unsigned on = 0;
+    for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
+        if (!strcmp(ci->ppEnabledExtensionNames[i], "VK_AMD_buffer_marker")) on |= FK_OFFER_MARKER;
+        if (!strcmp(ci->ppEnabledExtensionNames[i], "VK_EXT_device_fault")) on |= FK_OFFER_FAULT;
+    }
+    for (const VkBaseInStructure *s = ci->pNext; s; s = s->pNext)
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES) on |= FK_OFFER_ADDRESS;
+    if (on && (s_offer & FK_OFFER_REFUSE)) return VK_ERROR_INITIALIZATION_FAILED;
+    s_enabled = on;
+    *o = (VkDevice)&g_dev;
+    return VK_SUCCESS;
+}
+static void f_DestroyDevice(VkDevice d, const VkAllocationCallbacks *a) { (void)d; (void)a; R(vkDestroyDevice); s_devices_destroyed++; }
+static PFN_vkVoidFunction f_GetDeviceProcAddr(VkDevice d, const char *n)
+{ (void)d; R(vkGetDeviceProcAddr); return !strcmp(n, "vkGetDeviceFaultInfoEXT") ? (PFN_vkVoidFunction)(void (*)(void))f_GetDeviceFaultInfoEXT : NULL; }
 static void f_GetDeviceQueue(VkDevice d, uint32_t f, uint32_t i, VkQueue *q) { (void)d; (void)f; (void)i; R(vkGetDeviceQueue); *q = (VkQueue)&g_queue; }
 
 /* Generic create/destroy of non-dispatchable handles. */
@@ -161,7 +218,6 @@ static void f_GetDeviceQueue(VkDevice d, uint32_t f, uint32_t i, VkQueue *q) { (
     { (void)d; (void)ci; (void)a; R(vk##fn); *o = NH(T); return VK_SUCCESS; }
 #define DESTROY(fn, T) \
     static void f_##fn(VkDevice d, T h, const VkAllocationCallbacks *a) { (void)d; (void)h; (void)a; R(vk##fn); }
-CREATE(CreateBuffer, VkBufferCreateInfo, VkBuffer)               DESTROY(DestroyBuffer, VkBuffer)
 CREATE(CreateImageView, VkImageViewCreateInfo, VkImageView)      DESTROY(DestroyImageView, VkImageView)
 CREATE(CreateCommandPool, VkCommandPoolCreateInfo, VkCommandPool) DESTROY(DestroyCommandPool, VkCommandPool)
 CREATE(CreateDescriptorPool, VkDescriptorPoolCreateInfo, VkDescriptorPool) DESTROY(DestroyDescriptorPool, VkDescriptorPool)
@@ -169,24 +225,64 @@ CREATE(CreateDescriptorSetLayout, VkDescriptorSetLayoutCreateInfo, VkDescriptorS
 CREATE(CreateFramebuffer, VkFramebufferCreateInfo, VkFramebuffer) DESTROY(DestroyFramebuffer, VkFramebuffer)
 CREATE(CreatePipelineCache, VkPipelineCacheCreateInfo, VkPipelineCache) DESTROY(DestroyPipelineCache, VkPipelineCache)
 CREATE(CreatePipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineLayout) DESTROY(DestroyPipelineLayout, VkPipelineLayout)
-CREATE(CreateQueryPool, VkQueryPoolCreateInfo, VkQueryPool)      DESTROY(DestroyQueryPool, VkQueryPool)
 CREATE(CreateRenderPass, VkRenderPassCreateInfo, VkRenderPass)   DESTROY(DestroyRenderPass, VkRenderPass)
 CREATE(CreateSampler, VkSamplerCreateInfo, VkSampler)            DESTROY(DestroySampler, VkSampler)
 CREATE(CreateShaderModule, VkShaderModuleCreateInfo, VkShaderModule) DESTROY(DestroyShaderModule, VkShaderModule)
 DESTROY(DestroyPipeline, VkPipeline)
-/* Memory: host backing allocated at map. */
-typedef struct fmem { VkDeviceSize size; void *host; } fmem;
+/* Memory: host backing allocated at map, a device address of its own. */
+typedef struct fmem { VkDeviceSize size; void *host; uint64_t address; } fmem;
+static uint64_t s_mem_top = 0x100000000ull;
+/** A buffer: its size and the memory it is bound to. The live ones and the last destroyed are listed. */
+typedef struct fk_buf { struct fk_buf *next; VkDeviceSize size; fmem *mem; VkDeviceSize off; } fk_buf;
+static fk_buf *s_bufs, s_buf_gone;
+static uint64_t buf_address(const fk_buf *b) { return b->mem ? b->mem->address + b->off : 0; }
+static uint64_t s_gone_address;
+static VkResult f_CreateBuffer(VkDevice d, const VkBufferCreateInfo *ci, const VkAllocationCallbacks *a, VkBuffer *o)
+{
+    (void)d; (void)a; R(vkCreateBuffer);
+    fk_buf *b = calloc(1, sizeof *b);
+    b->size = ci->size; b->next = s_bufs; s_bufs = b;
+    *o = (VkBuffer)(uintptr_t)b;
+    return VK_SUCCESS;
+}
+static void f_DestroyBuffer(VkDevice d, VkBuffer h, const VkAllocationCallbacks *a)
+{
+    (void)d; (void)a; R(vkDestroyBuffer);
+    for (fk_buf **p = &s_bufs; *p; p = &(*p)->next)
+        if (*p == (fk_buf *)(uintptr_t)h) { fk_buf *b = *p; *p = b->next; s_buf_gone = *b; s_gone_address = buf_address(b); free(b); return; }
+}
+uint64_t fakevk_buffer_address(uint64_t size, int freed)
+{
+    if (freed) return s_buf_gone.size == size ? s_gone_address : 0;
+    for (const fk_buf *b = s_bufs; b; b = b->next) if (b->size == size) return buf_address(b);
+    return 0;
+}
+static VkDeviceAddress f_GetBufferDeviceAddress(VkDevice d, const VkBufferDeviceAddressInfo *i)
+{ (void)d; R(vkGetBufferDeviceAddress); return buf_address((const fk_buf *)(uintptr_t)i->buffer); }
+/** A timestamp pool. */
+typedef struct fk_qpool { uint32_t n; uint64_t *val; unsigned char *have; } fk_qpool;
+static VkResult f_CreateQueryPool(VkDevice d, const VkQueryPoolCreateInfo *ci, const VkAllocationCallbacks *a, VkQueryPool *o)
+{
+    (void)d; (void)a; R(vkCreateQueryPool);
+    fk_qpool *q = calloc(1, sizeof *q);
+    q->n = ci->queryCount; q->val = calloc(q->n, sizeof *q->val); q->have = calloc(q->n, 1);
+    *o = (VkQueryPool)(uintptr_t)q;
+    return VK_SUCCESS;
+}
+static void f_DestroyQueryPool(VkDevice d, VkQueryPool h, const VkAllocationCallbacks *a)
+{ (void)d; (void)a; R(vkDestroyQueryPool); fk_qpool *q = (fk_qpool *)(uintptr_t)h; if (q) { free(q->val); free(q->have); free(q); } }
 static VkResult f_AllocateMemory(VkDevice d, const VkMemoryAllocateInfo *ai, const VkAllocationCallbacks *a, VkDeviceMemory *o)
-{ (void)d; (void)a; R(vkAllocateMemory); fmem *m = calloc(1, sizeof *m); m->size = ai->allocationSize; *o = (VkDeviceMemory)(uintptr_t)m; return VK_SUCCESS; }
+{ (void)d; (void)a; R(vkAllocateMemory); fmem *m = calloc(1, sizeof *m); m->size = ai->allocationSize; m->address = s_mem_top; s_mem_top += ((m->size + 0xffff) & ~0xffffull) + 0x10000; *o = (VkDeviceMemory)(uintptr_t)m; return VK_SUCCESS; }
 static void f_FreeMemory(VkDevice d, VkDeviceMemory mem, const VkAllocationCallbacks *a)
 { (void)d; (void)a; R(vkFreeMemory); fmem *m = (fmem *)(uintptr_t)mem; if (m) { free(m->host); free(m); } }
 static VkResult f_MapMemory(VkDevice d, VkDeviceMemory mem, VkDeviceSize off, VkDeviceSize sz, VkMemoryMapFlags fl, void **pp)
 { (void)d; (void)sz; (void)fl; R(vkMapMemory); fmem *m = (fmem *)(uintptr_t)mem; if (!m->host) m->host = calloc(1, (size_t)m->size); *pp = (char *)m->host + off; return m->host ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY; }
 static void f_UnmapMemory(VkDevice d, VkDeviceMemory mem) { (void)d; (void)mem; R(vkUnmapMemory); }
-static VkResult f_BindBufferMemory(VkDevice d, VkBuffer b, VkDeviceMemory m, VkDeviceSize o) { (void)d; (void)b; (void)m; (void)o; R(vkBindBufferMemory); return VK_SUCCESS; }
+static VkResult f_BindBufferMemory(VkDevice d, VkBuffer h, VkDeviceMemory m, VkDeviceSize o)
+{ (void)d; R(vkBindBufferMemory); fk_buf *b = (fk_buf *)(uintptr_t)h; b->mem = (fmem *)(uintptr_t)m; b->off = o; return VK_SUCCESS; }
 static VkResult f_BindImageMemory(VkDevice d, VkImage b, VkDeviceMemory m, VkDeviceSize o) { (void)d; (void)b; (void)m; (void)o; R(vkBindImageMemory); return VK_SUCCESS; }
 static void f_GetBufferMemoryRequirements(VkDevice d, VkBuffer b, VkMemoryRequirements *r)
-{ (void)d; (void)b; R(vkGetBufferMemoryRequirements); r->size = 1 << 16; r->alignment = 256; r->memoryTypeBits = 0x7; }
+{ (void)d; R(vkGetBufferMemoryRequirements); r->size = ((const fk_buf *)(uintptr_t)b)->size; r->alignment = 256; r->memoryTypeBits = 0x7; }
 /* Descriptor sets and pipelines. */
 static VkResult f_AllocateDescriptorSets(VkDevice d, const VkDescriptorSetAllocateInfo *ai, VkDescriptorSet *o)
 { (void)d; R(vkAllocateDescriptorSets); for (uint32_t i = 0; i < ai->descriptorSetCount; i++) o[i] = NH(VkDescriptorSet); return VK_SUCCESS; }
@@ -197,8 +293,20 @@ static VkResult f_CreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_
 static VkResult f_CreateComputePipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *o)
 { (void)d; (void)c; (void)ci; (void)a; R(vkCreateComputePipelines); for (uint32_t i = 0; i < n; i++) o[i] = NH(VkPipeline); return VK_SUCCESS; }
 static VkResult f_GetPipelineCacheData(VkDevice d, VkPipelineCache c, size_t *n, void *p) { (void)d; (void)c; (void)p; R(vkGetPipelineCacheData); *n = 0; return VK_SUCCESS; }
-static VkResult f_GetQueryPoolResults(VkDevice d, VkQueryPool q, uint32_t f, uint32_t n, size_t sz, void *p, VkDeviceSize st, VkQueryResultFlags fl)
-{ (void)d; (void)q; (void)f; (void)n; (void)st; (void)fl; R(vkGetQueryPoolResults); memset(p, 0, sz); return VK_SUCCESS; }
+static VkResult f_GetQueryPoolResults(VkDevice d, VkQueryPool h, uint32_t f, uint32_t n, size_t sz, void *p, VkDeviceSize st, VkQueryResultFlags fl)
+{
+    (void)d; R(vkGetQueryPoolResults);
+    const fk_qpool *q = (const fk_qpool *)(uintptr_t)h;
+    VkResult r = VK_SUCCESS;
+    memset(p, 0, sz);
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t *o = (uint64_t *)((char *)p + i * st);
+        if (q->have[f + i]) o[0] = q->val[f + i];
+        else r = VK_NOT_READY;
+        if (fl & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) o[1] = q->have[f + i];
+    }
+    return r;
+}
 
 /* Commands: no-ops. */
 static void f_CmdBeginRenderPass(VkCommandBuffer c, const VkRenderPassBeginInfo *b, VkSubpassContents s) { (void)c; (void)b; (void)s; R(vkCmdBeginRenderPass); }
@@ -214,14 +322,10 @@ static void f_CmdCopyImageToBuffer(VkCommandBuffer c, VkImage s, VkImageLayout l
 static void f_CmdDispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) { (void)c; (void)x; (void)y; (void)z; R(vkCmdDispatch); }
 static void f_CmdDraw(VkCommandBuffer c, uint32_t a, uint32_t b, uint32_t d, uint32_t e) { (void)c; (void)a; (void)b; (void)d; (void)e; R(vkCmdDraw); }
 static void f_CmdFillBuffer(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, VkDeviceSize s, uint32_t d) { (void)c; (void)b; (void)o; (void)s; (void)d; R(vkCmdFillBuffer); }
-static void f_CmdPipelineBarrier(VkCommandBuffer c, VkPipelineStageFlags s, VkPipelineStageFlags d, VkDependencyFlags f, uint32_t a, const VkMemoryBarrier *b, uint32_t e, const VkBufferMemoryBarrier *g, uint32_t h, const VkImageMemoryBarrier *i)
-{ (void)c; (void)s; (void)d; (void)f; (void)a; (void)b; (void)e; (void)g; (void)h; (void)i; R(vkCmdPipelineBarrier); }
 static void f_CmdPushConstants(VkCommandBuffer c, VkPipelineLayout l, VkShaderStageFlags s, uint32_t o, uint32_t n, const void *v) { (void)c; (void)l; (void)s; (void)o; (void)n; (void)v; R(vkCmdPushConstants); }
-static void f_CmdResetQueryPool(VkCommandBuffer c, VkQueryPool q, uint32_t f, uint32_t n) { (void)c; (void)q; (void)f; (void)n; R(vkCmdResetQueryPool); }
 static void f_CmdSetDepthBias(VkCommandBuffer c, float a, float b, float d) { (void)c; (void)a; (void)b; (void)d; R(vkCmdSetDepthBias); }
 static void f_CmdSetScissor(VkCommandBuffer c, uint32_t f, uint32_t n, const VkRect2D *r) { (void)c; (void)f; (void)n; (void)r; R(vkCmdSetScissor); }
 static void f_CmdSetViewport(VkCommandBuffer c, uint32_t f, uint32_t n, const VkViewport *v) { (void)c; (void)f; (void)n; (void)v; R(vkCmdSetViewport); }
-static void f_CmdWriteTimestamp(VkCommandBuffer c, VkPipelineStageFlagBits s, VkQueryPool q, uint32_t i) { (void)c; (void)s; (void)q; (void)i; R(vkCmdWriteTimestamp); }
 
 /* ---- the device model ---- */
 
@@ -257,8 +361,10 @@ typedef struct fk_sc {
 } fk_sc;
 /** One recorded blit. */
 typedef struct fk_blit { fk_image *src, *dst; uint32_t val; int from_src; } fk_blit;
-/** A command buffer: the blits it records. */
-typedef struct fk_cb { fk_blit blit[FK_CB_BLITS]; int nblit; } fk_cb;
+/** One recorded write of the progress model: a query reset, a timestamp, or a marker into a buffer. */
+typedef struct fk_op { fk_qpool *q; uint32_t first, n; const fk_buf *buf; VkDeviceSize off; uint32_t value; } fk_op;
+/** A command buffer: the blits and the progress writes it records. */
+typedef struct fk_cb { fk_blit blit[FK_CB_BLITS]; int nblit; fk_op *op; uint32_t nop, cap; uint32_t shown; /* writes a transfer-to-host barrier follows */ } fk_cb;
 /** A queue submission. */
 struct fk_sub { uint64_t seq; int64_t done_at; int complete; fk_fence *fence; fk_sem *sig[4]; int nsig; };
 /** A scheduled flip. */
@@ -267,7 +373,9 @@ typedef struct fk_flip { fk_sc *sc; uint32_t idx; uint64_t id; } fk_flip;
 static fakevk_domain s_dom = { .gpu_ns = { 200000 }, .n_gpu = 1, .vblank_ns = 2083333 };
 static fakevk_hooks s_hooks;
 static int s_win_w = 1280, s_win_h = 720;
-static int s_lost;
+static long s_gpu_left = -1;   /* timestamps and markers the GPU still writes; negative: no stop */
+static int s_stop_fences;      /* submissions past the stop still complete */
+static uint64_t s_stamp;       /* the last timestamp written */
 static int s_queue_inside = -1;
 static uint64_t s_sub_seq;
 static int64_t s_last_done;
@@ -436,10 +544,66 @@ static void sub_complete(void *p)
         if (sb->sig[i]->pending == sb) { sb->sig[i]->pending = NULL; sb->sig[i]->signaled = 1; }
 }
 
-/** @brief Apply a command buffer's blits in record order: each destination takes its source's content.
+void fakevk_gpu_stop(long ops, int fences) { s_gpu_left = ops; s_stop_fences = fences; }
+
+/** @brief Append one progress write to a command buffer.
+ * @param c The command buffer.
+ * @param op The write. */
+static void cb_op(VkCommandBuffer c, fk_op op)
+{
+    fk_cb *cb = (fk_cb *)c;
+    if (cb->nop == cb->cap) {
+        const uint32_t cap = cb->cap ? cb->cap * 2 : 64;
+        fk_op *grown = realloc(cb->op, cap * sizeof *grown);
+        if (!grown) abort();
+        cb->op = grown;
+        cb->cap = cap;
+    }
+    cb->op[cb->nop++] = op;
+}
+static void f_CmdResetQueryPool(VkCommandBuffer c, VkQueryPool q, uint32_t f, uint32_t n)
+{ R(vkCmdResetQueryPool); cb_op(c, (fk_op){ .q = (fk_qpool *)(uintptr_t)q, .first = f, .n = n }); }
+static void f_CmdWriteTimestamp(VkCommandBuffer c, VkPipelineStageFlagBits s, VkQueryPool q, uint32_t i)
+{ (void)s; R(vkCmdWriteTimestamp); cb_op(c, (fk_op){ .q = (fk_qpool *)(uintptr_t)q, .first = i }); }
+static void f_CmdWriteBufferMarkerAMD(VkCommandBuffer c, VkPipelineStageFlagBits s, VkBuffer b, VkDeviceSize o, uint32_t v)
+{ (void)s; R(vkCmdWriteBufferMarkerAMD); cb_op(c, (fk_op){ .buf = (const fk_buf *)(uintptr_t)b, .off = o, .value = v }); }
+
+static void f_CmdPipelineBarrier(VkCommandBuffer c, VkPipelineStageFlags s, VkPipelineStageFlags d, VkDependencyFlags f, uint32_t a, const VkMemoryBarrier *b, uint32_t e, const VkBufferMemoryBarrier *g, uint32_t h, const VkImageMemoryBarrier *i)
+{
+    (void)f; (void)e; (void)g; (void)h; (void)i; R(vkCmdPipelineBarrier);
+    for (uint32_t k = 0; k < a; k++)
+        if ((s & VK_PIPELINE_STAGE_TRANSFER_BIT) && (d & VK_PIPELINE_STAGE_HOST_BIT) &&
+            (b[k].srcAccessMask & VK_ACCESS_TRANSFER_WRITE_BIT) && (b[k].dstAccessMask & VK_ACCESS_HOST_READ_BIT))
+            ((fk_cb *)c)->shown = ((fk_cb *)c)->nop;
+}
+
+/** @brief Abort when a submitted command buffer holds a marker no transfer-to-host barrier follows.
+ * @param cb The command buffer. */
+static void marks_shown_check(const fk_cb *cb)
+{
+    for (uint32_t i = cb->shown; i < cb->nop; i++)
+        if (cb->op[i].buf) { fprintf(stderr, "fakevk: a buffer marker with no transfer-to-host barrier after it\n"); abort(); }
+}
+
+/** @brief Run a command buffer's progress writes in record order, up to where the GPU stops.
+ * @param cb The command buffer. */
+static void ops_execute(const fk_cb *cb)
+{
+    for (uint32_t i = 0; i < cb->nop && s_gpu_left != 0; i++) {
+        const fk_op *o = &cb->op[i];
+        if (o->n) { memset(o->q->have + o->first, 0, o->n); continue; }
+        if (o->buf) *(uint32_t *)((char *)o->buf->mem->host + o->buf->off + o->off) = o->value;
+        else { o->q->val[o->first] = ++s_stamp; o->q->have[o->first] = 1; }
+        if (s_gpu_left > 0) s_gpu_left--;
+    }
+}
+
+/** @brief Apply a command buffer's progress writes, then its blits in record order: each destination takes its source's content.
  * @param cb The command buffer. */
 static void cb_execute(const fk_cb *cb)
 {
+    marks_shown_check(cb);
+    ops_execute(cb);
     for (int i = 0; i < cb->nblit; i++) {
         const fk_blit *b = &cb->blit[i];
         b->dst->content = b->from_src ? b->src->content : b->val;
@@ -561,9 +725,9 @@ static VkResult f_AllocateCommandBuffers(VkDevice d, const VkCommandBufferAlloca
     return VK_SUCCESS;
 }
 static void f_FreeCommandBuffers(VkDevice d, VkCommandPool p, uint32_t n, const VkCommandBuffer *c) { (void)d; (void)p; (void)n; (void)c; R(vkFreeCommandBuffers); }
-static VkResult f_BeginCommandBuffer(VkCommandBuffer c, const VkCommandBufferBeginInfo *b) { (void)b; R(vkBeginCommandBuffer); ((fk_cb *)c)->nblit = 0; return VK_SUCCESS; }
+static VkResult f_BeginCommandBuffer(VkCommandBuffer c, const VkCommandBufferBeginInfo *b) { (void)b; R(vkBeginCommandBuffer); ((fk_cb *)c)->nblit = 0; ((fk_cb *)c)->nop = 0; ((fk_cb *)c)->shown = 0; return VK_SUCCESS; }
 static VkResult f_EndCommandBuffer(VkCommandBuffer c) { (void)c; R(vkEndCommandBuffer); return VK_SUCCESS; }
-static VkResult f_ResetCommandBuffer(VkCommandBuffer c, VkCommandBufferResetFlags f) { (void)f; R(vkResetCommandBuffer); ((fk_cb *)c)->nblit = 0; return VK_SUCCESS; }
+static VkResult f_ResetCommandBuffer(VkCommandBuffer c, VkCommandBufferResetFlags f) { (void)f; R(vkResetCommandBuffer); ((fk_cb *)c)->nblit = 0; ((fk_cb *)c)->nop = 0; ((fk_cb *)c)->shown = 0; return VK_SUCCESS; }
 static void f_CmdBlitImage(VkCommandBuffer c, VkImage s, VkImageLayout sl, VkImage d, VkImageLayout dl, uint32_t n, const VkImageBlit *r, VkFilter f)
 {
     (void)sl; (void)dl; (void)n; (void)r; (void)f; R(vkCmdBlitImage);
@@ -614,7 +778,8 @@ static VkResult f_QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *si, VkF
     for (uint32_t i = 0; i < n; i++) submit_batch(sb, &si[i], act);
     if (fe) { fe->pending = sb; sb->fence = fe; }
     s_last_sub = sb;
-    if (!act || sb->done_at <= now) sub_complete(sb);
+    if (s_gpu_left == 0 && !s_stop_fences) { /* the GPU stopped in it: nothing it signals comes */ }
+    else if (!act || sb->done_at <= now) sub_complete(sb);
     else sched_at(sb->done_at, sub_complete, sb);
     fk_end(&c, NULL);
     return VK_SUCCESS;
@@ -627,6 +792,7 @@ static int pred_idle(void *p) { (void)p; return s_last_sub == NULL || s_last_sub
 static VkResult f_DeviceWaitIdle(VkDevice d)
 {
     (void)d; R(vkDeviceWaitIdle);
+    if (s_hang) { fprintf(stderr, "fakevk: vkDeviceWaitIdle never returns\n"); abort(); }
     fk_call c;
     fk_begin(&c, "vkDeviceWaitIdle", &s_queue_inside, NULL, &g_dev, RA);
     if (!s_lost && !pred_idle(NULL) && sched_active()) sched_wait_pred(pred_idle, NULL, -1, &g_dev, RA);
@@ -903,6 +1069,7 @@ VkResult volkInitialize(void)
     M(EnumerateDeviceExtensionProperties) M(EnumerateDeviceLayerProperties)
     M(GetPhysicalDeviceSurfaceSupportKHR) M(GetPhysicalDeviceSurfaceCapabilitiesKHR)
     M(GetPhysicalDeviceSurfaceFormatsKHR) M(GetPhysicalDeviceSurfacePresentModesKHR) M(DestroySurfaceKHR)
+    M(GetDeviceProcAddr) M(GetBufferDeviceAddress) M(CmdWriteBufferMarkerAMD)
     M(CreateDevice) M(DestroyDevice) M(GetDeviceQueue) M(DeviceWaitIdle) M(QueueWaitIdle)
     M(CreateBuffer) M(DestroyBuffer) M(CreateImageView) M(DestroyImageView) M(CreateCommandPool) M(DestroyCommandPool)
     M(CreateDescriptorPool) M(DestroyDescriptorPool) M(CreateDescriptorSetLayout) M(DestroyDescriptorSetLayout)

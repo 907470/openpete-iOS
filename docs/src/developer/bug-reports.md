@@ -705,6 +705,43 @@ A bundle comes from another machine and is read as untrusted input.
   the home directory, user name and host name in text members only;
   `redaction.flagged` names each other member that holds one.
 
+## A lost graphics device
+
+`grep 'loss:'` over `log.txt` or, after a restart, `log-prev.txt` gives the
+report `core/rhi/rhi_loss.c` writes when a Vulkan call reports the device
+lost; `info` does not print it, since its lines carry no level.
+
+- `slot N (frame, serial S): ... begun and not completed: A B; next: C`: one
+  line a submission. The GPU had reached zones A and B and finished
+  neither, and had not reached C. Zones are the ones of
+  `rhi_gpu_zone_begin`; slots 0 and 1 are frames in flight, the rest the
+  present thread's steps. The GPU can stop in a later zone than the one
+  whose read faulted. A line with `its fence signalled with zones not
+  complete` is a submission whose slot was recorded again before any call
+  reported the loss: read it first.
+- `address 0x... (exact to 0x... B)`: the driver's fault record, then the
+  buffers and images it lies in, live or freed, and the nearest on each
+  side. `just below its start modulo 2^32` names a buffer read through a
+  32-bit offset that went below zero, with that offset; a smaller one is
+  likelier. Serials count recordings, so `freed at serial` against the
+  slots' serials says how long ago a range was freed.
+
+| Device offers | The report holds |
+|---|---|
+| `VK_EXT_device_fault` with its feature, and `VK_AMD_buffer_marker` | the zones, from marks the GPU writes to host memory |
+| anything less, or no mark buffer | the zones, from the timestamps `OPENPETE_BUGREPORT_GPU` arms; frames only |
+| `VK_EXT_device_fault` | the driver's description, addresses and vendor records |
+| `bufferDeviceAddress` beside it (Vulkan 1.2) | the buffers and images of an address |
+
+The marker extension is left off on a device without the fault feature: Mesa's
+Intel driver is one, and there each mark is a full pipeline stall with a cache
+flush, which a timestamp is not.
+
+The driver is asked on a thread of its own for two seconds at most, then
+the run closes without its answer; the marks are in the log before it is
+asked. A driver that did not answer is given five more seconds for the
+renderer's teardown, after which the process ends with status 1.
+
 ## Release archive
 
 `scripts/package-dist.sh` (outside a container) and
@@ -737,6 +774,7 @@ that file alone; an artifact with no `EXE-SHA256SUMS` line is not found.
 | `OPENPETE_BUGREPORT_THUMBS=0` | turn the thumbnail ring off (default `1`): 20 thumbnails in a 320x180 box, one per 250 ms of present clock |
 | `OPENPETE_BUGREPORT_SUBTICK=0` | turn the sub-tick present ring off (default `1`); the bundle then holds no `subtick.bin` |
 | `OPENPETE_BUGREPORT_GPU=0` | disarm the GPU timestamp zones and the GPU_FRAME record per rendered frame (default: armed on a GPU, off on a CPU Vulkan device; `1` arms them anywhere); read at device creation. `OPENPETE_GPU_TIMERS=1` arms the same zones and also prints the `[gpu-pass]` line |
+| `OPENPETE_GPU_MARKS=0` | no device-loss marks and no buffer addresses, so a `loss:` report holds the zone timestamps alone (default: on, off on a CPU Vulkan device; `1` arms them anywhere); read at device creation |
 | `OPENPETE_PACE_RING=0` | no pace ring and no coarse ring; the bundle then holds neither `pace.oppl` nor `pace-coarse.bin`, and no TICK_SPLIT, EAGER_PLAN or GPU_FRAME record is made unless `--pace-log` is open |
 | `OPENPETE_BUGREPORT_REPLAY_DIR`, `OPENPETE_BUGREPORT_REPLAY_SITE_WAIT`, `OPENPETE_BUGREPORT_REPLAY_WINDOWED` | the replay's scratch directory, park-wait cap (above), and a set value runs the replay in a window instead of headless |
 | `OPENPETE_BUGREPORT_REPLAY_ENV=A,B=V,...` | instrument variables the replay keeps: `NAME` keeps the developer's value, `NAME=VALUE` sets one; set after `env.txt`, each printed as `env kept`. Refused (exit 64): a name outside `OPENPETE_*`, a harness trigger the replay drops, an unset name, and a variable whose consumer writes guest RAM, feeds the pad or the CD timing, or loads mods (`OPENPETE_PLAYER_POSE`, `OPENPETE_FREECAM*`, `OPENPETE_CAMLOCK*`, `OPENPETE_CUSTOM_WARP`, `OPENPETE_CUSTOM_MODE`, `OPENPETE_SKIP_*`, `OPENPETE_LOAD_DELAY`, `OPENPETE_INPUT_*`, `OPENPETE_SYNTH_PADS`, `OPENPETE_MOUSE*`, `OPENPETE_DEVUI_INJECT_MOUSE`, `OPENPETE_REWIND_*`, `OPENPETE_MODS`, `OPENPETE_MODS_DIR`, `OPENPETE_MOD_CHANNEL_MASK`, `OPENPETE_MOD_HOT_RELOAD`, the `*_POKE` fault injectors, `OPENPETE_MODSAVE_FAULT_*`). A kept variable not on that list is unverified as neutral; the row and press-state compares report it if it is not |

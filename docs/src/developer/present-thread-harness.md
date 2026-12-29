@@ -101,6 +101,7 @@ Passing it fails the schedule as a livelock; it is never a truncation.
 | `present_sched_soak_exhaustive` | `slow` | the same run without the sample: every schedule under each scenario's bound, about 500,000; about ten CPU minutes |
 | `present_sched_soak` | `slow` | PCT over every scenario, 10 minutes, one worker per job, base seed from the date |
 | `present_sched_tsan` | `slow` | the race-detector build: PCT over every scenario for 60 s under ThreadSanitizer, then the control `engage_unlocked`, which must report its race |
+| `rhi_loss_test` | `unit` | no schedule: the GPU loss report (`core/rhi/rhi_loss.c`) over the same fake device, a process per case: a loss noticed by each call that can notice one, each set of extensions, a driver that never answers, and fault addresses (`loss_test.c`; a case's name as the argument prints its log) |
 | `sched_calibrate` | `unit` | the scheduler's calibration |
 | `sched_seams`, `sched_seams_selftest` | `fence` | the upkeep fence and its fixtures |
 

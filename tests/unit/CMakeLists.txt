@@ -85,6 +85,15 @@ target_include_directories(present_grace_test PRIVATE
 set_target_properties(present_grace_test PROPERTIES C_STANDARD 99)
 add_test(NAME present_grace_test COMMAND present_grace_test)
 
+# rhi_loss_read_test - rhi_loss_read.c alone. The buffers and images a GPU
+# fault address is named by (inside, freed, a wrapped 32-bit offset, nearest),
+# and which marks and timestamps of a recording landed.
+add_executable(rhi_loss_read_test rhi_loss_read_test.c
+    ${CMAKE_SOURCE_DIR}/core/rhi/rhi_loss_read.c)
+target_include_directories(rhi_loss_read_test PRIVATE ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(rhi_loss_read_test PROPERTIES C_STANDARD 11)
+add_test(NAME rhi_loss_read_test COMMAND rhi_loss_read_test)
+
 # moby_snap_rule_test - header-only. The sunk-pickup snap's side term and
 # depth rule on synthetic floors and walls: a double-sided floor keeps the
 # upper side from beneath, so the tip hides and the body is not pulled.

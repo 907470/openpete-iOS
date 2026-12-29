@@ -6806,10 +6806,16 @@ static void nr_ahead_end(rhi_device *dev)
     if (s_ahead.event) SDL_FlushEvent(s_ahead.event);
 }
 
+/* The time the renderer's teardown and all after it get when a lost device's
+ * driver did not answer the RHI's report, since it may hold any later call;
+ * a teardown the driver answers takes under a second. */
+#define NR_LOST_EXIT_MS 5000u
+
 /** @brief Tell the player the graphics device was lost, then request the clean shutdown.
  *
  * The RHI calls it once, on the first unrecoverable device loss; its own
- * lines before it name the call that reported the loss. */
+ * lines before it name the call that reported the loss and how far the GPU
+ * came. */
 static void nr_on_device_lost(void)
 {
     OPL_ERROR_F("native", "the graphics device stopped responding; closing %s",
@@ -21771,7 +21777,8 @@ static void shot_cycle(void)
 /** @brief Write every screenshot still queued at teardown and drop the requests no present served; after the last present.
  *
  * The device is waited idle when a copy is queued, so each queued copy is
- * written. */
+ * written, except after a loss whose driver never answered: the wait is then
+ * skipped (rhi_shot_drain) and those copies are given up. */
 static void shot_teardown(void)
 {
     if (!s_nr.enabled || !s_nr.dev) return;
@@ -25744,6 +25751,7 @@ void openpete_native_render_shutdown(void)
         openpete_subtick_view_report_writes();
     }
 
+    if (rhi_driver_stuck(s_nr.dev)) openpete_crash_exit_within(NR_LOST_EXIT_MS, "the lost graphics device's driver");
     if (!s_nr.enabled)
         return;
     OPL_INFO_F("native-feed", "captures=%llu fed=%llu tris=%llu headless=%d",

@@ -139,6 +139,12 @@ When the game hangs (its code runs on without waiting for the next
 `hang-trace.bin` and `hang-ram.bin` into the `logs` folder, beside
 `openpete.log`; attach both too, or the `-hang` zip, which holds them.
 
+When the graphics card stops responding
+([OP-E-GPU-LOST](troubleshooting.md#op-e-gpu-lost)), the end of
+`openpete.log` says what it was drawing and which memory it had read. A bug
+report made in the next run holds those lines; after later runs, attach the
+log file of the run that failed.
+
 A problem that appears only with mods installed should say which mods:
 retry with `--mods ""`<!-- id: flag:--mods --> (no mods) and report both
 results.

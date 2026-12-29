@@ -1928,7 +1928,6 @@ core/rhi/rhi_vulkan.c	-	s_fs_moby_truescope	static	-
 core/rhi/rhi_vulkan.c	-	s_fs_notex	static	-	
 core/rhi/rhi_vulkan.c	-	s_fs_slot_contest	static	atomic	1 storing function(s), none reads it
 core/rhi/rhi_vulkan.c	-	s_knob_source	static	-	
-core/rhi/rhi_vulkan.c	-	s_last_gpu_zone	static	-	
 core/rhi/rhi_vulkan.c	-	s_last_present_h	static	-	
 core/rhi/rhi_vulkan.c	-	s_last_present_image	static	-	
 core/rhi/rhi_vulkan.c	-	s_last_present_w	static	-	

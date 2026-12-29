@@ -3143,11 +3143,20 @@ static const knob_desc_t g_builtin_debug[] = {
         "call. Read at instance creation."),
     ENVROW_LATCHED("VK_FAULT", "Debug", "",
         "submit:N = the N-th fenced Vulkan queue submit (a frame or present "
-        "submit) returns device-lost without submitting, which drives the "
+        "submit) fails without submitting, which drives the "
         "device-lost shutdown on a working device. Read at the first "
         "submit."),
     ENVROW_DEVICE("GPU_TIMERS", "Debug", "0",
         "Per-pass GPU timestamp zones (query pools created at device init)."),
+    ENVROW_DEVICE("GPU_MARKS", "Debug", "1",
+        "When the graphics device is lost, log how far the GPU came and what "
+        "it had read: the passes begun and not completed, and the buffers "
+        "and images nearest the address the driver reports. 0 = off, 1 = a "
+        "mark at each pass's begin and end and the addresses of buffers and "
+        "images. Written to the log only. Off by default on a CPU Vulkan "
+        "device. The address needs VK_EXT_device_fault, the marks that and "
+        "VK_AMD_buffer_marker; without them the pass timestamps stand in. "
+        "Read at device creation."),
     ENVROW_LIVE("PHASE_TIMERS", "Debug", "0",
         "Once-per-second per-phase CPU us report (re-resolved per VBL)."),
     ENVROW_LIVE("MOD_TIMERS", "Debug", "0",

@@ -86,7 +86,8 @@ void rhi_set_present_mode_name(rhi_device *dev, const char *mode);
  * swapchain, the pipeline cache and the timer pools are created
  * (OPENPETE_VK_VALIDATION, OPENPETE_RHI_DEPTH_D24, OPENPETE_PRESENT_MODE,
  * OPENPETE_PRESENT_TIMING, OPENPETE_PACE_FLIP_LOG, OPENPETE_EAGER_LATTICE,
- * OPENPETE_PIPE_EXTS, OPENPETE_GPU_TIMERS, OPENPETE_RHI_BALLOON, OPENPETE_RHI_COMPUTE,
+ * OPENPETE_PIPE_EXTS, OPENPETE_GPU_TIMERS, OPENPETE_GPU_MARKS, OPENPETE_RHI_BALLOON,
+ * OPENPETE_RHI_COMPUTE,
  * OPENPETE_PIPELINE_CACHE_DIR, OPENPETE_PIPELINE_CACHE_COLD). Without a
  * lookup they are read with getenv. Process-global; call before rhi_create.
  * @param fn Returns a knob's value or NULL when unset; NULL restores getenv. */
@@ -563,13 +564,23 @@ void rhi_present_trace_arm(rhi_device *dev, const char *why);
 /** @brief Register the handler called when the device is lost.
  *
  * A loss is a VK_ERROR_DEVICE_LOST from a fence wait, swapchain acquire,
- * present or stage release, or a failed queue submit. rhi_signal_device_lost
- * logs the loss and the last GPU zone begun, then calls the handler once;
- * later reports are ignored. It lets the owning layer request a clean
- * shutdown while the RHI stays free of core-runtime symbols. The handler is
- * global, not per device.
+ * present, stage release or the idle wait of a swapchain rebuild, or a
+ * failed queue submit. rhi_signal_device_lost logs the loss and what the GPU
+ * had begun, completed and read (rhi_loss_report, which waits for the driver
+ * two seconds at most), then calls the handler once; later reports are
+ * ignored. It lets the owning layer request a clean shutdown while the RHI
+ * stays free of core-runtime symbols. The handler is global, not per device.
  * @param fn Handler, or NULL to clear it. */
 void rhi_set_device_lost_handler(void (*fn)(void));
+
+/** @brief Return whether a lost device's driver did not answer the loss report in time.
+ *
+ * A thread is then still inside the driver, and a later call into it may not
+ * return either: the shutdown needs a bound of its own, and rhi_destroy
+ * leaves the device to the process's end.
+ * @param dev Device, or NULL.
+ * @return true after such a loss. */
+bool rhi_driver_stuck(const rhi_device *dev);
 
 /** @brief Return the selected physical device's name.
  *
@@ -844,7 +855,9 @@ int  rhi_shot_free(rhi_device *dev);
 void rhi_shot_trim(rhi_device *dev);
 /** @brief Wait the device idle when a screenshot copy is queued, so rhi_shot_ready returns it without later frames.
  *
- * For teardown, after the last present. Display owner only.
+ * For teardown, after the last present. Does nothing after a loss whose
+ * driver never answered (rhi_driver_stuck): the wait might not return, and
+ * the copies stay queued. Display owner only.
  * @param dev Device, or NULL. */
 void rhi_shot_drain(rhi_device *dev);
 /** @brief Report whether screenshot buffers hold B,G,R,A rather than R,G,B,A.
@@ -3992,7 +4005,8 @@ void rhi_draw_instanced(rhi_device *dev, uint32_t vertex_count, uint32_t instanc
 uint32_t rhi_draw_calls(rhi_device *dev);
 
 /* ------------------------------------------------------------------ */
-/* GPU per-pass timestamp zones (env OPENPETE_GPU_TIMERS=1).
+/* GPU per-pass zones: timestamps (env OPENPETE_GPU_TIMERS=1), and the marks
+ * the device-loss report reads (OPENPETE_GPU_MARKS).
  *
  * Bracket a named unit of GPU work between begin_frame and end_frame:
  *
@@ -4012,8 +4026,8 @@ uint32_t rhi_draw_calls(rhi_device *dev);
  * rhi_gpu_frame_token tags the current frame with a caller id (e.g. the
  * present_index); rhi_gpu_results_token returns the tag of the harvested
  * (frame-lagged) results so the caller can attribute them to the right present.
- * All zone calls are no-ops when the env is unset or the queue lacks timestamp
- * support (one boot log line either way). */
+ * All zone calls are no-ops with the timers off, or on a queue without
+ * timestamp support, while the marks are off too (one boot log line either way). */
 #define RHI_GPU_ZONES_MAX 128
 typedef struct { const char *name; double us; double start_us; int depth; } rhi_gpu_zone_result;
 /** @brief Return whether GPU pass timestamp zones are active on the device.
@@ -4024,19 +4038,19 @@ typedef struct { const char *name; double us; double start_us; int depth; } rhi_
 int  rhi_gpu_timers_on(const rhi_device *dev);
 /** @brief Open a named GPU timestamp zone in the current frame slot.
  *
- * Writes a bottom-of-pipe timestamp for the zone's start and pushes the zone
- * on the nesting stack; the zone's depth is the stack depth before the push.
- * Does nothing when timers are off, outside an active frame, or when the slot
- * holds RHI_GPU_ZONES_MAX zones or the stack is that deep. The name is also
- * the device-lost suspect that rhi_signal_device_lost prints.
+ * Writes a bottom-of-pipe timestamp for the zone's start and a begin mark for
+ * the device-loss report, each where it is on, and pushes the zone on the
+ * nesting stack; the zone's depth is the stack depth before the push. Does
+ * nothing with both off, outside an active frame, or when the slot holds
+ * RHI_GPU_ZONES_MAX zones or the stack is that deep.
  * @param dev Device, or NULL.
  * @param name Zone label, stored by pointer; must outlive the harvest of the
  *             frame slot. */
 void rhi_gpu_zone_begin(rhi_device *dev, const char *name);
 /** @brief Close the innermost open GPU timestamp zone of the current frame slot.
  *
- * Writes the zone's end timestamp and pops the nesting stack. Does nothing
- * when timers are off, outside an active frame, or with no open zone. An end
+ * Writes the zone's end timestamp and mark and pops the nesting stack. Does
+ * nothing with both off, outside an active frame, or with no open zone. An end
  * whose begin was refused closes the enclosing zone instead.
  * @param dev Device, or NULL. */
 void rhi_gpu_zone_end(rhi_device *dev);

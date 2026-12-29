@@ -151,7 +151,8 @@ extern "C" {
     X(audio,     19)    \
     X(shotpng,   20)   \
     X(updcheck,  21)   \
-    X(modprep,   22)
+    X(modprep,   22)   \
+    X(gpuloss,   23)
 
 typedef struct OP_CAPABILITY_TYPE("role") op_role_cap { char unused; } op_role_cap_t;
 
@@ -234,6 +235,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:moby.c@F@on_draw_simple", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:moby.c@F@on_draw_specular", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:crash.c@F@dump_thread", "arg:CreateThread", "crashdump") /* thread-roles: the dump_thread thread entry binds crashdump */ \
+    ROW("c:crash.c@F@exit_limit_main", "arg:SDL_CreateThreadRuntime", "crashdump") /* thread-roles: the exit_limit_main thread entry binds crashdump */ \
     ROW("c:crash_demo_woah.c@F@woah_load_main", "arg:SDL_CreateThreadRuntime", "crashdemo") /* thread-roles: the woah_load_main thread entry binds crashdemo */ \
     ROW("c:disc_cache.c@F@loader_main", "arg:SDL_CreateThreadRuntime|direct:", "disc") /* thread-roles: the loader_main thread entry binds disc */ \
     ROW("c:dispatch.c@F@stall_monitor_main", "arg:SDL_CreateThreadRuntime", "stall") /* thread-roles: the stall_monitor_main thread entry binds stall */ \
@@ -259,6 +261,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:shadow_ground_test.c@F@run_cases", "direct:", "sim") /* thread-roles: the shadow ground's unit test stands in for the sim thread, which feeds the scene */ \
     ROW("c:knob_queue_test.c@F@drain_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the knob request queue's unit test stands in for the host loop's drain thread */ \
     ROW("c:record.c@F@rec_thread_main", "arg:SDL_CreateThreadRuntime", "record") /* thread-roles: the rec_thread_main thread entry binds record */ \
+    ROW("c:rhi_loss.c@F@ask_thread", "arg:SDL_CreateThreadRuntime", "gpuloss") /* thread-roles: the ask_thread thread entry binds gpuloss */ \
     ROW("c:rhi_vulkan.c@F@pcache_save_worker", "arg:SDL_CreateThreadRuntime|direct:", "pcache") /* thread-roles: the pcache_save_worker thread entry binds pcache */ \
     ROW("c:rhi_vulkan.c@F@pool_worker", "arg:SDL_CreateThreadRuntime", "compile") /* thread-roles: the pool_worker thread entry binds compile */ \
     ROW("c:rhi_vulkan.c@F@pool_worker_low", "arg:SDL_CreateThreadRuntime", "compile") /* thread-roles: the pool_worker_low thread entry binds compile */ \
@@ -437,6 +440,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
 #define OP_TSA_ACCESSOR_TABLE(ACCESSOR) \
     ACCESSOR("c:portal_sky_s23.c@F@psk_lock") /* thread-roles: acquires s_psk_lock through SDL_LockMutex */ \
     ACCESSOR("c:portal_sky_s23.c@F@psk_unlock") /* thread-roles: releases s_psk_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:rhi_loss.c@F@book_lock") /* thread-roles: acquires s_book_lock through SDL_LockMutex */ \
+    ACCESSOR("c:rhi_loss.c@F@book_unlock") /* thread-roles: releases s_book_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:disc_cache.c@F@dc_lock") /* thread-roles: acquires s_dc_lock through SDL_LockMutex */ \
     ACCESSOR("c:disc_cache.c@F@dc_unlock") /* thread-roles: releases s_dc_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:knob_request.c@F@kq_lock") /* thread-roles: acquires s_kq_lock through SDL_LockMutex */ \
