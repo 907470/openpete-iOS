@@ -98,6 +98,9 @@
 #include "game_layout.h"          /* game_layout: the engine RAM addresses this walk reads */
 #include "renderer/env_knob.h"
 #include "mod_vec.h"
+
+#define XXH_INLINE_ALL
+#include "xxhash.h"
 #if !defined(_WIN32)
 #include <sys/mman.h>
 #include <unistd.h>
@@ -12372,7 +12375,8 @@ static double   s_rim_rowmax = 1.0;   /* max ||M row||/4096 - world->view scale 
 
 typedef struct {
     uint32_t s;                       /* sector vaddr chunks were built from (0 = none) */
-    uint32_t decodeGen, texGen, vertGen, colHash;
+    uint32_t decodeGen, texGen, vertGen;
+    uint64_t colHash;                 /* tgpu_col_hash of the baked colours */
     uint32_t scrollGen;               /* tscache_t.scrollGen at the bake */
     uint8_t  bakeScrollVar;           /* the bake took a scroll base out of a V the next
                                        * scroll step does not keep (tgpu_vbase), or folded
@@ -13979,30 +13983,35 @@ static int tgpu_emit_face_split(tgpu_buf* buf, int arena, int ab, int with_var, 
                                 const tgpu_corner_t base[3], int tri2, const int n[3],
                                 const tgpu_corner_t rc[4], uint32_t* rec);
 
-/** @brief Hashes a sector's live colour arrays with FNV-1a, the liveness test for its baked colours.
+/** @brief Hashes a sector's live colour arrays with XXH3-64, the liveness test for its baked colours.
  *
  * Covers the LP colours and the HP near and far colours, read through
- * openpete_subtick_host_span. A range with no single host mapping (a record
- * running past the end of main RAM or of an imported blob) is read word by
- * word through rd, the read the bake (tgpu_bake_lp_face, tgpu_hp_face_cols)
- * and the walk (terrain_color) make for it, so every sector is hashable.
+ * openpete_subtick_host_span; each array's hash seeds the next one's. A
+ * range with no single host mapping (a record running past the end of main
+ * RAM or of an imported blob) is read word by word through rd, the read the
+ * bake (tgpu_bake_lp_face, tgpu_hp_face_cols) and the walk (terrain_color)
+ * make for it, so every sector is hashable and equal words hash equal on
+ * either path.
  * @param cpu The guest CPU state, read for an unmapped range.
  * @param SC The decoded sector.
  * @return The hash. */
-static uint32_t tgpu_col_hash(CPUState* cpu, const tscache_t* SC) {
-    uint32_t h = 2166136261u;
-    struct { uint32_t base; int bytes; } r[3] = {
-        { SC->lpColBase, SC->nLpC * 4 },
-        { SC->nearBase,  SC->nHpC * 4 },
-        { SC->farBase,   SC->nHpC * 4 },
+static uint64_t tgpu_col_hash(CPUState* cpu, const tscache_t* SC) {
+    const struct { uint32_t base; int words; } r[3] = {
+        { SC->lpColBase, SC->nLpC },
+        { SC->nearBase,  SC->nHpC },
+        { SC->farBase,   SC->nHpC },
     };
+    uint64_t h = 0;
     for (int i = 0; i < 3; i++) {
-        if (r[i].bytes <= 0) continue;
-        const uint8_t* p = (const uint8_t*)tn_host_span(r[i].base, (uint32_t)r[i].bytes);
-        for (int j = 0; j < r[i].bytes; j++) {
-            const uint32_t b = p ? p[j] : (rd(cpu, r[i].base + (uint32_t)(j & ~3)) >> (8 * (j & 3))) & 0xFFu;
-            h = (h ^ b) * 16777619u;
+        const int n = r[i].words;                   /* a sector header's byte field */
+        if (n <= 0) continue;
+        uint32_t w[256];
+        const void* p = tn_host_span(r[i].base, (uint32_t)n * 4u);
+        if (!p) {
+            for (int j = 0; j < n && j < 256; j++) w[j] = rd(cpu, r[i].base + (uint32_t)j * 4u);
+            p = w;
         }
+        h = XXH3_64bits_withSeed(p, (size_t)n * 4u, h);
     }
     return h;
 }
@@ -20238,7 +20247,7 @@ static int tgpu_ensure(CPUState* cpu, const tscache_t* SC, uint32_t hqTable,
     if (!dirty && !tgpu_roll_free(T) && T->lastColFrame != openpete_frame) {
         /* Colour liveness once per VBL (colours can only change per tick);
          * a roll-free bake (tgpu_roll_free) reads them from its table. */
-        const uint32_t h = tgpu_col_hash(cpu, SC);
+        const uint64_t h = tgpu_col_hash(cpu, SC);
         T->lastColFrame = openpete_frame;
         if (h != T->colHash) { dirty = 1; T->colHash = h; }
     }
