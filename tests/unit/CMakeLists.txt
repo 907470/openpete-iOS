@@ -3078,6 +3078,20 @@ set_target_properties(mod_modset_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_modset_test COMMAND mod_modset_test)
 set_tests_properties(mod_modset_test PROPERTIES LABELS "mods")
 
+# scene_front_test - nr_front.c alone: which of two overlapping scene triangles stands
+# nearer, inside, across, around, through and beside one another.
+add_executable(scene_front_test scene_front_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_front.c)
+target_include_directories(scene_front_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+if(NOT WIN32)
+    target_link_libraries(scene_front_test PRIVATE m)
+endif()
+set_target_properties(scene_front_test PROPERTIES C_STANDARD 11)
+add_test(NAME scene_front_test COMMAND scene_front_test)
+
 # shadow_ground_test - shadow_ground.c without the renderer. Which see-through faces
 # carry a player's shadow: ice, a shore, a ledge, a roof, a film and a wall.
 add_executable(shadow_ground_test shadow_ground_test.c

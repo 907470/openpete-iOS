@@ -94,6 +94,7 @@ extern int  GR_ReadPresentSceneRGBA(unsigned char *pixels, int w, int h,
 #include "nr/nr_carry.h"
 #include "nr/nr_carry_match.h"
 #include "nr/nr_filter.h"
+#include "nr/nr_front.h"
 #include "nr/nr_pack_fog.h"
 #include "nr/nr_hd_cache.h"
 #include "nr/nr_plain_draw.h"
@@ -12402,10 +12403,12 @@ void openpete_native_visible_y_bounds(float *ylo, float *yhi) OP_REQUIRES_SHARED
 /* Textured draw buckets the composer partitions the scene into (see the
  * bucket table above the partition loop in draw_native_scene). */
 #define TX_BUCKETS 15
-/* Set for a scene triangle the untextured bucket build deferred into a mod
- * material span. A deferred triangle draws from that span at its group's slot,
- * so the emission-ordered blended-world block leaves it out. */
-#define s_bw_deferred ((uint8_t *)s_cz_bwdef.data)
+/* Marks of a scene triangle for the emission-ordered blended-world block.
+ * BW_DEFERRED: the untextured bucket build deferred it into a mod material span; it
+ * draws from that span at its group's slot, so the block leaves it out. BW_FRONT: the
+ * game emits it before the terrain feed and the block draws it behind (bw_mark_front). */
+#define s_bw_mark ((uint8_t *)s_cz_bwdef.data)
+enum { BW_DEFERRED = 1, BW_FRONT = 2 };
 /* Flat-HUD within-layer painter order (cz_emit_hud):
  * back-to-front by centroid z, ties broken by submission index so equal-z runs
  * (all the 2D-UI content at z=0) keep submission order - a STABLE descending
@@ -15703,15 +15706,41 @@ typedef struct {
     int pos[BW_TC_CLASSES];
 } bw_block;
 
-/* Which triangles of a range bw_draw_range draws. */
-enum { BW_ALL, BW_NO_FLAME, BW_FLAME };
+/* The players' shadows on see-through ground: their range of the vertex buffer
+ * and their triangles' scene indices. */
+typedef struct { int first, count; const int* tri; } bw_shadow;
+
+/* Which triangles of a range bw_draw_range draws: every one, or those with or
+ * without BW_FRONT. */
+enum { BW_DRAW_ALL, BW_DRAW_REST, BW_DRAW_FRONT };
+
+/** @brief Mark the triangles the game emits before the terrain feed that draw behind it.
+ *
+ * One nearer than ground that carries a player's shadow, so that the shadow does not
+ * darken what stands in front of it; one under that ground stays. The flame always:
+ * water that averages would dim it, and the retained terrain is not in the scene to
+ * hold it against. Without such ground a triangle costs one compare of its tag.
+ * @param scene Scene triangles.
+ * @param base Offset of the block in s_txscene.
+ * @param end The block index where the feed ends (bw_ground_end).
+ * @param sh The shadows on see-through ground. */
+static void bw_mark_front(const scene_tri_t* scene, int base, int end, const bw_shadow* sh) {
+    nr_front_ground g;
+    nr_front_ground_set(&g, scene, sh->tri, sh->count / 3);
+    for (int i = 0; i < end; i++) {
+        const int t = s_txscene[base + i];
+        const scene_tri_t* s = &scene[t];
+        if ((s->tag >> 28) == 4u || (g.n && !bw_is_terrain(s) && nr_front_of_ground(&g, s)))
+            s_bw_mark[t] |= BW_FRONT;
+    }
+}
 
 /** @brief Whether a range's draw leaves a triangle out.
- * @param s The triangle.
- * @param which BW_ALL, BW_NO_FLAME or BW_FLAME.
+ * @param t Its scene index.
+ * @param which BW_DRAW_*.
  * @return 1 when it does. */
-static int bw_left_out(const scene_tri_t* s, int which) {
-    return which != BW_ALL && ((s->tag >> 28) == 4u) != (which == BW_FLAME);
+static int bw_left_out(int t, int which) {
+    return which != BW_DRAW_ALL && !(s_bw_mark[t] & BW_FRONT) != (which == BW_DRAW_REST);
 }
 
 /** @brief Draw a range of the blended world block in emission order, one draw per run of one class and texturing mode.
@@ -15725,7 +15754,7 @@ static int bw_left_out(const scene_tri_t* s, int which) {
  * @param b The block.
  * @param from The range's first triangle.
  * @param to One past its last.
- * @param which Which of its triangles: BW_ALL, BW_NO_FLAME or BW_FLAME.
+ * @param which Which of its triangles, BW_DRAW_*.
  * @param cls The first cache class not drawn yet; the classes whose place lies before @p to are drawn.
  * @return The first class left. */
 static int bw_draw_range(const bw_block* b, int from, int to, int which, int cls) {
@@ -15735,12 +15764,12 @@ static int bw_draw_range(const bw_block* b, int from, int to, int which, int cls
         for (; cls < BW_TC_CLASSES && b->pos[cls] == i; cls++) bw_draw_tercache(b->draw, cls, b->tercache_on);
         const int stop = cls < BW_TC_CLASSES && b->pos[cls] < to ? b->pos[cls] : to;
         const scene_tri_t* s0 = &b->scene[s_txscene[base + i]];
-        if (bw_left_out(s0, which)) { i++; continue; }
+        if (bw_left_out(s_txscene[base + i], which)) { i++; continue; }
         const int bl = s0->blend, textured = s0->textured, snap = bw_snap_tri(s0, b->snap_on);
         int run = 1;
         while (i + run < stop) {
             const scene_tri_t* sn = &b->scene[s_txscene[base + i + run]];
-            if (sn->blend != bl || sn->textured != textured || bw_left_out(sn, which) ||
+            if (sn->blend != bl || sn->textured != textured || bw_left_out(s_txscene[base + i + run], which) ||
                 bw_snap_tri(sn, b->snap_on) != snap) break;
             run++;
         }
@@ -15753,11 +15782,8 @@ static int bw_draw_range(const bw_block* b, int from, int to, int which, int cls
 /** @brief Draw the blended world block in emission order (bw_draw_range).
  *
  * Players' shadows on see-through ground draw where the terrain feed ends, ahead
- * of the effects emitted after it. The flame, which the game emits before the
- * feed, draws behind that place, so that neither such a shadow nor water that
- * averages dims a flame in front of it. It does so without a shadow too: else it
- * would change as a shadow comes onto the ground. What else precedes the feed may
- * lie under the ground and stays there.
+ * of the effects emitted after it. What the game emits before the feed and
+ * bw_mark_front marks draws behind that place.
  * @param draw The picture's draw state.
  * @param scene Scene triangles.
  * @param tx_start First vertex of the textured block that s_txscene indexes.
@@ -15765,11 +15791,10 @@ static int bw_draw_range(const bw_block* b, int from, int to, int which, int cls
  * @param vert_count Vertices in the block.
  * @param tercache_on Nonzero when the terrain cache draws its blended
  *        classes inside this pass.
- * @param shadow_first First vertex of the SHADOW_GROUND bucket.
- * @param shadow_count Its vertices. */
+ * @param sh The players' shadows on see-through ground. */
 static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, int tx_start,
                                int first_vert, int vert_count, int tercache_on,
-                               int shadow_first, int shadow_count) {
+                               const bw_shadow* sh) {
     const int base = (first_vert - tx_start) / 3, ntri = vert_count / 3;
     bw_block b = { .draw = draw, .scene = scene, .tx_start = tx_start, .first_vert = first_vert,
                    .snap_on = bw_snap_live(), .tercache_on = tercache_on };
@@ -15777,11 +15802,12 @@ static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, in
     for (int k = 0; k < BW_TC_CLASSES; k++) b.pos[k] = ntri;
     if (tercache_on) bw_tercache_slots(scene, base, ntri, b.pos);
     const int end = bw_ground_end(scene, base, ntri);
-    int c = bw_draw_range(&b, 0, end, BW_NO_FLAME, 0);
+    bw_mark_front(scene, base, end, sh);
+    int c = bw_draw_range(&b, 0, end, BW_DRAW_REST, 0);
     for (; c < BW_TC_CLASSES; c++) bw_draw_tercache(draw, c, tercache_on);
-    if (shadow_count > 0) bw_draw_shadow_ground(draw, shadow_first, shadow_count);
-    bw_draw_range(&b, 0, end, BW_FLAME, BW_TC_CLASSES);
-    bw_draw_range(&b, end, ntri, BW_ALL, BW_TC_CLASSES);
+    if (sh->count > 0) bw_draw_shadow_ground(draw, sh->first, sh->count);
+    bw_draw_range(&b, 0, end, BW_DRAW_FRONT, BW_TC_CLASSES);
+    bw_draw_range(&b, end, ntri, BW_DRAW_ALL, BW_TC_CLASSES);
 }
 
 /** @brief Count the draw ranges one order costs over a scene's blended-world triangles.
@@ -17224,7 +17250,7 @@ static void cz_emit_bucket(compose_t* c, int slot, int bucket)
  * The bucket defers while tag splitting is armed, ut_mat_spans_ok holds and
  * the span table has room. Then the plain slot is the plain span and the
  * candidates are emitted as tag-grouped spans (ut_emit_deferred); a group
- * marks each deferred triangle in s_bw_deferred. Otherwise an opaque
+ * marks each deferred triangle BW_DEFERRED. Otherwise an opaque
  * group's or the sky's candidates join the plain span in scene order, and a
  * blended group's draw from the blended-world block.
  * @param c The compose.
@@ -17233,7 +17259,7 @@ static void cz_emit_bucket(compose_t* c, int slot, int bucket)
  * @param bucket Untextured bucket (ut_first index).
  * @param span_gi Bucket index the spans are recorded under.
  * @param defer_ok ut_mat_spans_ok for the bucket.
- * @param mark_bw Nonzero to mark deferred triangles in s_bw_deferred.
+ * @param mark_bw Nonzero to mark deferred triangles BW_DEFERRED.
  * @param uv FACE_UV_SCREEN for the SUBTRACT group, else FACE_UV_NONE. */
 static void cz_emit_deferring(compose_t* c, int plain, int cand, int bucket, int span_gi,
                               int defer_ok, int mark_bw, nr_face_uv uv)
@@ -17259,7 +17285,7 @@ static void cz_emit_deferring(compose_t* c, int plain, int cand, int bucket, int
     if (!defer || cn <= 0) return;
     memcpy(s_utdef_idx, ci, (size_t)cn * sizeof *ci);
     if (mark_bw)
-        for (int j = 0; j < cn; j++) s_bw_deferred[ci[j]] = 1;
+        for (int j = 0; j < cn; j++) s_bw_mark[ci[j]] = BW_DEFERRED;
     c->n = ut_emit_deferred(&c->map, span_gi, c->scene, c->buf, c->n, cn);
 }
 
@@ -17420,7 +17446,7 @@ static void cz_emit_textured(compose_t* c)
         for (int i = 0; i < cnt; i++) {
             if (c->tx_start + (c->txtri + 1) * 3 > s_cz_verts) break;
             const int t = m[i];
-            if (b == 11 && !c->scene[t].textured && s_bw_deferred[t]) continue;
+            if (b == 11 && !c->scene[t].textured && (s_bw_mark[t] & BW_DEFERRED)) continue;
             s_txscene[c->txtri++] = t;
         }
         tx_bucket_order(b, c->scene, &s_txscene[run_start], c->txtri - run_start, c->draw.split);
@@ -18013,7 +18039,7 @@ static void compose_pack(compose_t* c, uint32_t freeze)
 {
     NR_PROF_BEGIN("cmp.classify");
     s_utmat_n = 0; s_utmemo_n = 0;
-    memset(s_bw_deferred, 0, (size_t)c->scene_n);
+    memset(s_bw_mark, 0, (size_t)c->scene_n);
     compose_classify(c);
     NR_PROF_END();
     NR_PROF_BEGIN("cmp.scatter");
@@ -18364,8 +18390,9 @@ static void cz_step_tercache_fill(compose_t* c, int gi)
 static void cz_step_blended_world(compose_t* c, int gi)
 {
     (void)gi;
+    const bw_shadow sh = { c->ut_first[13], c->ut_count[13], cz_members(c, CS_UTC0 + UTC_SHADOW_GROUND) };
     draw_blended_world(&c->draw, c->scene, c->tx_start, c->txg_first[11], c->txg_count[11],
-                       openpete_tercache_frame_open(), c->ut_first[13], c->ut_count[13]);
+                       openpete_tercache_frame_open(), &sh);
 }
 
 /** @brief Draw one portal sky run's colours: its material segments where a selector claimed them, stock elsewhere.
