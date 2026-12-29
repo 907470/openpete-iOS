@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# check_shadow_player_weight.sh - how much the player's smooth shadow darkens the
-# ground, against the game's own.
+# check_shadow_player_weight.sh - the player's smooth shadow darkens the ground
+# about as much as the game's own.
 #
 # The ellipse is projected down onto the ground that is drawn, over a limited
 # depth. Where the drawn ground lies deeper than that below the ground the game
@@ -15,11 +15,11 @@
 # shadow's weight is the sum over all pixels and channels of what it takes from
 # the picture without it. Per VBL (shadow_player_weight.py):
 #   - the fan's weight is at least FLOOR (else VACUOUS);
-#   - the ellipse's weight and its ratio to the fan's are printed. No ratio fails.
+#   - the ellipse's weight lies between LEAST and MOST times the fan's.
 #
 # Usage: tests/harness/check_shadow_player_weight.sh [--game SLUG] [--build-dir=DIR]
-# Exit 0 measured, 1 VACUOUS, an incomplete capture or a missing corpus manifest,
-# 64 SKIP (binary, disc, bk2, python3, numpy or Pillow missing).
+# Exit 0 PASS, 1 FAIL, VACUOUS, an incomplete capture or a missing corpus
+# manifest, 64 SKIP (binary, disc, bk2, python3, numpy or Pillow missing).
 set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
@@ -31,7 +31,7 @@ done
 GAME="$(pg_parse_game "$@")" || exit 64
 pg_resolve "$GAME"
 
-FLOOR=20000
+FLOOR=20000 LEAST=0.7 MOST=1.4
 MANIFEST="$(pg_corpus_manifest "$GAME" shadow-player-weight-corpus.manifest)"
 pg_manifest "$MANIFEST" line
 [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
@@ -74,7 +74,7 @@ while IFS= read -r line; do
         fail=1; continue
     fi
     python3 tests/harness/shadow_player_weight.py "$GAME" "$bk2" "$vbls" "$OUT/$tag" \
-        "$FLOOR" || fail=1
+        "$FLOOR" "$LEAST" "$MOST" || fail=1
 done <"$MANIFEST"
 
 if (( rows == 0 )); then

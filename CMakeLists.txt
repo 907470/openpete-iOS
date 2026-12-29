@@ -2547,7 +2547,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             TIMEOUT 1800
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-        # prints how much the ellipse darkens the drawn ground against the fan
+        # the ellipse darkens the drawn ground about as much as the fan
         add_test(NAME shadow_player_weight_${_subtick_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_weight.sh
                          --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR})

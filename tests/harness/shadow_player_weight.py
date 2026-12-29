@@ -1,8 +1,8 @@
-"""Measure one row of check_shadow_player_weight.sh from its three runs' pictures.
+"""Judge one row of check_shadow_player_weight.sh from its three runs' pictures.
 
-usage: shadow_player_weight.py GAME BK2 VBLS STEM FLOOR
-The pictures are STEM-off/<vbl>-vk.png, STEM-classic/ and STEM-high/. The figures
-are described in the harness. Exit 0 measured, 1 VACUOUS.
+usage: shadow_player_weight.py GAME BK2 VBLS STEM FLOOR LEAST MOST
+The pictures are STEM-off/<vbl>-vk.png, STEM-classic/ and STEM-high/. The criterion
+is described in the harness. Exit 0 PASS, 1 FAIL or VACUOUS.
 """
 import sys
 
@@ -17,15 +17,17 @@ def picture(stem, leg, vbl):
 
 def main(argv):
     game, bk2, vbls, stem = argv[1:5]
-    floor = int(argv[5])
-    vacuous = 0
+    floor, least, most = int(argv[5]), float(argv[6]), float(argv[7])
+    failed = 0
     for vbl in vbls.split(","):
         off = picture(stem, "off", vbl)
         fan, ell = (int(np.maximum(off - picture(stem, leg, vbl), 0).sum()) for leg in ("classic", "high"))
-        vacuous |= fan < floor
+        ratio = ell / max(fan, 1)
+        verdict = "VACUOUS" if fan < floor else "PASS" if least <= ratio <= most else "FAIL"
+        failed |= verdict != "PASS"
         print("[shadow-player-weight] game=%s bk2=%s vbl=%s fan=%d ellipse=%d ratio=%.2f verdict=%s" % (
-            game, bk2, vbl, fan, ell, ell / max(fan, 1), "VACUOUS" if fan < floor else "MEASURED"))
-    return int(vacuous)
+            game, bk2, vbl, fan, ell, ratio, verdict))
+    return failed
 
 
 if __name__ == "__main__":
