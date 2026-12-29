@@ -134,6 +134,34 @@ class Session(unittest.TestCase):
                 self.assertEqual("judged" in printed.getvalue(), text is None, printed.getvalue())
 
 
+class AcrossLevels(unittest.TestCase):
+    """The minimum of resident records, in the session's level and over every level it passes through."""
+
+    ROWS = [(n, 0, word, 1, resident) for n, (word, resident) in enumerate([(0, 0)] * 5 + [(65, 1)] * 600 + [(50, 0)] * 9 + [(50, 1)] * 500)]
+
+    def test_counts(self) -> None:
+        """Each level's records are counted by themselves, none from the end on, and none that is not resident."""
+        self.assertEqual(soak_oracle_row.residence(self.ROWS, 9999, 65), ({65: 600, 50: 500}, 600, 600, 5))
+        self.assertEqual(soak_oracle_row.residence(self.ROWS, 615, 50), ({65: 600, 50: 1}, 1, 10, 614))
+
+    def test_minimum(self) -> None:
+        """Every level counts only for a session of the list, which must have been in its own as long as the list says."""
+        few = soak_oracle_row.too_few
+        self.assertIsNone(few({65: 600, 50: 500}, 65, 1000, 600))
+        self.assertIn("600 resident records of level 65, the session's own, fewer than 601", few({65: 600, 50: 500}, 65, 1000, 601) or "")
+        self.assertIn("600 resident records below the cut", few({65: 600, 50: 500}, 65, 1000, None) or "")
+        self.assertIn("999 resident records in all levels", few({65: 600, 50: 399}, 65, 1000, 600) or "")
+        self.assertIn("the session's own", few({50: 5000}, 65, 1000, 250) or "")
+        self.assertIsNone(few({65: 1000}, 65, 1000, None))
+
+    def test_the_list_is_these_six(self) -> None:
+        """A seventh session, or another seed of one of the six, has to change this test."""
+        self.assertEqual(sorted(soak_oracle_row.ACROSS_LEVELS), [
+            ("spyro-2", "dragon_shores", 3), ("spyro-2", "metro_speedway", 1), ("spyro-2", "ocean_speedway", 0),
+            ("spyro-3", "bamboo_terrace", 2), ("spyro-3", "desert_ruins", 1), ("spyro-3", "desert_ruins", 2)])
+        self.assertGreaterEqual(min(soak_oracle_row.ACROSS_LEVELS.values()), 250)
+
+
 class Verdicts(unittest.TestCase):
     """The verdict of a session with and without a list of its own."""
 
