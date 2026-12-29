@@ -551,8 +551,9 @@ static void int_deq(uint32_t pri, uint32_t node) {
 #define MC_FLAG_NEW         0x08u
 
 /* The card's own FLAG byte per slot, which the card answers to every
- * command: bit 3 set from insertion until the card's first successful
- * write. A card present at boot counts as inserted then. */
+ * command: bit 3 set from insertion until the card's first write command,
+ * whether the write lands or is refused. A card present at boot counts as
+ * inserted then. */
 static uint8_t s_card_flag[2];
 static int s_card_flag_init = 0;
 
@@ -827,8 +828,11 @@ static int mc_read_step(CPUState* cpu, uint32_t k) {
  * State 3 stores the FLAG byte for the port (bit 3 delivers EvSpNEW unless
  * skipped), states 5 and 6 seed the checksum with the sector bytes and
  * start the fast track, which sends the 128 data bytes; state 10 delivers
- * the handler's 0x8001 on a stored write-error bit, the sector goes to the
- * host card and the card clears its new-card bit.
+ * the handler's 0x8001 on a stored write-error bit, the card clears its
+ * new-card bit and the sector goes to the host card. The bit clears for a
+ * refused sector too: the games write frame 63 to clear it and check
+ * the card again for as long as it is set, so a read-only card that kept
+ * the bit would never let the check end.
  * @param cpu Guest CPU the event handlers run on.
  * @param k Step index.
  * @return 0 to continue, 1 or -1 when the transfer ends. */
@@ -858,9 +862,8 @@ static int mc_write_step(CPUState* cpu, uint32_t k) {
         if (!src) return -1;
         if (!kw(K_MC_SKIP_NEW) && (kw(K_MC_WFLAG + 4u * port) & MC_FLAG_WRITE_ERROR))
             mc_handler_error(cpu, 0xB9E0u, 0x8001u);
-        if (openpete_memcard_write_frame(s_xf.port, (int)sector, src) != 0) return -1;
         s_card_flag[port & 1u] &= (uint8_t)~MC_FLAG_NEW;
-        return 1;
+        return openpete_memcard_write_frame(s_xf.port, (int)sector, src) == 0 ? 1 : -1;
     }
     default:
         return 0;
