@@ -498,7 +498,7 @@ static void hc_toast(const knob_desc_t *k, const char *mod)
     if (snprintf(key, sizeof key, "%s/hc.%s", mod, k->id) >= (int)sizeof key) return;
     if (k->type == KNOB_ACTION) snprintf(val, sizeof val, "%s", "fired");
     else knob_value_str(k, val, sizeof val);
-    openpete_osd_notify(mod, key, 0, "%s: %s (%s)", k->label ? k->label : k->id, val, mod);
+    openpete_osd_notify(mod, key, 0, "%s: %s - %s", k->label ? k->label : k->id, val, mod);
 }
 
 /** @brief Record a mod's applied write: the ledger's last value, the toast and the bug-report mark. */

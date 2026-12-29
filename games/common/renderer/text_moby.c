@@ -1639,6 +1639,14 @@ _Static_assert(OPENPETE_OSD_FRAME_VERTS == MENU_BORDER_VERTS,
 
 static openpete_hud_vert s_osd_buf[OPENPETE_OSD_GLYPH_MAX];
 
+/** @brief Reports whether the font draws a character of a toast, a colon of two periods included.
+ *
+ * The descriptor may list a character whose model the font file lacks, so the
+ * cached glyph decides.
+ * @param c The character.
+ * @return 1 when it does, else 0. */
+static int osd_char_drawn(char c) { return c == ':' || glyph_natural_w(glyph_slot(c)) >= 0.0f; }
+
 /* One toast wrapped into lines: each line is a span of the text, the last
  * one optionally followed by OSD_ELLIPSIS. */
 typedef struct {
@@ -1859,7 +1867,8 @@ void text_moby_native_osd(void) {
     int row = 0;           /* the next free 1x row of the grid */
 
     for (int i = 0; i < n && i < OPENPETE_OSD_MAX; i++) {
-        const char* text = items[i].text;
+        char* text = items[i].text;
+        openpete_osd_fit_font(text, osd_char_drawn);
         osd_wrap_t w;
         osd_wrap(text, OSD_CAP_H, text_avail, &w);
 

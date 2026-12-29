@@ -128,6 +128,17 @@ void openpete_osd_notify(const char *source, const char *key,
 void openpete_osd_vnotify(const char *source, const char *key,
                           uint32_t timeout_ms, const char *fmt, va_list ap);
 
+/** @brief Replace the characters of a toast's text that the game's font does not draw.
+ *
+ * The three games' fonts share only the letters, the digits, '.', '-' and
+ * the colon. Each other character the font lacks becomes the nearest one it
+ * has ('\\' a '/' or '-', ',' a '.', '(' a '-'), or goes where a gap would
+ * split a word (an apostrophe, a closing bracket, '%'). One with no stand-in
+ * is left, and is drawn as a space.
+ * @param text The text, rewritten in place, never longer than before.
+ * @param drawn Reports whether the font draws a character. */
+void openpete_osd_fit_font(char *text, int (*drawn)(char c));
+
 /* ---- the sim-thread reader: what to build geometry for ------------------ */
 typedef struct {
     uint32_t id;

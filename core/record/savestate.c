@@ -394,7 +394,7 @@ static int state_card_held(const char* want, char have[STATE_CARD_PATH_LEN]) {
  * @param port The port, 0 or 1.
  * @param why What is the matter with the card, following its name. */
 static void state_card_refuse_tell(int port, const char* why) {
-    openpete_osd_notify("host", "state.card", 15000, "Savestate refused: memory card %d %s. The log names the files.",
+    openpete_osd_notify("host", "state.card", 15000, "Savestate refused: card %d %s. See the log.",
                         port + 1, why);
 }
 
@@ -408,14 +408,13 @@ static void state_card_refuse_tell(int port, const char* why) {
 static void state_card_refuse(const char* path, const char* want, const char* have, int port,
                               state_card_verdict_t v) {
     static const struct { const char *log, *screen; } k_why[] = {
-        [STATE_CARD_ELSEWHERE]   = { "", "is not the one the savestate was made with" },
+        [STATE_CARD_ELSEWHERE]   = { "", "is not the one it was made with" },
         [STATE_CARD_NO_READ]     = { "cannot be read or is no raw card", "cannot be read" },
         [STATE_CARD_OLD_NO_READ] = { "may be another card: the state's cannot be read",
-                                     "may be another one: the savestate's own cannot be read" },
+                                     "in its old folder cannot be read" },
         [STATE_CARD_TWO]         = { "is another card, and both exist: keep the one you want here, move the other away",
-                                     "differs from the one in the savestate's folder. Keep the one you want here and "
-                                     "move the other away" },
-        [STATE_CARD_BLANK]       = { "", "holds no saves in this folder. Copy the one in the savestate's folder here" },
+                                     "differs from the one in its old folder" },
+        [STATE_CARD_BLANK]       = { "", "is empty. Copy the old one over it" },
     };
     state_card_refuse_tell(port, k_why[v].screen);
     if (v == STATE_CARD_BLANK)
@@ -478,24 +477,23 @@ static int state_card_moved_backup(const char* path, state_card_bind_t* b) {
         if (b->copied[p] >= 0) continue;
         OPL_ERROR_F("savestate", "%s: the state comes from another folder and the card %s could not be copied "
                     "first", path, b->path[p]);
-        state_card_refuse_tell(p, "could not be copied to the backups folder first");
+        state_card_refuse_tell(p, "could not be copied to the backups folder");
         return -1;
     }
     return 0;
 }
 
-/** @brief Tell the player which cards of a loaded state may be others, whether it came from another folder, and where the copies lie.
+/** @brief Tell the player which cards of a loaded state may be others, whether it came from another folder, and that copies were made.
  *
- * The log names each card's paths. Nothing is told of a state whose cards
- * were all found by their paths and hold the save files it knows.
+ * The log names each card's paths and each copy. Nothing is told of a state
+ * whose cards were all found by their paths and hold the save files it knows.
  * @param path The state file, for the log lines.
  * @param c The state's card section as read, naming the old paths.
  * @param b Where the session holds the state's cards. */
 static void state_card_moved_tell(const char* path, const state_card_t* c, const state_card_bind_t* b) {
-    const char* copy = NULL;
+    const int copied = b->copied[0] || b->copied[1];
     const int moved = b->moved[0] || b->moved[1], doubt = b->doubt[0] | b->doubt[1] << 1;
     for (int p = 0; p < 2; p++) {
-        if (b->copied[p] && !copy) copy = b->path[p];
         if (b->moved[p])
             OPL_INFO_F("savestate", "%s: the state comes from another folder; its card %s of slot %d is taken for %s%s",
                        path, c->path[p], p + 1, b->path[p],
@@ -505,16 +503,12 @@ static void state_card_moved_tell(const char* path, const state_card_t* c, const
                        path, b->path[p], p + 1);
     }
     if (!moved && !doubt) return;
-    static const char* const k_doubt[] = { "", " Card 1 may be another card.", " Card 2 may be another card.",
-                                           " Cards 1 and 2 may be other cards." };
-    /* The path up to its last separator, which the ordinary card's has. */
-    int folder = copy ? (int)strlen(copy) : 0;
-    while (folder > 0 && copy[folder - 1] != '/' && !(STATE_CARD_WINDOWS_PATHS && copy[folder - 1] == '\\')) folder--;
-    openpete_osd_notify("host", "state.moved", 15000, "%s%s%s%.*s%s",
-                        moved ? "This savestate comes from another folder."
-                              : "The save files on the memory card have changed since this savestate.",
-                        k_doubt[doubt], copy ? " Your memory cards were copied to " : "", folder,
-                        copy ? copy : "", copy ? "backups" : "");
+    static const char* const k_doubt[] = { "", " Card 1 may be another.", " Card 2 may be another.",
+                                           " Cards 1 and 2 may be others." };
+    openpete_osd_notify("host", "state.moved", 15000, "%s%s%s",
+                        moved ? "Savestate from another folder."
+                              : "Save files on the card have changed since this savestate.",
+                        k_doubt[doubt], copied ? " Cards copied to the backups folder." : "");
 }
 
 /* Chunked fwrite/fread. Some Windows stdio configurations short-write

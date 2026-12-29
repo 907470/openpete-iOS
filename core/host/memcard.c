@@ -1619,7 +1619,7 @@ static void mc_notify_lost(int slot)
 {
     char key[24];
     snprintf(key, sizeof key, "memcard.lost.%d", slot);
-    openpete_osd_notify("host", key, MC_LOST_NOTICE_MS, "CARD %d: SAVE LOST, SAVE AGAIN", slot + 1);
+    openpete_osd_notify("host", key, MC_LOST_NOTICE_MS, "CARD %d: SAVE LOST. SAVE AGAIN", slot + 1);
 }
 
 void openpete_memcard_spec_adopt(void)

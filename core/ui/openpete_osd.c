@@ -248,6 +248,33 @@ static int collect(toast_t **out) {
     return n;
 }
 
+/* ---- the font ----------------------------------------------------------- */
+/** @brief Pick what stands in a toast for a character its font lacks.
+ * @param c The character.
+ * @param drawn Reports whether the font draws a character.
+ * @return The character to draw, 0 for none at all, or c when nothing stands in for it. */
+static char stand_in(char c, int (*drawn)(char c)) {
+    /* The character, then its stand-ins in order of preference. */
+    static const char *const k_near[] = { "\\/-", "/-", "_-", "+-", "=-", "|-", "~-", "&+-", "(-", "[-", "{-",
+                                          ",.", ";,.", "!.", "?." };
+    if (strchr("\"'`%)]}", c)) return 0;
+    for (size_t i = 0; i < sizeof k_near / sizeof k_near[0]; i++) {
+        if (k_near[i][0] != c) continue;
+        for (const char *s = k_near[i] + 1; *s; s++)
+            if (drawn(*s)) return *s;
+    }
+    return c;
+}
+
+void openpete_osd_fit_font(char *text, int (*drawn)(char c)) {
+    char *to = text;
+    for (const char *from = text; *from; from++) {
+        const char c = *from == ' ' || drawn(*from) ? *from : stand_in(*from, drawn);
+        if (c) *to++ = c;
+    }
+    *to = 0;
+}
+
 /* ---- the sim-thread reader ---------------------------------------------- */
 int openpete_osd_tick_items(openpete_osd_item_t *out, int cap) {
     if (!out || cap <= 0) return 0;

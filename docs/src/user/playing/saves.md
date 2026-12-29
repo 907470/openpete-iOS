@@ -32,7 +32,7 @@ themselves. A save also fails when the other window holds the card for more
 than a second, and while the card file cannot be read or written; save again
 once it can, with no restart. Under [runahead](../graphics/smoothness.md#runahead)
 the game can report such a save as done; the notification
-**CARD 1: SAVE LOST, SAVE AGAIN** then says that it is not on the card.
+**CARD 1: SAVE LOST. SAVE AGAIN** then says that it is not on the card.
 
 | Setting | Effect |
 | --- | --- |
@@ -216,10 +216,11 @@ loads when all of these hold:
 - the card could be copied to the [backups folder](#card-backups).
 
 A notification then says that the savestate comes from another folder and
-where the copy lies. It adds that the card may be another when the card's
-save files are not those the savestate knows. Spyro 2 and Spyro 3 keep a list
-of the files on a card they have read; Spyro 1 keeps none, so its savestates
-from another folder always come with that sentence.
+that the cards were copied; the log names each copy. It adds that the card
+may be another when the card's save files are not those the savestate knows.
+Spyro 2 and Spyro 3 keep a list of the files on a card they have read; Spyro 1
+keeps none, so its savestates from another folder always come with that
+sentence.
 
 ## Rewind
 
