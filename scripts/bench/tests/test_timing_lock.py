@@ -791,6 +791,15 @@ class LaunchHoldTest(unittest.TestCase):
         self.assertIn("rc=69", out, err)
         self.assertIn("ancestor", err)
 
+    def test_timing_job_inside_its_own_window_runs_at_once(self):
+        p = self.bash('python3 "$TL" run --purpose outer -- bash -c \'python3 "$TL" run --purpose inner -- echo ran; '
+                      'echo rc=$?; python3 "$TL" status\'')
+        out, err = p.communicate(timeout=30)
+        self.assertIn("ran\nrc=0", out, err)
+        self.assertIn("held by outer", out)      # the inner job's end left the window to the outer one
+        self.assertIn("inside this job's window for inner", err)
+        self.assertEqual(err.count("window released"), 1, err)
+
     def test_in_process_hold_upgrades_to_the_window(self):
         self.assertTrue(timing_lock.gate(label="harness"))
         self.assertIn(os.getpid(), timing_lock.flock_hold.lockers(timing_lock.lock_path(), "READ"))

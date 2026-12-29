@@ -874,17 +874,20 @@ def cmd_run(a):
     if not (a.question and a.minutes):
         sys.stderr.write("timing-lock: REMINDER: no --question or no --minutes. Which decision waits on this, which difference would\n"
                          "change it, and how long does the noise on record make it?\n")
-    h = acquire(a.purpose, a.host, a.timeout)
-    if h is None:
+    # A job started inside the window it asks for runs in that one: it would wait for its own parent for ever.
+    inner = state(a.host)["mine"]
+    h = None if inner else acquire(a.purpose, a.host, a.timeout)
+    if h is None and not inner:
         sys.stderr.write("timing-lock: no window within %s s\n" % a.timeout)
         return EXIT_TIMEOUT
-    sys.stderr.write("timing-lock: window held for %s (token %s)\n" % (a.purpose, h.token))
-    disp = hold_display(h.token) if a.hold_display else None
+    token = h.token if h else os.environ[TOKEN_ENV]
+    sys.stderr.write("timing-lock: %s for %s (token %s)\n" % ("window held" if h else "inside this job's window", a.purpose, token))
+    disp = hold_display(token) if a.hold_display else None
     if a.hold_display and disp is None:
         sys.stderr.write("timing-lock: display holder did not start\n")
-    env = dict(os.environ, **{TOKEN_ENV: h.token})
+    env = dict(os.environ, **{TOKEN_ENV: token})
     start, t0 = _now(), time.monotonic()
-    if a.minutes:
+    if h and a.minutes:
         _note_plan(h, a.minutes)
     child = subprocess.Popen(a.cmd, env=env)
 
@@ -902,9 +905,11 @@ def cmd_run(a):
                              % (a.purpose, due, a.minutes, a.question or "none given"))
             due += a.minutes / 2
     release_display(disp)
-    h.release()
+    if h:
+        h.release()
     _history(a, start, (time.monotonic() - t0) / 60, rc)
-    sys.stderr.write("timing-lock: window released (%s)\n" % a.purpose)
+    if h:
+        sys.stderr.write("timing-lock: window released (%s)\n" % a.purpose)
     return rc
 
 
