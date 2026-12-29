@@ -307,6 +307,13 @@ int  terrain_snap_faces(const float (*wb)[6], int nb, const terrain_snap_face** 
  * (ice, glass, still water), or see-through in a sector the game's wave model
  * moves (water). */
 enum { TERRAIN_GROUND_OPAQUE = 0, TERRAIN_GROUND_CLEAR = 1, TERRAIN_GROUND_WAVES = 2 };
+/* A face by its key, its TERRAIN_GROUND_* and the world box of its corners. */
+typedef struct { terrain_snap_fkey key; uint8_t kind; float b[6]; } terrain_snap_ground_face;
+/** @brief List the faces terrain_snap_faces would list for one box, in its order, with their boxes and kinds and without their verdicts.
+ * @param wb The box, full-world units: x0, y0, z0, x1, y1, z1.
+ * @param out Receives the faces, valid until the next call.
+ * @return The face count, or -1 when terrain_snap_ready does not hold. */
+int  terrain_snap_ground_faces(const float wb[6], const terrain_snap_ground_face** out) OP_REQUIRES(sim);
 /** @brief Whether a sector the last build found visible holds a TERRAIN_GROUND_CLEAR face and its bounding sphere meets a world box: whether terrain_snap_faces can list such a face there.
  * @param wb The box, full-world units: x0, y0, z0, x1, y1, z1.
  * @return 1 when one does, else 0; 0 when terrain_snap_ready does not hold. */

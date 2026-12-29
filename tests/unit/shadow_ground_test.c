@@ -21,10 +21,15 @@ static const double CAM[3] = { 70000.0, 30000.0, 9000.0 };   /* the camera's wor
 static struct { double w[4][3]; int kind; } s_face[MAX_FACE];
 static int s_face_n, s_on_ground, s_other_fan, s_fed, s_walked, s_failed;
 static float s_near;          /* the least view-Z fed */
+static int s_undrawn = -1;    /* the face the build's camera drops */
 static int s_walk_all;        /* the capture returns faces that are not listed */
 static float s_reach;         /* how far below the fan the shadow stage takes the ground */
 static float s_floor;         /* the least height it takes opaque ground at */
 static unsigned s_epoch = 1, s_terrain_epoch;
+static unsigned s_guest = 1;  /* the guest generation */
+static uint64_t s_vis = 1;    /* the visible sectors 0 to 63 */
+static int s_searches;        /* gatherings */
+static double s_walked_by;    /* how far the fan has moved along x */
 
 /* What shadow_ground.c links against. */
 unsigned openpete_native_scene_epoch(void) OP_REQUIRES_SHARED(sim) { return s_epoch; }
@@ -37,26 +42,41 @@ void openpete_native_scene_add_tri(const openpete_scene_tri* t, int category, in
     for (int k = 0; k < 3; k++) s_near = fminf(s_near, t->v[k].pvz);
 }
 int terrain_snap_ready(void) OP_REQUIRES_SHARED(sim) { return s_terrain_epoch == s_epoch; }
+unsigned openpete_guest_generation(void) { return s_guest; }
+int terrain_snap_visible(uint64_t vis[16]) OP_REQUIRES_SHARED(sim) {
+    memset(vis, 0, 16 * sizeof *vis);
+    vis[0] = s_vis;
+    return 1;
+}
+int terrain_snap_face_verdict(int sec, int pass, int face) OP_REQUIRES_SHARED(sim) {
+    (void)sec; (void)pass;
+    return face == s_undrawn ? TERRAIN_FACE_DROPPED : TERRAIN_FACE_FLAT;
+}
 void terrain_snap_view(float* h, float* ofx, float* ofy) { *h = (float)H; *ofx = 0.0f; *ofy = 0.0f; }
 int terrain_snap_camera(double L[3][3], double P[3]) {
     static const double l[3][3] = { { 0, -1, 0 }, { 0, 0, -1 }, { 1, 0, 0 } };
     memcpy(L, l, sizeof l); memcpy(P, CAM, sizeof CAM);
     return 1;
 }
-/* The faces whose corner box meets the box, as terrain_snap_faces. */
-int terrain_snap_faces(const float (*wb)[6], int nb, const terrain_snap_face** out) OP_REQUIRES_SHARED(sim) {
-    static terrain_snap_face f[MAX_FACE];
+/* The faces whose corner box meets the box. */
+int terrain_snap_ground_faces(const float wb[6], const terrain_snap_ground_face** out) OP_REQUIRES(sim) {
+    static terrain_snap_ground_face f[MAX_FACE];
     int n = 0;
-    (void)nb; *out = f;
+    *out = f;
+    s_searches++;
     if (!terrain_snap_ready()) return -1;
     for (int i = 0; i < s_face_n; i++) {
+        terrain_snap_ground_face o = { .key = { .face = (uint16_t)i }, .kind = (uint8_t)s_face[i].kind };
         int meets = 1;
         for (int c = 0; c < 3; c++) {
-            double lo = 1e30, hi = -1e30;
-            for (int k = 0; k < 4; k++) { lo = fmin(lo, s_face[i].w[k][c]); hi = fmax(hi, s_face[i].w[k][c]); }
-            meets &= lo <= wb[0][c + 3] && hi >= wb[0][c];
+            o.b[c] = 1e30f; o.b[c + 3] = -1e30f;
+            for (int k = 0; k < 4; k++) {
+                o.b[c] = fminf(o.b[c], (float)s_face[i].w[k][c]);
+                o.b[c + 3] = fmaxf(o.b[c + 3], (float)s_face[i].w[k][c]);
+            }
+            meets &= o.b[c] <= wb[c + 3] && o.b[c + 3] >= wb[c];
         }
-        if (meets) f[n++] = (terrain_snap_face){ .face = (uint16_t)i, .verd = TERRAIN_FACE_FLAT };
+        if (meets) f[n++] = o;
     }
     return n;
 }
@@ -126,11 +146,11 @@ static void queue(int fan, double drop) OP_REQUIRES(sim) {
     openpete_shadow_footprint fp;
     memset(&fp, 0, sizeof fp);
     for (int i = 0; i <= SHADOW_FAN_RING; i++) {
-        fp.wrel[i][0] = 2000.0f + (i ? 300.0f * ring[(i - 1) / 2][0] : 0.0f);
+        fp.wrel[i][0] = 2000.0f + (float)s_walked_by + (i ? 300.0f * ring[(i - 1) / 2][0] : 0.0f);
         fp.wrel[i][1] = i ? 300.0f * ring[(i - 1) / 2][1] : 0.0f;
         fp.wrel[i][2] = -500.0f - (fp.wrel[i][1] > 100.0f ? (float)drop : 0.0f);
     }
-    fp.foot_box[0] = 1700.0f; fp.foot_box[1] = -300.0f; fp.foot_box[2] = 2300.0f; fp.foot_box[3] = 300.0f;
+    fp.foot_box[0] = 1700.0f + (float)s_walked_by; fp.foot_box[1] = -300.0f; fp.foot_box[2] = 2300.0f + (float)s_walked_by; fp.foot_box[3] = 300.0f;
     fp.foot_low[0] = -500.0f - (float)drop - 64.0f;
     fp.caster_up = -400.0f;
     shadow_ground_queue(fan, &fp, inv, 1700.0f, 2300.0f, fp.foot_low[0] + 32.0f);
@@ -143,7 +163,7 @@ static void terrain_fed(void) OP_REQUIRES(sim) {
 }
 
 /** @brief Start a scene. */
-static void scene(void) { s_epoch++; s_on_ground = s_other_fan = s_fed = s_walked = 0; s_near = 1e30f; s_reach = s_floor = 0.0f; }
+static void scene(void) { s_epoch++; s_guest++; s_on_ground = s_other_fan = s_fed = s_walked = 0; s_near = 1e30f; s_reach = s_floor = 0.0f; }
 
 /** @brief Check a condition and print it.
  * @param what The case.
@@ -246,6 +266,38 @@ static void steep(void) OP_REQUIRES(sim) {
     s_face_n = 0;
 }
 
+/** @brief Queue the fan in a new scene of the same tick and check whether its faces were gathered again.
+ * @param what The case.
+ * @param want How often they are. */
+static void again(const char* what, int want) OP_REQUIRES(sim) {
+    const int before = s_searches;
+    scene(); s_guest--;
+    terrain_fed(); queue(0, 0);
+    printf("%-4s %s: gathered %d times\n", s_searches - before == want ? "ok" : "FAIL", what, s_searches - before);
+    s_failed += s_searches - before != want;
+}
+
+/** @brief The faces near a fan are gathered once and hold until something they rest on changes. */
+static void gathering(void) OP_REQUIRES(sim) {
+    floor_at(TERRAIN_GROUND_CLEAR, 1000, 3000, -900, 900, -500);
+    scene(); terrain_fed(); queue(0, 0);
+    again("the next present", 0);
+    check("  it is served all the same", s_on_ground == 1 && s_fed == 2);
+    s_walked_by = 200; again("the player 200 on", 0);
+    s_walked_by = 300; again("the player 300 on", 1);
+    s_walked_by = 0;   again("and back", 1);
+    s_vis |= 2;        again("a sector comes into view", 1);
+    s_vis &= ~2ull;    again("it leaves the view", 0);
+    s_guest++;         again("the game has run", 1);
+    s_undrawn = 0;     again("the camera drops the face", 0);
+    check("  it is not served", s_on_ground == 0 && s_fed == 0);
+    s_undrawn = -1;    again("the camera draws it again", 0);
+    check("  it is served", s_on_ground == 1 && s_fed == 2);
+    s_face_n = 0;
+    s_guest++;         again("no see-through face near", 0);
+    again("  and the next present", 0);
+}
+
 /** @brief Run every case, as the sim thread.
  * @return 0 when all hold. */
 static int run_cases(void) {
@@ -278,6 +330,7 @@ static int run_cases(void) {
     run("nothing at all", 0, 0);
     scenes();
     depths();
+    gathering();
     steep();
     printf("%d failed\n", s_failed);
     return s_failed != 0;

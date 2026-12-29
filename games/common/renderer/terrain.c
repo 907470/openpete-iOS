@@ -23924,6 +23924,61 @@ int terrain_snap_faces(const float (*wb)[6], int nb, const terrain_snap_face** o
     return (int)s_snap_facev.count;
 }
 
+/** @brief What a face is as ground.
+ * @param SC Its sector.
+ * @param F The face.
+ * @return TERRAIN_GROUND_*. */
+static int tn_ground_kind(const tscache_t* SC, const tsface_t* F) {
+    return !F->mat.blend ? TERRAIN_GROUND_OPAQUE : SC->waves ? TERRAIN_GROUND_WAVES : TERRAIN_GROUND_CLEAR;
+}
+
+/** @brief Whether two world boxes meet.
+ * @param a The first: x0, y0, z0, x1, y1, z1; one with x0 > x1 is empty and meets none.
+ * @param b The second.
+ * @return 1 when they do. */
+static int tn_boxes_meet(const float a[6], const float b[6]) {
+    return a[0] <= a[3] && a[0] <= b[3] && b[0] <= a[3] && a[1] <= b[4] && b[1] <= a[4] && a[2] <= b[5] && b[2] <= a[5];
+}
+
+/** @brief Append the faces of one pass of a sector whose corners' world box meets a box, by the pass's face boxes where they are cached (tn_fbox_get).
+ * @param v The list, of terrain_snap_ground_face.
+ * @param vi The sector's visible index.
+ * @param pass The pass.
+ * @param wb The box. */
+static void tn_snap_ground_pass(mod_fvec* v, int vi, int pass, const float wb[6]) OP_REQUIRES_SHARED(sim) {
+    const tscache_t* SC = s_snap_G.SC[vi];
+    tn_passsrc P;
+    if (!tn_pass_source(SC, pass, NULL, &P)) return;
+    const tn_fbox* E = tn_fbox_get(SC, pass, &P);
+    const float (*run)[6] = E ? (const float (*)[6])E->b + P.nf : NULL;
+    for (int f = 0; f < P.nf; f++) {
+        float own[6];
+        const float* b = own;
+        if (run && f % TN_FBOX_RUN == 0 && !tn_boxes_meet(run[f / TN_FBOX_RUN], wb)) { f += TN_FBOX_RUN - 1; continue; }
+        if (run) b = E->b[f];
+        else if (!tn_face_wbox(SC, &P, &P.F[f], own)) continue;
+        if (!tn_boxes_meet(b, wb) || mod_fvec_reserve_noted(v, v->count + 1) != 0) continue;
+        terrain_snap_ground_face* o = (terrain_snap_ground_face*)v->data + v->count++;
+        o->key = (terrain_snap_fkey){ .sec = (int16_t)s_snap_G.visidx[vi], .pass = (uint8_t)pass, .face = (uint16_t)f };
+        o->kind = (uint8_t)tn_ground_kind(SC, &P.F[f]);
+        memcpy(o->b, b, sizeof o->b);
+    }
+}
+
+int terrain_snap_ground_faces(const float wb[6], const terrain_snap_ground_face** out) OP_REQUIRES(sim) {
+    static mod_fvec v OP_GUARDED_BY(sim);   /* thread-roles: filled and read by the scene's feed, on sim */
+    static const int passes[4] = { 0, 1, 3, 4 };
+    const terrain_snap_sector* ss = NULL;
+    const int ns = terrain_snap_sectors((const float (*)[6])wb, 1, NULL, &ss);
+    if (!v.elem_size) mod_fvec_init(&v, sizeof(terrain_snap_ground_face), 64, "terrain.snap.ground", 64);
+    v.count = 0;
+    for (int j = 0; j < ns; j++) {
+        const int vi = tn_snap_vi(ss[j].sec);
+        for (int q = 0; vi >= 0 && q < 4; q++) tn_snap_ground_pass(&v, vi, passes[q], wb);
+    }
+    *out = (const terrain_snap_ground_face*)v.data;
+    return ns < 0 ? -1 : (int)v.count;
+}
 int terrain_snap_clear_near(const float wb[6]) OP_REQUIRES_SHARED(sim) {
     if (!terrain_snap_ready()) return 0;
     const int nv = s_snap_G.nvis < 1024 ? s_snap_G.nvis : 1024;
@@ -23949,7 +24004,7 @@ int terrain_snap_face_corners(const terrain_snap_face* f, double w[4][3], int* k
         tn_pass_xyz(&P, ci[q], &v[0], &v[1], &v[2]);
         w[q][0] = (SC->originX + v[0]) * 16.0; w[q][1] = (SC->originY + v[1]) * 16.0; w[q][2] = (SC->originZ + v[2]) * 16.0;
     }
-    *kind = !F->mat.blend ? TERRAIN_GROUND_OPAQUE : SC->waves ? TERRAIN_GROUND_WAVES : TERRAIN_GROUND_CLEAR;
+    *kind = tn_ground_kind(SC, F);
     return n;
 }
 

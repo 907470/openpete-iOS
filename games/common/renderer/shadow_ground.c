@@ -20,6 +20,9 @@
 // where that scene draws them. On a tick the shadow is fed before the terrain and
 // its fans wait here until the terrain is in; on a present between ticks the
 // terrain comes first and a fan is served as it is queued.
+//
+// Which faces lie near a fan is gathered once and holds until the game runs
+// again: the presents in between only ask those faces.
 
 #include "renderer/shadow_ground.h"
 #include "renderer/shadow.h"          /* SHADOW_FAN_RING */
@@ -27,7 +30,7 @@
 #include "openpete_native_render.h"
 
 #include "openpete_env_rows.h"
-#include "openpete_fiber.h"          /* openpete_feed_key_now */
+#include "openpete_fiber.h"          /* openpete_feed_key_now, openpete_guest_generation */
 #include "openpete_subtick_view.h"   /* openpete_subtick_view_active */
 #include "renderer/env_knob.h"
 
@@ -55,6 +58,13 @@
 #define GROUND_FLAT 0.5
 /* View-Z a face is cut at towards the camera. */
 #define GROUND_NEAR 32.0
+/* World units a fan's box may move before the faces near it are gathered again. A
+ * player covers less between two ticks but for a warp. */
+#define GROUND_SWEEP 256.0f
+/* World units a face's corners may move between two ticks. */
+#define GROUND_DRIFT 128.0f
+/* Faces gathered for one fan. */
+#define GROUND_LIST 512
 
 /* A see-through face under a fan. */
 typedef struct {
@@ -74,6 +84,16 @@ typedef struct {
     terrain_snap_box box;        /* where that ground stands on the screen */
 } ground_fan;
 
+/* The faces near a fan, drawn or not, the see-through ones first. */
+typedef struct {
+    unsigned guest;              /* openpete_guest_generation at the gathering */
+    uint64_t vis[16];            /* the sectors visible then */
+    float    box[6];             /* the search boxes it holds for lie inside this one */
+    int      n, clear;           /* the faces, and how many are see-through */
+    struct { terrain_snap_fkey key; float b[6]; } f[GROUND_LIST];   /* with the box their corners stay in */
+} ground_list;
+
+static ground_list s_list[OPENPETE_SHADOW_FANS] OP_GUARDED_BY(sim);
 static ground_fan s_wait[OPENPETE_SHADOW_FANS] OP_GUARDED_BY(sim);
 static int        s_wait_n OP_GUARDED_BY(sim);
 static unsigned   s_wait_epoch OP_GUARDED_BY(sim);
@@ -171,34 +191,126 @@ static int ground_flat(double w[4][3]) {
     return fabs(off) <= GROUND_FLAT * sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
 }
 
+/** @brief Whether two boxes meet.
+ * @param a The first: x0, y0, z0, x1, y1, z1.
+ * @param b The second.
+ * @return 1 when they do. */
+static int ground_boxes_meet(const float a[6], const float b[6]) {
+    return a[0] <= b[3] && b[0] <= a[3] && a[1] <= b[4] && b[1] <= a[4] && a[2] <= b[5] && b[2] <= a[5];
+}
+
+/** @brief Widen a box on every side.
+ * @param b The box.
+ * @param by How far.
+ * @param out Receives the wider one. */
+static void ground_widen(const float b[6], float by, float out[6]) {
+    for (int c = 0; c < 3; c++) { out[c] = b[c] - by; out[c + 3] = b[c + 3] + by; }
+}
+
+/** @brief The world box of a face's corners.
+ * @param q The face, its corners in world units.
+ * @param b Receives the box. */
+static void ground_corner_box(const ground_face* q, float b[6]) {
+    for (int c = 0; c < 3; c++) { b[c] = 1e30f; b[c + 3] = -1e30f; }
+    for (int k = 0; k < q->nc; k++)
+        for (int c = 0; c < 3; c++) {
+            b[c] = fminf(b[c], (float)q->w[k][c]);
+            b[c + 3] = fmaxf(b[c + 3], (float)q->w[k][c]);
+        }
+}
+
+/** @brief Gather the faces within a distance of a search box.
+ *
+ * Without a see-through one the list stays empty.
+ * @param l The list; its stamps are current.
+ * @param wb The search box.
+ * @param sweep The distance.
+ * @return 1, or 0 when the list is too short for them. */
+static int ground_gather(ground_list* l, const float wb[6], float sweep) OP_REQUIRES(sim) {
+    float far[6];
+    ground_widen(wb, sweep, l->box);
+    ground_widen(l->box, GROUND_DRIFT, far);
+    l->n = l->clear = 0;
+    if (!terrain_snap_clear_near(far)) return 1;
+    const terrain_snap_ground_face* f;
+    const int n = terrain_snap_ground_faces(far, &f);
+    for (int pass = 0; pass < 2; pass++) {
+        const int kind = pass ? TERRAIN_GROUND_OPAQUE : TERRAIN_GROUND_CLEAR;
+        for (int i = 0; i < n; i++) {
+            if (f[i].kind != kind) continue;
+            if (l->n == GROUND_LIST) return 0;
+            l->f[l->n].key = f[i].key;
+            ground_widen(f[i].b, GROUND_DRIFT, l->f[l->n++].b);
+        }
+        if (!pass) l->clear = l->n;
+        if (!l->clear) break;
+    }
+    return 1;
+}
+
+/** @brief The faces a fan's search box can meet, gathered anew when the last ones do not hold.
+ *
+ * They hold while the game has not run, the box stays inside the gathered one and
+ * no sector has come into view.
+ * @param fan The fan's index in the scene.
+ * @param wb Its search box.
+ * @return The list. */
+static const ground_list* ground_near(int fan, const float wb[6]) OP_REQUIRES(sim) {
+    ground_list* l = &s_list[fan];
+    uint64_t vis[16], came = 0;
+    int in = l->guest == openpete_guest_generation();
+    terrain_snap_visible(vis);
+    for (int i = 0; i < 16; i++) came |= vis[i] & ~l->vis[i];
+    for (int c = 0; c < 3; c++) in &= l->box[c] <= wb[c] && wb[c + 3] <= l->box[c + 3];
+    if (in && !came) return l;
+    l->guest = openpete_guest_generation();
+    memcpy(l->vis, vis, sizeof l->vis);
+    if (!ground_gather(l, wb, GROUND_SWEEP)) ground_gather(l, wb, 0.0f);
+    return l;
+}
+
+/** @brief Read a face of a list as the present draws it.
+ * @param f The face.
+ * @param wb The search box.
+ * @param P The camera's world place.
+ * @param q Receives its corners, camera-relative.
+ * @param kind Receives its TERRAIN_GROUND_*.
+ * @return Its corner count, or 0 when it is not drawn or its corners' box misses the search box. */
+static int ground_face_now(const terrain_snap_fkey* f, const float wb[6], const double P[3], ground_face* q, int* kind) OP_REQUIRES(sim) {
+    float b[6];
+    q->key = *f;
+    q->nc = terrain_snap_face_corners(&(terrain_snap_face){ .sec = f->sec, .pass = f->pass, .face = f->face }, q->w, kind);
+    if (!q->nc) return 0;
+    ground_corner_box(q, b);
+    if (!ground_boxes_meet(b, wb) || !terrain_snap_face_verdict(f->sec, f->pass, f->face)) return 0;
+    for (int k = 0; k < q->nc; k++)
+        for (int c = 0; c < 3; c++) q->w[k][c] -= P[c];
+    return q->nc;
+}
+
 /** @brief Read the faces drawn in a fan's box: its gaps to the see-through and to the opaque ones, and the former themselves.
  * @param g The fan.
  * @param P The camera's world place.
  * @param clear Receives the gaps to the see-through faces; HUGE_VAL where none covers the point.
- * @param opaque Receives those to the opaque faces.
+ * @param opaque Receives those to the opaque faces; not read when no see-through face is there.
  * @param face Receives the see-through faces that are not steep.
  * @return Their count, at most GROUND_FACES. */
 static int ground_read(const ground_fan* g, const double P[3], double clear[GROUND_POINTS],
                        double opaque[GROUND_POINTS], ground_face face[GROUND_FACES]) OP_REQUIRES(sim) {
     for (int i = 0; i < GROUND_POINTS; i++) clear[i] = opaque[i] = HUGE_VAL;
-    float wb[1][6];
-    for (int c = 0; c < 3; c++) { wb[0][c] = (float)(P[c] + g->lo[c]); wb[0][c + 3] = (float)(P[c] + g->hi[c]); }
-    if (!terrain_snap_clear_near(wb[0])) return 0;
-    const terrain_snap_face* f;
-    const int n = terrain_snap_faces((const float (*)[6])wb, 1, &f);
+    float wb[6];
+    for (int c = 0; c < 3; c++) { wb[c] = (float)(P[c] + g->lo[c]); wb[c + 3] = (float)(P[c] + g->hi[c]); }
+    const ground_list* l = ground_near(g->fan, wb);
     int count = 0;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < l->n; i++) {
+        if (i == l->clear && !count) break;
         ground_face q;
         int kind;
-        q.nc = f[i].verd == TERRAIN_FACE_DROPPED ? 0 : terrain_snap_face_corners(&f[i], q.w, &kind);
-        if (!q.nc || kind == TERRAIN_GROUND_WAVES) continue;
-        for (int k = 0; k < q.nc; k++)
-            for (int c = 0; c < 3; c++) q.w[k][c] -= P[c];
+        if (!ground_boxes_meet(l->f[i].b, wb) || !ground_face_now(&l->f[i].key, wb, P, &q, &kind)) continue;
         double* gap = kind == TERRAIN_GROUND_CLEAR ? clear : opaque;
-        int level = ground_gaps_add(g, q.w[0], q.w[1], q.w[q.nc - 1], gap);
+        int level = ground_gaps_add(g, q.w[0], q.w[1], q.w[q.nc == 4 ? 3 : 2], gap);
         if (q.nc == 4) level |= ground_gaps_add(g, q.w[1], q.w[2], q.w[3], gap);
         if (!level || kind != TERRAIN_GROUND_CLEAR || count >= GROUND_FACES) continue;
-        q.key = (terrain_snap_fkey){ .sec = f[i].sec, .pass = f[i].pass, .face = f[i].face };
         q.flat = q.nc == 3 || ground_flat(q.w);
         face[count++] = q;
     }
