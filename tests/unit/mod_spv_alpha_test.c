@@ -76,6 +76,85 @@ static const alpha_case_t k_cases[] = {
       OPENPETE_MOD_ALPHA_CHANGED, 1 },
     { "changed from the second turn on", MATERIAL "{ vec4 c = base, d = base; for (int i = 0; i < 4; i++) "
       "{ c = d; d.a = 1.0; } return c; }\n", NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "two values swapped by a loop", UNIFORMS MATERIAL
+      "{ float x = base.a, y = base.r; for (int i = 0; i < pick.x; i++) { float t = x; x = y; y = "
+      "t; } return vec4(base.rgb, x); }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "a change that takes three turns to arrive", UNIFORMS MATERIAL
+      "{ float x = base.a, y = base.a, z = base.a; for (int i = 0; i < pick.x; i++) { x = y; y = z; "
+      "z = base.r; } return vec4(base.rgb, x); }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "change behind a break of an inner loop", UNIFORMS MATERIAL
+      "{ vec4 c = base; for (int i = 0; i < pick.x; i++) { for (int j = 0; j < pick.y; j++) { if (j "
+      "== 3) { c.a = 0.5; break; } if (j == 2) continue; } if (i == 1) break; } return c; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "a swap in the inner of two loops", MATERIAL
+      "{ vec4 c = base; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { vec4 d = c; if (i "
+      "== j) d = d.abgr; c = d; } return c; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "return inside do and while", UNIFORMS MATERIAL
+      "{ vec4 c = base; do { if (pick.x == 1) return c; c.a = 0.0; } while (pick.y == 1); return "
+      "base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "a loop left by return alone", UNIFORMS MATERIAL
+      "{ for (;;) { if (pick.x > 0) return base; if (pick.y > 0) base.a = 1.0; } }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "a case that falls into the next", UNIFORMS MATERIAL
+      "{ switch (pick.x) { case 0: base.a = 0.0; case 1: break; default: base.r = 0.0; } return "
+      "base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "a switch without a default", UNIFORMS MATERIAL
+      "{ switch (pick.x) { case 0: base.a = 0.0; break; } return base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "a constant the pipeline sets", "layout(constant_id = 90) const int OP_CASE = 0;\n" MATERIAL
+      "{ if (OP_CASE == 1) base.a = 0.0; return base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "a component the pipeline chooses", "layout(constant_id = 90) const int OP_CASE = 0;\n" MATERIAL
+      "{ base[OP_CASE] = 0.0; return base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "a member of a struct", "struct held { vec4 c; float f; };\n" MATERIAL
+      "{ held q; q.c = base; q.c.a = 0.5; return q.c; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "an element of an array", UNIFORMS MATERIAL
+      "{ vec4 a[2]; a[0] = base; a[1] = vec4(0.0); return a[pick.x & 1]; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "a column of a matrix", MATERIAL
+      "{ mat4 m = mat4(1.0); m[0] = base; m[0].a = 0.0; return m[0]; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "a global changed by a helper", "vec4 held;\nvoid f() { held.a = 0.0; }\n" MATERIAL
+      "{ held = base; f(); return held; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "the alpha alone handed to a helper", "void f(inout float x) { x = 0.0; }\n" MATERIAL
+      "{ f(base.a); return base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "a helper that may leave its result unset", UNIFORMS "void f(out vec4 x) { if (pick.x > 0) x = vec4(0.0); }\n" MATERIAL
+      "{ f(base); return base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "an instruction that writes through a pointer", MATERIAL
+      "{ base.r = modf(base.g, base.a); return base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "one helper with two answers", UNIFORMS "vec4 f(vec4 c, bool z) { if (z) c.a = 0.0; return c; }\n" MATERIAL
+      "{ vec4 q = f(base, false); return f(q, pick.x > 0); }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "the last argument wins", "void f(inout vec4 x, inout vec4 y) { x.a = 0.0; y.r = 0.0; }\n" MATERIAL
+      "{ f(base, base); return base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_KEPT, 0 },
+    { "chosen by a condition", UNIFORMS MATERIAL
+      "{ return pick.x > 0 ? base : base.rgbb; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 1 },
+    { "mixed by a condition", UNIFORMS MATERIAL
+      "{ return mix(base, vec4(0.0), bvec4(pick.x > 0)); }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "a path without a return", UNIFORMS MATERIAL
+      "{ if (pick.x > 0) return base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "comma", MATERIAL
+      "{ return (base.a = 0.0, base); }\n",
+      NULL, OPENPETE_MOD_ALPHA_CHANGED, 0 },
+    { "writes the sample mask", MATERIAL
+      "{ gl_SampleMask[0] = 0; return base; }\n",
+      NULL, OPENPETE_MOD_ALPHA_WRITES, 0 },
+
     { "discard in a helper", HELPER_DISCARD, NULL, OPENPETE_MOD_ALPHA_DROPS, 0 },
     { "discard under the filter", HELPER_DISCARD, OPENPETE_MOD_TWIN_PREAMBLE, OPENPETE_MOD_ALPHA_WRITES, 0 },
     { "writes the depth", MATERIAL "{ gl_FragDepth = 0.0; return base; }\n", NULL, OPENPETE_MOD_ALPHA_WRITES, 0 },
