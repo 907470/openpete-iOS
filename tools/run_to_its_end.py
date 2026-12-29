@@ -17,6 +17,10 @@ ends one second after the KILL whatever still holds it: a child that left the
 group with the pipe, a reader of its output that stands still. A
 signal that was ignored when this process started (nohup) stays ignored by both.
 
+Before those lines LOG says how long the threads of CMD ran and how long they
+waited for a core (Linux), in the last line of every run that was not stopped:
+whether a run against the wall clock had the cores to decide anything.
+
 Exit: 124 when the limit stopped CMD, 128 + N when signal N to this process or,
 as TERM, the loss of its stdout did, whatever CMD answers: a program that takes
 the signal and ends in good order says 0. LOG says so in a line of its own, not
@@ -34,6 +38,49 @@ STOPPED = 124
 GRACE = 10
 END = re.compile(rb"\bexit: reason=")
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+class Waiting(threading.Thread):
+    """How long the threads of a command ran, and how long they stood ready without a core (Linux), looked up every LOOK seconds while it runs."""
+
+    LOOK, PROC = 1.0, "/proc"
+
+    def __init__(self, session):
+        """Watch the processes of SESSION, the command's own and all it starts."""
+        super().__init__(daemon=True)
+        self.session, self.began, self.done, self.seen = str(session), time.monotonic(), threading.Event(), {}
+
+    def threads(self):
+        """Yield the folder of every thread there is now of the session's processes."""
+        for pid in filter(str.isdigit, os.listdir(self.PROC)):
+            try:
+                with open(f"{self.PROC}/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                    if f.read().rsplit(")", 1)[1].split()[3] == self.session:
+                        yield from (f"{self.PROC}/{pid}/task/{thread}" for thread in os.listdir(f"{self.PROC}/{pid}/task"))
+            except (OSError, IndexError):   # it has just ended
+                continue
+
+    def look(self):
+        """Note the nanoseconds every thread ran and waited; one that has ended keeps what it had."""
+        for thread in self.threads():
+            try:
+                with open(f"{thread}/schedstat", encoding="ascii") as f:
+                    self.seen[thread] = tuple(map(int, f.read().split()[:2]))
+            except (OSError, ValueError):   # it has just ended, or the system does not say
+                continue
+
+    def run(self):
+        """Look until line() is asked for."""
+        while os.path.isdir(self.PROC) and not self.done.wait(self.LOOK):
+            self.look()
+
+    def line(self):
+        """Return the log's last line once the command has ended; there is one for every run, so that the command cannot have written it."""
+        self.done.set()
+        self.join()
+        ran, waited = (sum(times[n] for times in self.seen.values()) / 1e9 for n in (0, 1))
+        said = f"the run's threads ran {ran:.1f} s and waited {waited:.1f} s for a core" if ran >= 0.1 else "nothing was seen of the run's threads"
+        return f"\n[psx-oracle] cores: {said}, over {time.monotonic() - self.began:.0f} s\n".encode()
 
 
 class Group:
@@ -119,11 +166,13 @@ def main():
             return True
 
         group = Group(command, give_up)
+        waiting = Waiting(group.leader.pid)
         timer = threading.Timer(limit, group.stop, (signal.SIGTERM, STOPPED))
         timer.daemon = True
         armed = lost = False
         try:
             group.take_signals()
+            waiting.start()
             for line in group.leader.stdout:
                 line = line.replace(b"\r", b"")
                 log.write(line)
@@ -139,6 +188,7 @@ def main():
             raise
         code = group.ended()
         timer.cancel()
+        log.write(waiting.line())
         if group.stopped:
             code = group.stopped
             last.acquire()

@@ -865,8 +865,19 @@ production, so a write that path could make into a hashed row is
 reachable only here. The run paces to the display, so the row runs
 with `--truncate 6000` (about 3000 records, the first level load
 included, ~95 s); it fails as VACUOUS unless the log carries
-`present-thread: started` and a nonzero `scene(s) presented`, and SKIPs
-without a display or the lvp ICD. Its controls: `OPENPETE_EAGER=0` trips
+`present-thread: started`, a nonzero `scene(s) presented` and at least 5 scenes
+between ticks for 100 ticks, and SKIPs
+without a display or the lvp ICD. Beside others that hold all cores llvmpipe draws
+too slowly for the last of these, and openpete leaves the scenes between ticks out.
+The finding then begins with `too-few-cores:`, else with `few-scenes:`. A row that says
+`too-few-cores` has decided nothing and is to be run again alone, in a timing window;
+if it says so there too, openpete's own threads crowd one another, and it never gets a
+PASS. The log's last line, `[psx-oracle] cores:`, by `tools/run_to_its_end.py`, gives the
+figure: 0.1 s waited in each second run on a quiet machine, 0.5 s bound to three cores, 1.7
+to 5.9 s where others held all of them, the limit being 1.0. It was drawn from one run a
+load and game on one machine of 16 cores; every windowed run prints its own. The launcher
+looks once a second at the threads of its command's session, so what lives shorter, the
+last second and a process that leaves the session are not in the figure. Its controls: `OPENPETE_EAGER=0` trips
 the vacuity check; `OPENPETE_PSXTRACE_POKE` fails at the poked record.
 
 `tests/harness/check_subtick_ram_guard.sh` is the sub-tick RAM-write row
@@ -976,9 +987,10 @@ that a check reads must be in the log once.
 An error or a warning in the run's log is a FAIL, named once a kind with its
 count. Two warnings are excused, each in one kind of run. In the windowed row:
 `pacer: sim slip: host stalled ...`, by which the pacer says that the loop came
-late for the wall clock. It does not say who held it up, and the row does not tell a
-loaded machine from a stall of openpete's own: `windowed: the loop came late for the
-wall clock N time(s), by N ms at most` is to be read. In a run that was given mods
+late for the wall clock. It does not say who held it up. Ten times and a second at
+most are let pass: on a quiet machine it was once, at the start, 339 ms at most. More is
+a FAIL, or, where the run's threads waited for a core at least a second for each second
+they ran, VACUOUS with `too-few-cores:`; want of cores never lets a run pass. In a run that was given mods
 (a forwarded `--mods-dir`): advice to a mod's author about a mod that runs as it asked, seven
 sentences held whole (`MOD_ADVICE`), such as `mods: ID uses raw-tier addresses: ...` of one that
 overrides by a fixed address; the judge notes which and how often. That a mod was skipped, or

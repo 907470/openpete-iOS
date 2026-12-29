@@ -383,6 +383,7 @@ SPOILS = {
     "ram-written": ("windowed", "ram-guard", sub("^sub-tick", "GUEST RAM WRITTEN at 0x1\nsub-tick")),
     "guard-hit": ("windowed", "ram-guard", sub("hits=0", "hits=1")),
     "guard-unarmed": ("windowed", "ram-guard", sub("armed_presents=37", "armed_presents=0")),
+    "few-sub-ticks": ("windowed", "windowed", sub("18 intermediate", "1 intermediate")),
     "scene-lost": ("windowed", "windowed", sub("43 scene", "44 scene")),
     "stage-lost": ("windowed", "windowed", sub("1 staged", "0 staged")),
     "nothing-re-extracted": ("re-extract", "re-extract", sub("re-extracts=9", "re-extracts=0")),

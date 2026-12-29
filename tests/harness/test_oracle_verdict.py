@@ -305,6 +305,50 @@ class Verdicts(unittest.TestCase):
                 if len(part) > 12:
                     self.assertIn(part.strip(), said.replace('\\"', '"'), text)
 
+    @staticmethod
+    def cores(ran, waited):
+        """Return the launcher's last line for a run whose threads RAN and WAITED that many seconds."""
+        return f"\n[psx-oracle] cores: the run's threads ran {ran} s and waited {waited} s for a core, over 60 s\n"
+
+    def test_how_late_a_windowed_loop_may_come(self):
+        """Ten times, and a second at most, are let pass; beyond that a run is a FAIL, or VACUOUS where its threads waited for a core as long as they ran; never a pass."""
+        def said(count, longest, cores):
+            """Return the result of a windowed run whose loop came late COUNT times, by LONGEST ms the last time, its log ended by CORES."""
+            slips = [f"  1.0000 [warn ] pacer: sim slip: host stalled {ms:.1f} ms (dropped 3 VBL period(s) of wall time)\n" for ms in [*[20] * (count - 1), longest][:count]]
+            want, log = oracle_fake.healthy("windowed")
+            log = log.replace("said 0 error(s) and 0 ", f"said 0 error(s) and {count} ").replace("music: summary", "".join(slips) + "music: summary")
+            return ov.judge(want, log + cores)
+        quiet, three, full, less = self.cores("246.0", "30.0"), self.cores("106.0", "49.0"), self.cores("90.0", "90.0"), self.cores("90.0", "89.9")
+        never = "\n[psx-oracle] cores: nothing was seen of the run's threads, over 1 s\n"
+        for count, longest, cores, verdict in ((0, 0, quiet, "PASS"), (1, 339, quiet, "PASS"), (10, 1000, quiet, "PASS"), (10, 1000, full, "PASS"), (10, 1000, "", "PASS"),
+                                               (11, 100, quiet, "FAIL"), (1, 1000.1, quiet, "FAIL"), (2, 1000.1, quiet, "FAIL"), (11, 100, three, "FAIL"), (11, 100, less, "FAIL"), (11, 100, "", "FAIL"),
+                                               (11, 100, never, "FAIL"), (11, 100, self.cores("0.0", "9.0"), "FAIL"), (11, 100, full, "VACUOUS"), (1, 2927, full, "VACUOUS"),
+                                               # openpete's own word for it: not the log's last line, or not a whole one
+                                               (11, 100, full + never, "FAIL"), (11, 100, full + quiet, "FAIL"), (11, 100, full + "x", "FAIL"), (11, 100, full.replace("\n[", "\nx ["), "FAIL")):
+            result = said(count, longest, cores)
+            self.assertEqual(result["verdict"], verdict, (count, longest, cores, result["findings"]))
+            found = [f for f in result["findings"] if "came late" in f["text"]]
+            self.assertEqual([f["kind"] for f in found], {"PASS": [], "FAIL": [""], "VACUOUS": ["too-few-cores"]}[verdict])
+            self.assertTrue(all(f["text"].startswith("too-few-cores: ") == (verdict == "VACUOUS") for f in found), found)
+            noted = [n for n in result["notes"] if n.startswith(f"windowed: the loop came late for the wall clock {count} time(s), by {float(longest if count else 0):.1f} ms at most; ")]
+            self.assertEqual(len(noted), 1, result["notes"])
+            self.assertIn({quiet: "waited 0.12 s for a core", "": "nothing says how long"}.get(cores, "for a core"), noted[0])
+
+    def test_the_share_of_scenes_between_ticks(self):
+        """A windowed run with fewer than five scenes between ticks for 100 ticks is VACUOUS, not FAIL, also with none, and says first whether it lacked cores."""
+        self.assertEqual(oracle_fake.RECORDS * ov.SUBTICK_SHARE, 2)
+        busy, quiet = self.cores("73.0", "243.0"), self.cores("196.0", "18.0")
+        for scenes, cores, verdict, kind in ((2, busy, "PASS", None), (1, busy, "VACUOUS", "too-few-cores"), (1, quiet, "VACUOUS", "few-scenes"), (1, "", "VACUOUS", "few-scenes"),
+                                             (0, busy, "VACUOUS", "too-few-cores"), (0, quiet, "VACUOUS", "few-scenes")):
+            want, log = oracle_fake.healthy("windowed")
+            result = ov.judge(want, log.replace("18 intermediate", f"{scenes} intermediate") + cores)
+            self.assertEqual(result["verdict"], verdict, (scenes, cores))
+            self.assertEqual([f["kind"] for f in result["findings"]], [] if kind is None else [kind])
+            self.assertTrue(all(f["text"].startswith(f"{kind}: ") for f in result["findings"]), result["findings"])
+        want, log = oracle_fake.healthy("windowed")
+        with unittest.mock.patch.object(ov, "SUBTICK_SHARE", 0.5):   # of 40 ticks: 18 scenes are fewer than 20
+            self.assertEqual(ov.judge(want, log)["verdict"], "VACUOUS")
+
     def test_complaints_at_a_stop(self):
         """Only the line of the failure the verifier names, and the schedule's own behind it, are the stop's, once each."""
         want, log = oracle_fake.healthy()

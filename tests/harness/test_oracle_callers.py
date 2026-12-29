@@ -21,6 +21,7 @@ import time
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,6 +118,12 @@ class Gate(identity.GoldenIdentity):
         out.unlink(missing_ok=True)
         full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or re.match(r"OPENPETE_(SANDBOX|CARD_|BACKGROUND|BIOS_SHA256)", k)}
         full.update({"OPENPETE_BIN": str(self.stub), "OPENPETE_BIOS": str(self.bios), "OPENPETE_ORACLE_RESULT": str(out), **(env or {})})
+        # A windowed row asks for a private display and a software renderer; the stub in place of openpete needs neither.
+        shims = self.dir / "shims"
+        shims.mkdir(exist_ok=True)
+        (shims / "xvfb-run").write_text('#!/bin/sh\nwhile :; do case "$1" in -a) shift ;; -s) shift 2 ;; *) break ;; esac; done\nexec "$@"\n')
+        (shims / "xvfb-run").chmod(0o755)
+        full.update({"PATH": f"{shims}:{full['PATH']}", "VK_ICD_FILENAMES": full.get("VK_ICD_FILENAMES", "/none/lvp_icd.x86_64.json")})
         short = [args[0]] if script != GATE else []
         run = subprocess.run([cwd / script, *short, "--game", game, "--recipe", recipe, *args[len(short):]], cwd=cwd, env=full, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -226,7 +233,7 @@ class Gate(identity.GoldenIdentity):
             run = subprocess.run([sys.executable, tool, log, "1", "sh", "-c", script], stdout=subprocess.PIPE, text=True, timeout=40)
             return run.returncode, run.stdout
         self.assertEqual(of("echo a; printf 'exit: reason=x\\r\\nb'; exit 3"), (3, "a\nexit: reason=x\nb"))
-        self.assertEqual(log.read_text(), "a\nexit: reason=x\nb")
+        self.assertRegex(log.read_text(), r"\Aa\nexit: reason=x\nb\n\[psx-oracle\] cores: nothing was seen of the run's threads, over \d s\n\Z")   # nobody looks in the first second
         self.assertEqual(of("kill -9 $$")[0], 137)
         code, said = of(f"sleep 60 & echo $! > '{self.dir}/child'; echo exit: reason=x; wait")
         self.assertEqual((code, said.splitlines()[-1]), (124, "[psx-oracle] stopped: the run said its end and had not ended 1 s later"))
@@ -284,6 +291,47 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         run.send_signal(signal.SIGTERM)
         self.assertEqual((run.wait(30), alive(child), run.stderr.read()), (143, False, ""))
         run.stderr.close()
+
+    @unittest.skipUnless(os.path.exists("/proc/self/schedstat"), "the system does not say how long a thread waited for a core")
+    def test_the_launcher_says_who_waited_for_a_core(self):
+        """The log ends with the seconds the command's threads ran and waited for a core: every thread of every process it starts, to its end, and nobody else's."""
+        core, log = str(min(os.sched_getaffinity(0))), self.dir / "cores.log"
+        # Three threads beside an idle first one, in a process the command starts, each until it has had one second of the core they share.
+        work = ("import hashlib, threading, time\ndef one():\n    while time.thread_time() < 1.0: hashlib.sha256(bytes(1 << 20)).digest()\n"
+                "for t in [threading.Thread(target=one) for _ in range(3)]: t.start()")
+        other = subprocess.Popen(["taskset", "-c", core, "sh", "-c", "while :; do :; done"])
+        try:
+            run = subprocess.run([ROOT / "tools/run_to_its_end.py", log, "5", "taskset", "-c", core, "sh", "-c", '"$0" -c "$1" & wait', sys.executable, work], stdout=subprocess.PIPE)
+        finally:
+            other.kill()
+            other.wait()
+        said = re.search(rb"\n\[psx-oracle\] cores: the run's threads ran (\d+\.\d) s and waited (\d+\.\d) s for a core, over \d+ s\n\Z", log.read_bytes())
+        self.assertEqual((run.returncode, run.stdout), (0, b""))
+        self.assertIsNotNone(said, log.read_text())
+        ran, waited = float(said[1]), float(said[2])
+        self.assertTrue(1.8 <= ran <= 3.7, said[0])   # up to the last second is missing
+        self.assertGreater(waited, ran, "three threads and another's loop on one core wait longer than they run")
+
+    def test_what_the_launcher_sees(self):
+        """Every thread of the session's processes is noted; one without figures is left out alone; a run nobody saw anything of still gets the last line."""
+        import run_to_its_end as launcher
+        proc = self.dir / "proc"
+        for pid, session, threads in ((5, 5, {5: "2000000000 500000000 9", 6: None, 7: "1000000000 1000000000 9"}), (8, 5, {8: "0 1500000000 1"}), (9, 4, {9: "7000000000 0 1"}), (10, 5, {10: "x"})):
+            for thread, said in threads.items():
+                (proc / f"{pid}/task/{thread}").mkdir(parents=True)
+                if said is not None:
+                    (proc / f"{pid}/task/{thread}/schedstat").write_text(said)
+            (proc / f"{pid}/stat").write_text(f"{pid} (a) b) S 1 {pid} {session} 0")
+        (proc / "11").mkdir()
+        (proc / "uptime").write_text("")
+        for look, line in ((True, "cores: the run's threads ran 3.0 s and waited 3.0 s for a core, over 0 s"), (False, "cores: nothing was seen of the run's threads, over 0 s")):
+            with unittest.mock.patch.object(launcher.Waiting, "PROC", str(proc)):
+                waiting = launcher.Waiting(5)
+                if look:
+                    waiting.look()
+                    self.assertEqual(sorted(waiting.seen), [f"{proc}/5/task/5", f"{proc}/5/task/7", f"{proc}/8/task/8"])
+                waiting.start()
+                self.assertEqual(waiting.line().decode(), f"\n[psx-oracle] {line}\n")
 
     def test_the_launcher_ends_whatever_holds_it(self):
         """One second after the KILL a stopped launcher ends, though a child that left the group holds the pipe, or nobody reads what it writes."""
@@ -439,7 +487,7 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         self.stub.write_text(f'#!/bin/sh\nyes x | head -c 1000000\ncat "{self.dir}/other.txt" 1<> "$OPENPETE_ORACLE_LOG"\nexit 0\n')
         code, printed, _ = self.run_gate("", env={"OPENPETE_ORACLE_LOG": str(shared)})
         self.assertEqual(code, 2, printed)
-        self.assertEqual(set(shared.read_text().splitlines()), {"x"})
+        self.assertEqual({line for line in shared.read_text().splitlines() if line and "] cores: " not in line}, {"x"})
 
     def test_the_reference_card_is_not_overwritten(self):
         """OPENPETE_ORACLE_CARD_OUT naming the reference's card does not turn a difference into a match."""

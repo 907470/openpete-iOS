@@ -186,9 +186,9 @@ def fail(text, kind=""):
     return (FAIL, text, kind)
 
 
-def vacuous(text):
-    """A finding that makes the run VACUOUS."""
-    return (VACUOUS, text, "")
+def vacuous(text, kind=""):
+    """A finding that makes the run VACUOUS; KIND as in fail()."""
+    return (VACUOUS, text, kind)
 
 
 def check_entry(run):
@@ -660,8 +660,39 @@ def scene_accounting(run, presents, ring):
     return [fail("accounting: the scene counts do not reconcile")] if lost or staged else []
 
 
+# How many scenes between ticks a windowed run has to present, against the number of its ticks (several may lie between two). Measured: 81 to 99 for
+# 100 ticks on a quiet machine, 69 to 78 bound to three cores, 0.3 to 19 beside sixteen busy loops on sixteen cores: openpete then leaves these
+# scenes out, and the row has not run what it is for.
+SUBTICK_SHARE = 0.05
+
+# How long a windowed run's threads wait for a core in each second they run when the machine has too few for them, by the launcher's last line
+# (run_to_its_end.py). It never lets a run pass: one that had too few cores has decided nothing and is VACUOUS, whoever took them.
+# Measured: 0.08 to 0.12 on a quiet machine, 0.41 to 0.48 bound to three cores, 1.7 to 5.9 beside the loops, whether those give way or not.
+# That is one run a load and game, on one machine of sixteen cores; every windowed run notes its figure, so another machine shows whether the limit holds.
+WAITED = 1.0
+CORES = re.compile(r"\n\[psx-oracle\] cores: the run's threads ran (\d+\.\d) s and waited (\d+\.\d) s for a core, over \d+ s\n\Z")
+
+
+def waited(run):
+    """Return the seconds the run's threads waited for a core in each second they ran, or None when the log's last line does not say."""
+    said = CORES.search(run.log)
+    return float(said[2]) / float(said[1]) if said and float(said[1]) else None
+
+
+def cores_said(share):
+    """Put what waited() returned into words."""
+    return "nothing says how long its threads waited for a core" if share is None else f"its threads waited {share:.2f} s for a core in each second they ran"
+
+
+def few_scenes(run, text):
+    """The finding for a windowed run with too few scenes between ticks, of a kind of its own where the threads had too few cores: that one may come right alone."""
+    share = waited(run)
+    kind = "too-few-cores" if share is not None and share >= WAITED else "few-scenes"
+    return vacuous(f"{kind}: windowed: {text}; {cores_said(share)}", kind)
+
+
 def check_windowed(run):
-    """The present thread presented sub-tick scenes with its write refusal armed, and lost none."""
+    """The present thread presented sub-tick scenes, SUBTICK_SHARE of the number of ticks at least, with its write refusal armed, and lost none."""
     presents = run.row(r"present-thread: \d+ scene\(s\) presented")
     ring = run.row(r"scene-ring: \d+ scene\(s\) published")
     presented = count(presents, r"present-thread: (\d+) scene")
@@ -672,7 +703,9 @@ def check_windowed(run):
     if "present-thread: started" not in run.log or presented <= 0:
         out.append(vacuous("windowed: the present thread never presented"))
     if reextracts <= 0 or intermediate <= 0:
-        out.append(vacuous("windowed: no sub-tick scene was presented; the run verified the canonical path only"))
+        out.append(few_scenes(run, "no sub-tick scene was presented; the run verified the canonical path only"))
+    elif intermediate < SUBTICK_SHARE * run.records:
+        out.append(few_scenes(run, f"{intermediate} scenes between ticks were presented over {run.records} ticks, fewer than {100 * SUBTICK_SHARE:.0f} for 100"))
     if "present-ram: write refusal armed" not in run.log:
         out.append(vacuous("windowed: the present thread's write refusal never armed"))
     return out + scene_accounting(run, presents, ring)
@@ -733,8 +766,21 @@ def check_stop(run):
 
 
 # The windowed row runs against the wall clock. This one warning says that the loop came late, not whether the machine or openpete itself held it up;
-# the ticks are as many and the same.
+# the ticks are as many and the same. Once at the start is the rule, 339 ms at most; with others on 7 of 16 cores it was five times and 421 ms.
+# More than LATE_LOOPS, or a longer one, is a FAIL, or, where the threads waited for a core as long as WAITED says, a run that decided nothing.
 LATE_LOOP = re.compile(r"pacer: sim slip: host stalled (\d+\.\d) ms \(dropped \d+ VBL period\(s\) of wall time\)")
+LATE_LOOPS, LATE_MS = 10, 1000
+
+
+def late_loops(run, late):
+    """Note how often a windowed run's loop came LATE, a list of milliseconds, and return the finding when that is more than is let pass."""
+    share = waited(run)
+    text = f"the loop came late for the wall clock {len(late)} time(s), by {max(late, default=0):.1f} ms at most; {cores_said(share)}"
+    run.note(f"windowed: {text}")
+    if len(late) <= LATE_LOOPS and max(late, default=0) <= LATE_MS:
+        return []
+    beyond = f"windowed: {text}: more than {LATE_LOOPS} times or {LATE_MS} ms"
+    return [vacuous(f"too-few-cores: {beyond}", "too-few-cores") if share is not None and share >= WAITED else fail(beyond)]
 
 
 # What openpete says of a mod that runs as it asked to: advice to its author, or a time by the wall clock. A run that was given mods may say it.
@@ -774,8 +820,8 @@ def check_complaints(run):
     The port's log and PsyCross's warnings and errors come out in one form; a line outside it that speaks of a failure is
     a complaint no one counted. Where the run stopped at a divergence, the one line that names it and the one that names
     the schedule's failure behind it are of that finding's kind, once each. A windowed run may say that its loop came
-    late (LATE_LOOP); how often and by how much is noted. A run that was given mods may give their authors advice
-    (MOD_ADVICE); which and how often is noted."""
+    late (LATE_LOOP), as often and by as much as late_loops() lets pass. A run that was given mods may give their authors
+    advice (MOD_ADVICE); which and how often is noted."""
     said = re.findall(r"log: said (\d+) error\(s\) and (\d+) warning\(s\)", run.log)
     lines = [(m[1], m[2]) for m in LEVELLED.finditer(run.log) if m[1].startswith(("err", "warn"))]
     shown = tuple(str(sum(level.startswith(word) for level, _ in lines)) for word in ("err", "warn"))
@@ -790,8 +836,7 @@ def check_complaints(run):
     if run.want["windowed"]:
         late = [x for x in lines if x[0] == "warn" and LATE_LOOP.fullmatch(x[1])]
         lines = [x for x in lines if x not in late]
-        worst = max((float(LATE_LOOP.fullmatch(text)[1]) for _, text in late), default=0)
-        run.note(f"windowed: the loop came late for the wall clock {len(late)} time(s), by {worst:.1f} ms at most, held up by the machine or by openpete")
+        out += late_loops(run, [float(LATE_LOOP.fullmatch(text)[1]) for _, text in late])
     if run.want["mods"]:
         lines = mod_advice(run, lines)
     allowed, seen = stop_lines(run), {}
