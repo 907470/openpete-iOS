@@ -5,6 +5,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_subdirectory(lib/fmt)
 
+# openpete's path conversion (core/host/fs_path.cpp) is compiled in.
+get_filename_component(OPENPETE_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../.. ABSOLUTE)
+
 # Rabbitizer MIPS decoder
 add_library(rabbitizer STATIC)
 target_sources(rabbitizer PRIVATE
@@ -63,9 +66,16 @@ add_executable(PSXRecomp
     src/loop_classification.cpp
     src/annotations.cpp
     src/main_psx.cpp
+    ${OPENPETE_ROOT}/core/host/fs_path.cpp
 )
+if(WIN32)
+    # The UTF-8 code page and long paths: the first-boot build passes the
+    # player's folder names on the command line.
+    target_sources(PSXRecomp PRIVATE src/psxrecomp.rc)
+endif()
 target_include_directories(PSXRecomp PRIVATE
     include
+    ${OPENPETE_ROOT}/core/include
     lib/rabbitizer/include
     lib/rabbitizer/cplusplus/include
     lib/fmt/include

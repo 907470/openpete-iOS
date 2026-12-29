@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include "openpete_fs_path.h"
 #include <fstream>
 #include <map>
 #include <set>
@@ -294,7 +295,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::filesystem::path exe_path = argv[1];
+    std::filesystem::path exe_path = op_fs_path(argv[1]);
     std::string output_dir       = "generated";
     std::string extra_funcs_path;
     bool raw_bin = false;
@@ -371,7 +372,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    fmt::print("Parsing PS1-EXE: {}\n", exe_path.string());
+    fmt::print("Parsing PS1-EXE: {}\n", op_fs_text(exe_path));
 
     std::optional<PSXRecomp::PS1Executable> exe;
     if (raw_bin) {
@@ -381,7 +382,7 @@ int main(int argc, char** argv) {
          * is a placeholder — real entries come from --extra-funcs). */
         std::ifstream rf(exe_path, std::ios::binary);
         if (!rf) {
-            fmt::print(stderr, "Failed to open raw binary: {}\n", exe_path.string());
+            fmt::print(stderr, "Failed to open raw binary: {}\n", op_fs_text(exe_path));
             return 1;
         }
         std::vector<uint8_t> buf(2048, 0);
@@ -729,7 +730,7 @@ int main(int argc, char** argv) {
     // falling back to ./annotations/<stem>_annotations.csv for compat.
     PSXRecomp::AnnotationTable annotations;
     {
-        std::string stem = exe_path.filename().string();
+        std::string stem = op_fs_text(exe_path.filename());
         std::string ann_path = "annotations/" + stem + "_annotations.csv";
         if (annotations.load(ann_path.c_str()))
             fmt::print("✓ Loaded {} annotations from {}\n\n", annotations.count(), ann_path);
@@ -837,9 +838,9 @@ int main(int argc, char** argv) {
     // Use filename() not stem() because ".28" in SCUS_942.28 is part of the
     // serial, not an extension.
     std::string exe_stem =
-        output_stem.empty() ? exe_path.filename().string() : output_stem;
+        output_stem.empty() ? op_fs_text(exe_path.filename()) : output_stem;
 
-    std::filesystem::create_directories(output_dir);
+    std::filesystem::create_directories(op_fs_path(output_dir));
     std::string output_filename   = output_dir + "/" + exe_stem + "_full.c";
     std::string dispatch_filename = output_dir + "/" + exe_stem + "_dispatch.c";
     std::string discovered_log    = output_dir + "/discovered_functions.log";
