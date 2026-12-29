@@ -474,6 +474,9 @@ target_include_directories(psxtrace_schedule_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
     ${CMAKE_SOURCE_DIR}/core/include/psxrt)
 set_target_properties(psxtrace_schedule_test PROPERTIES C_STANDARD 11)
+add_test(NAME psxtrace_schedule_card_abort COMMAND psxtrace_schedule_test card-abort)
+add_test(NAME psxtrace_schedule_card_abort_other COMMAND psxtrace_schedule_test card-abort-other)
+add_test(NAME psxtrace_schedule_card_abort_refused COMMAND psxtrace_schedule_test card-abort-refused)
 add_test(NAME psxtrace_schedule_past_end COMMAND psxtrace_schedule_test past-end)
 add_test(NAME psxtrace_schedule_beyond_inside COMMAND psxtrace_schedule_test inside)
 add_test(NAME psxtrace_schedule_bounds COMMAND psxtrace_schedule_test bounds)

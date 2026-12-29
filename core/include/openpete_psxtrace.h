@@ -652,6 +652,15 @@ int  openpete_sched_next_read_issue(uint32_t* vbl_out);
  *        NULL.
  * @return 1 when the handler ran or vbl is not covered, else 0. */
 int  openpete_sched_sio0_served(uint32_t vbl, int* known);
+/** @brief Return whether the kernel's card driver gave a transfer up on reference VBLANK vbl.
+ *
+ * Read from a `.watch` sidecar of the driver's status word. The abort returns
+ * before the pad poll the `.sio0` sidecar tells a run of the handler by, so
+ * that one shows the same for an abort and for a vblank the driver never saw.
+ * @param vbl Reference VBLANK count.
+ * @param known Receives 1 when such a sidecar covers vbl, else 0.
+ * @return 1 when the driver gave up on it, else 0. */
+int  openpete_sched_card_abort(uint32_t vbl, int* known) OP_REQUIRES(sim);
 /** @brief Return whether the controller accepted a command on reference VBLANK vbl.
  *
  * Read from the `.padcmd` sidecar, the vsyncs libpad's command sequence

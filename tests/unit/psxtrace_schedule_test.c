@@ -89,7 +89,7 @@ static int write_file(const char* path, const char* ext, const char* text) {
 
 /** @brief Remove the sidecars and the captured log of a case. */
 static void cleanup(const char* path) {
-    const char* exts[] = { ".loads", ".vsync", ".cdsync", ".spuxfer", ".padcmd", ".sio0", ".card", ".vblpos", ".spuq", ".log" };
+    const char* exts[] = { ".loads", ".vsync", ".cdsync", ".spuxfer", ".padcmd", ".sio0", ".watch", ".card", ".vblpos", ".spuq", ".log" };
     for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
         char p[512];
         snprintf(p, sizeof(p), "%s%s", path, exts[i]);
@@ -656,6 +656,37 @@ static int run_own_vsync(void) {
     return g_fail;
 }
 
+/** @brief Run one of the card-abort cases and return its exit status.
+ *
+ * The driver gives up on the middle one of three vblanks without a poll, on
+ * either slot, and says nothing past its last store. A sidecar of another word
+ * holds no abort, and one that is refused in its last row leaves none behind.
+ * @param name card-abort, card-abort-other or card-abort-refused.
+ * @return 0 when every check passed, else 1. */
+static int run_card_abort(const char* name) {
+    OP_ROLE_BIND(sim);
+    const char* trace = "psxtrace_schedule_test.card-abort";
+    const int read = strcmp(name, "card-abort") == 0;
+    cleanup(trace);
+    char rows[400];
+    snprintf(rows, sizeof(rows), "psxtrace-watch 1 build=x addr=%s\n# idx rec vbl pc addr value tick\n"
+             "0 0 766 0x0000604C 0x80007569 0x00000008 1\n1 0 770 0x000050C8 0x80007569 0x00000011 2\n"
+             "2 0 776 0x000050C8 0x80007568 0x00000011 3\n3 0 777 0x0000604C 0x80007569 0x00000008 4\n%s# writes=4 records=3\n",
+             strcmp(name, "card-abort-other") == 0 ? "0x80007264" : "0x80007568",
+             strcmp(name, "card-abort-refused") == 0 ? "4 0 67108864 0x000050C8 0x80007568 0x00000011 5\n" : "");
+    check(write_file(trace, ".watch", rows) && write_file(trace, ".vsync", "psxtrace-vsync v1\n0 1 0 15 16 1500 1600 0\n"), "write the sidecars");
+    check(openpete_sched_open(trace) == 1, "schedule opens the sidecar");
+    static const struct { uint32_t vbl; int known, gave_up; } at[] = { {5, 1, 0}, {769, 1, 0}, {770, 1, 1}, {771, 1, 0}, {776, 1, 1}, {777, 1, 0}, {778, 0, 0} };
+    for (size_t i = 0; i < sizeof at / sizeof at[0]; i++) {
+        int known = 9;
+        const int gave_up = openpete_sched_card_abort(at[i].vbl, &known);
+        check(known == (at[i].known && read) && gave_up == (at[i].gave_up && read), "the abort's vblank");
+    }
+    cleanup(trace);
+    printf("%s: %s\n", name, g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
 /** @brief Run one of the SPU transfer cases as the sim thread, whose polls they make.
  * @param name spu-transfer, spu-transfer-outlasts or spu-transfer-run, the last also with -none or -wide.
  * @return The case's exit status, 64 for another name. */
@@ -824,6 +855,7 @@ int main(int argc, char** argv) {
     if (strcmp(argv[1], "cdsync-own-other") == 0) return run_cdsync_own(1);
     if (strcmp(argv[1], "read-polled") == 0) return run_read_polled();
     if (strcmp(argv[1], "own-vsync") == 0) return run_own_vsync();
+    if (strncmp(argv[1], "card-abort", 10) == 0) return run_card_abort(argv[1]);
     if (strncmp(argv[1], "read-slip-", 10) == 0) return run_read_slip(argv[1]);
     if (strncmp(argv[1], "spu-transfer", 12) == 0) return run_spu_transfer_case(argv[1]);
     if (strcmp(argv[1], "vblpos-covered") == 0) return run_vblpos_covered();

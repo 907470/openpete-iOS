@@ -364,6 +364,19 @@ static int      s_in_load = 0, s_in_load_known = 0;
 static uint32_t s_records_skipped = 0, s_windows_seen = 0, s_load_waits = 0;
 extern int psyq_game_load_window_active(uint32_t value) __attribute__((weak));
 
+/* The kernel's word of the slots' status bytes (_card_status), and the status of a transfer no card answered. */
+#define CARD_STATUS_ADDR "addr=0x80007568"
+#define CARD_STATUS_TIMEOUT 0x11u
+
+/** @brief Report whether a `.watch` sidecar follows the card driver's status word.
+ * @param buf The sidecar's text.
+ * @return 1 when its first line names that word. */
+static int watches_card_status(const char* buf) {
+    const char* end = strchr(buf, '\n');
+    const char* at = strstr(buf, CARD_STATUS_ADDR);
+    return at && end && at < end;
+}
+
 /** @brief Load the `.watch` sidecar into s_win, the record ranges during which the loader was active.
  *
  * Each row is a store to the watched word. The store's new value is
@@ -377,7 +390,7 @@ extern int psyq_game_load_window_active(uint32_t value) __attribute__((weak));
 static int load_watch(const char* trace) {
     char* buf = read_sidecar(trace, ".watch", "psxtrace-watch");
     if (!buf) return 0;
-    if (!psyq_game_load_window_active) { free(buf); return 0; }
+    if (!psyq_game_load_window_active || watches_card_status(buf)) { free(buf); return 0; }
     uint32_t cap = 0;
     s_win = openpete_rows_reserve(NULL, &cap, 1u, sizeof(*s_win), 64u);
     if (!s_win) return sidecar_oom(buf, NULL, ".watch", 0);
@@ -419,6 +432,11 @@ typedef struct { uint8_t* bits; uint32_t n, first, served, skipped; } vbl_set_t;
  * about 312 hours at 59.826 Hz and an 8 MiB bitmap. */
 #define SCHED_VBL_MAX (1u << 26)
 static vbl_set_t s_sio0, s_padcmd;
+/* The vblanks the card driver gave a transfer up on, where the recording
+ * watched its status word, the vblank after the last store it saw, and how
+ * many there are. */
+typedef struct { vbl_set_t at; uint32_t end, n; } card_aborts_t;
+static card_aborts_t s_aborts OP_GUARDED_BY(sim) = {{NULL, 0, 0, 0, 0}, 0, 0};
 
 /** @brief Add reference VBLANK vbl to the bitmap set, growing it by doubling from 4096 bits.
  *
@@ -517,6 +535,30 @@ static int load_sio0(const char* trace) {
     free(buf);
     if (max + 1u < s_sio0.n) s_sio0.n = max + 1u;
     return s_sio0.n != 0;
+}
+
+/** @brief Load the vblanks the card driver gave a transfer up on from a `.watch` sidecar of its status word.
+ *
+ * Each row is a store of a slot's status; the one of a transfer no card
+ * answered is the driver's abort.
+ * @param trace Path of the golden trace.
+ * @param a Receives them; empty when the sidecar follows another word or is refused. */
+static void load_card_aborts(const char* trace, card_aborts_t* a) {
+    char* buf = read_sidecar(trace, ".watch", "psxtrace-watch");
+    if (!buf) return;
+    int whole = watches_card_status(buf);
+    for (char* line = whole ? strtok(buf, "\n") : NULL; whole && line; line = strtok(NULL, "\n")) {
+        unsigned vbl, status;
+        if (sscanf(line, "%*u %*u %u %*x %*x %x", &vbl, &status) != 2) continue;
+        const int gave_up = status == CARD_STATUS_TIMEOUT;
+        whole = vbl < SCHED_VBL_MAX && (!gave_up || vbl_set_add(&a->at, vbl));
+        a->n += (uint32_t)gave_up;
+        a->end = vbl + 1u;
+        if (!whole) OPL_ERROR_F("psxtrace", "schedule: .watch: vblank %u is past %u or found no memory; the file is refused", vbl, SCHED_VBL_MAX - 1u);
+    }
+    free(buf);
+    if (!whole) { vbl_set_drop(&a->at); a->n = a->end = 0; }
+    if (a->end) OPL_INFO_F("psxtrace", "schedule: %u card transfers given up, known up to vblank %u", a->n, a->end - 1u);
 }
 
 /* The reference's polls of one library function: one row per run of calls
@@ -746,6 +788,18 @@ const uint32_t* openpete_sched_card_steps(uint32_t vbl, uint32_t* n_out) {
 }
 
 int openpete_sched_sio0_served(uint32_t vbl, int* known) { return vbl_set_has(&s_sio0, vbl, known); }
+int openpete_sched_card_abort(uint32_t vbl, int* known) OP_REQUIRES(sim) {
+    vbl_set_t* at = &s_aborts.at;
+    *known = s_active && vbl < s_aborts.end;
+    if (!*known || !at->bits || vbl >= at->n || !((at->bits[vbl / 8u] >> (vbl % 8u)) & 1)) return 0;
+    at->served++;
+    return 1;
+}
+/** @brief Write the line that says how many of the recorded aborts openpete's card driver made, where they are recorded.
+ * @param a The aborts. */
+static void card_aborts_line(const card_aborts_t* a) {
+    if (a->end) OPL_INFO_F("psxtrace", "schedule: card transfers given up: %u of the reference's %u", a->at.served, a->n);
+}
 /* Before the first recorded command the game had not started polling the
  * controller, so the sidecar says nothing about those vblanks. */
 int openpete_sched_padcmd_at(uint32_t vbl, int* known) { return vbl_set_has(&s_padcmd, vbl, known); }
@@ -758,6 +812,7 @@ int openpete_sched_open(const char* trace_path) {
     int wt = load_watch(trace_path);
     int pc = load_padcmd(trace_path);
     int so = load_sio0(trace_path);
+    load_card_aborts(trace_path, &s_aborts);
     polls_load(&s_cs, trace_path);
     polls_load(&s_xfer, trace_path);
     int cd = load_card(trace_path);
@@ -2085,6 +2140,7 @@ void openpete_sched_summary(void) {
                s_sio0.served, s_sio0.skipped, s_padcmd.served, s_padcmd.skipped,
                s_cs.answered, s_cs.unmade, s_cs.charged,
                s_failed ? "; FAILED: " : "", s_failed ? s_fail_reason : "");
+    card_aborts_line(&s_aborts);
     if (s_rc2)
         OPL_INFO_F("psxtrace", "schedule: root counter 2: %u/%u game reads answered from the reference, "
                    "%u read(s) with no row in their record, %u row(s) passed unread",

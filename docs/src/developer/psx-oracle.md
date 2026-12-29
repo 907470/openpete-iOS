@@ -95,7 +95,7 @@ and nothing in port 2. What a recipe can add in `CAPTURE_ARGS`:
 | `--card-window` | `.cardwin`: each sector the card is asked to read or write |
 | `--bk2 FILE --bk2-consume-pc PC` | plays a consume-keyed movie into port 1; the pad answers with the movie's bytes, past ares's stick response and its refusal of opposite directions. The game's pad library hands over at a VBLANK what the poll before it received, so a poll is answered one VBLANK ahead and a movie takes two or more passes (below) |
 | `--rcnt2-pc PC` | `.rcnt2`: what the load of root counter 2 at this address returned |
-| `--watch-word ADDR` | `.watch`: each store to this word |
+| `--watch-word ADDR` | `.watch`: each store to this word. `0x80007568`, the status bytes of the two card slots: the VBLANK on which the kernel's driver gives a transfer up |
 | `--spuq spuwrite:PC` | in `.spuq`, each transfer to sound memory with the place of every voice that sounds |
 | `--spu-dump` | `<golden>.wav`, the sound from power-on |
 | `--ram-dump RECORD:FILE` | the 2 MB of RAM that record hashes, to find what differs; no part of a golden |
@@ -454,6 +454,19 @@ interrupt fired on the reference:
   did, the VBLs to that poll's VBLANK passing first; the kernel's card
   driver steps on the vblanks `.sio0` marks served and libpad's command
   sequence on the vblanks `.padcmd` holds a command for.
+- The card driver gives a transfer up that no card answered, on an empty slot,
+  the next time it runs. It polls no pad then, so `.sio0` lacks that vblank like
+  one it never saw. A `.watch` of the slots' status bytes says which it was;
+  without one the last vblank before a poll is taken for it. The driver misses
+  vblanks while the drive streams: five sectors at double speed take two vblanks
+  less 3,254 cycles, so for a stretch every other vblank falls into the handling
+  of a sector. In the two demos on ares the missed ones lie two apart, their
+  groups come back after some 70 or 140, and 1,720 of 1,805 have a sector
+  interrupt in them or in the one before, against 18 in 100 of the others. That
+  the handler of that interrupt takes the vblank along is inferred from these
+  counts and not traced. openpete does not model where in a vblank a sector
+  arrives: in play its driver runs on every one, so an empty slot's answer can
+  come a few vblanks sooner than on the reference while music streams.
 - A present card's transfer steps byte by byte (`psx_bios.c`, the
   mcHandler states and the fast track) at the SIO0 cadence measured on
   the reference. Free-running, every step runs in the VBL body. When the
@@ -927,6 +940,7 @@ linux-release build:
 | Spyro 2 | card-load-clock, card-full-save-clock | 1300, 520 | 12, 6 |
 | Spyro 2 | card-save-clock, card-format, card-format-clock | 600, 500, 800 | SKIP until their goldens are captured |
 | Spyro 2 | cutscene-intro | - | OUT: diverges at record 215 (above) |
+| Spyro 2 | ares-card, ares-card-full-save, ares-card-save | 20000, 520, 600 | 300, 8, 11 on a loaded machine |
 | Spyro 3 | stock, clock, card, card+save | 20000 | 173 |
 | Spyro 3 | card-load, card-save | 1200, 1490 | 12, 13 |
 | Spyro 3 | ares-card-load, ares-card-save | 1200, 1490 | 22, 20 on a loaded machine |

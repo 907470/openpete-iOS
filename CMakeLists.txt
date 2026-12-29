@@ -3525,12 +3525,17 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # Spyro 3 with a card in slot 1, played by a movie: a new game saves, and the
     # save is loaded. The only recordings in which a VBLANK is due at a store,
     # and in which one charged at the anchor is followed by a drive event.
-    foreach(_row card-save card-load)
-        openpete_game_bin(spyro-3 _gbin _gargs)
-        add_test(NAME psx_oracle_match_spyro-3_ares_${_row}
+    # Spyro 2's say where the reference's card driver gives a transfer up: on the
+    # blank card, on a full one, and for the length of the attract demo.
+    foreach(_case spyro-3:card-save spyro-3:card-load spyro-2:card-save spyro-2:card-full-save spyro-2:card)
+        string(REPLACE ":" ";" _case ${_case})
+        list(GET _case 0 _g)
+        list(GET _case 1 _row)
+        openpete_game_bin(${_g} _gbin _gargs)
+        add_test(NAME psx_oracle_match_${_g}_ares_${_row}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
-                         --game spyro-3 --recipe games/spyro-3/reference-ares/oracle-${_row}.conf)
-        set_tests_properties(psx_oracle_match_spyro-3_ares_${_row} PROPERTIES
+                         --game ${_g} --recipe games/${_g}/reference-ares/oracle-${_row}.conf)
+        set_tests_properties(psx_oracle_match_${_g}_ares_${_row} PROPERTIES
             LABELS "slow;oracle"
             RESOURCE_LOCK openpete_game
             TIMEOUT 5400

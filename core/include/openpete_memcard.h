@@ -13,6 +13,8 @@
 #ifndef OPENPETE_MEMCARD_H
 #define OPENPETE_MEMCARD_H
 
+#include "openpete_thread_roles.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -373,7 +375,7 @@ struct CPUState;
  * empty port therefore signals its timeout from here. The VBLANK is the
  * schedule position plus one (openpete_psx_bios_vbl_at).
  * @param cpu Guest CPU the event handlers run on. */
-void openpete_psx_bios_vbl(struct CPUState* cpu);
+void openpete_psx_bios_vbl(struct CPUState* cpu) OP_REQUIRES(sim);
 /** @brief Report whether the card driver holds SIO0 with a transfer it started and has not finished.
  *
  * Reads the driver's transfer-active byte (RAM 0x755A). At a VBLANK the
@@ -388,7 +390,7 @@ int openpete_psx_bios_card_busy(void);
  * due at, so the served-set lookup reads that VBLANK's row.
  * @param cpu Guest CPU the event handlers run on.
  * @param vbl The reference VBLANK index the step belongs to. */
-void openpete_psx_bios_vbl_at(struct CPUState* cpu, uint32_t vbl);
+void openpete_psx_bios_vbl_at(struct CPUState* cpu, uint32_t vbl) OP_REQUIRES(sim);
 /** @brief Run the completion of the card transfer the vblank step started, when a card answers on the port it serves.
  *
  * The kernel completes a present card's transfer in the SIO0 interrupt
