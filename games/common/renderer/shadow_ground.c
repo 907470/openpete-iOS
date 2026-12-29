@@ -1,5 +1,5 @@
 // games/common/renderer/shadow_ground.c - players' shadows on see-through
-// terrain (ice, glass).
+// terrain (ice, glass, water).
 //
 // The shadow stage holds a shadow against the opaque world. Ground the game
 // draws semi-transparent is not in it, so on mirror ice the shadow would be
@@ -9,12 +9,13 @@
 // Which faces are ground is read from the game: it puts the shadow's anchor and
 // the points of its ring on the floor its collision holds. A see-through face
 // counts when it passes one of them at that point's height; water a player falls
-// through does not, where the game's floor lies beneath it. Water with waves is
-// left out: the game moves it up to 80 units off the floor it keeps for it, so it
-// would come and go under the shadow. An opaque face nearer to the point wins
-// there, since then the see-through one is a film over other ground. One such
-// point is enough: across a shore the opaque part of the ground and the
-// see-through part each carry their share of the shadow.
+// through does not, where the game's floor lies beneath it. An opaque face nearer
+// to the point wins there, since then the see-through one is a film over other
+// ground. The floor the game keeps for water with waves is level, and the waves
+// move up to 80 units off it: such a face counts within a wider reach, and gives
+// way only to opaque ground that is itself the floor, so the choice does not turn
+// with the wave. One such point is enough: across a shore the opaque part of the
+// ground and the see-through part each carry their share of the shadow.
 //
 // The faces come from the terrain build that feeds the same scene, so they stand
 // where that scene draws them. On a tick the shadow is fed before the terrain and
@@ -42,6 +43,8 @@
  * faces of the three games lie within 16.1 units of their collision floor but
  * for 21 of 767. */
 #define SHADOW_GROUND_REACH 24.0
+/* The same for water with waves. */
+#define SHADOW_GROUND_REACH_WAVES 96.0
 /* Up normal below which a face is no ground, as the decal's steepness rule. */
 #define SHADOW_GROUND_UP 0.5
 /* Share of the view-Z the triangles are fed nearer by, so that they pass the
@@ -50,6 +53,8 @@
 
 /* The points a fan's ground is looked for at. */
 #define GROUND_POINTS (1 + SHADOW_FAN_RING)
+/* The kinds of ground, TERRAIN_GROUND_*. */
+#define GROUND_KINDS 3
 /* See-through faces fed for one fan; the ones past it go without the shadow. The
  * most a box of 1200 units meets in any level of the three games is 24. */
 #define GROUND_FACES 32
@@ -70,6 +75,7 @@
 typedef struct {
     int    nc;                   /* its corners, 3 or 4 */
     int    flat;                 /* they lie in one plane */
+    int    kind;                 /* TERRAIN_GROUND_CLEAR or _WAVES */
     int    cells;                /* the cells along a side the terrain draws it in */
     double w[4][3];              /* camera-relative world x, y, up */
 } ground_face;
@@ -108,8 +114,8 @@ void shadow_ground_queue(int fan, const openpete_shadow_footprint* fp, float flo
     for (int c = 0; c < 2; c++) { g->lo[c] = (double)fp->foot_box[c]; g->hi[c] = (double)fp->foot_box[c + 2]; }
     g->lo[2] = HUGE_VAL; g->hi[2] = -HUGE_VAL;
     for (int i = 0; i < GROUND_POINTS; i++) {
-        g->lo[2] = fmin(g->lo[2], g->at[i][2] - SHADOW_GROUND_REACH);
-        g->hi[2] = fmax(g->hi[2], g->at[i][2] + SHADOW_GROUND_REACH);
+        g->lo[2] = fmin(g->lo[2], g->at[i][2] - SHADOW_GROUND_REACH_WAVES);
+        g->hi[2] = fmax(g->hi[2], g->at[i][2] + SHADOW_GROUND_REACH_WAVES);
     }
     if (terrain_snap_ready()) shadow_ground_terrain_fed();
 }
@@ -206,9 +212,8 @@ static int ground_gather(ground_list* l, const float wb[6], float sweep) OP_REQU
     const terrain_snap_ground_face* f;
     const int n = terrain_snap_ground_faces(far, &f);
     for (int pass = 0; pass < 2; pass++) {
-        const int kind = pass ? TERRAIN_GROUND_OPAQUE : TERRAIN_GROUND_CLEAR;
         for (int i = 0; i < n; i++) {
-            if (f[i].kind != kind) continue;
+            if (pass != (f[i].kind == TERRAIN_GROUND_OPAQUE)) continue;
             if (l->n == GROUND_LIST) return 0;
             l->f[l->n].key = f[i].key;
             ground_widen(f[i].b, GROUND_DRIFT, l->f[l->n++].b);
@@ -244,12 +249,11 @@ static const ground_list* ground_near(int fan, const float wb[6]) OP_REQUIRES(si
  * @param f The face.
  * @param wb The search box.
  * @param P The camera's world place.
- * @param q Receives its corners, camera-relative, and the cells the terrain draws it in.
- * @param kind Receives its TERRAIN_GROUND_*.
+ * @param q Receives its kind, its corners, camera-relative, and the cells the terrain draws it in.
  * @return Its corner count, or 0 when it is not drawn or its corners' box misses the search box. */
-static int ground_face_now(const terrain_snap_fkey* f, const float wb[6], const double P[3], ground_face* q, int* kind) OP_REQUIRES(sim) {
+static int ground_face_now(const terrain_snap_fkey* f, const float wb[6], const double P[3], ground_face* q) OP_REQUIRES(sim) {
     float b[6];
-    q->nc = terrain_snap_face_corners(&(terrain_snap_face){ .sec = f->sec, .pass = f->pass, .face = f->face }, q->w, kind);
+    q->nc = terrain_snap_face_corners(&(terrain_snap_face){ .sec = f->sec, .pass = f->pass, .face = f->face }, q->w, &q->kind);
     if (!q->nc) return 0;
     ground_corner_box(q, b);
     if (!ground_boxes_meet(b, wb)) return 0;
@@ -260,16 +264,16 @@ static int ground_face_now(const terrain_snap_fkey* f, const float wb[6], const 
     return q->nc;
 }
 
-/** @brief Read the faces drawn in a fan's box: its gaps to the see-through and to the opaque ones, and the former themselves.
+/** @brief Read the faces drawn in a fan's box: its gaps to them by kind, and the see-through ones themselves.
  * @param g The fan.
  * @param P The camera's world place.
- * @param clear Receives the gaps to the see-through faces; HUGE_VAL where none covers the point.
- * @param opaque Receives those to the opaque faces; not read when no see-through face is there.
+ * @param gap Receives the gaps by TERRAIN_GROUND_*; HUGE_VAL where no such face covers the point. The opaque ones are not read when no see-through face is there.
  * @param face Receives the see-through faces that are not steep.
  * @return Their count, at most GROUND_FACES. */
-static int ground_read(const ground_fan* g, const double P[3], double clear[GROUND_POINTS],
-                       double opaque[GROUND_POINTS], ground_face face[GROUND_FACES]) OP_REQUIRES(sim) {
-    for (int i = 0; i < GROUND_POINTS; i++) clear[i] = opaque[i] = HUGE_VAL;
+static int ground_read(const ground_fan* g, const double P[3], double gap[GROUND_KINDS][GROUND_POINTS],
+                       ground_face face[GROUND_FACES]) OP_REQUIRES(sim) {
+    for (int k = 0; k < GROUND_KINDS; k++)
+        for (int i = 0; i < GROUND_POINTS; i++) gap[k][i] = HUGE_VAL;
     float wb[6];
     for (int c = 0; c < 3; c++) { wb[c] = (float)(P[c] + g->lo[c]); wb[c + 3] = (float)(P[c] + g->hi[c]); }
     const ground_list* l = ground_near(g->fan, wb);
@@ -277,12 +281,10 @@ static int ground_read(const ground_fan* g, const double P[3], double clear[GROU
     for (int i = 0; i < l->n; i++) {
         if (i == l->clear && !count) break;
         ground_face q;
-        int kind;
-        if (!ground_boxes_meet(l->f[i].b, wb) || !ground_face_now(&l->f[i].key, wb, P, &q, &kind)) continue;
-        double* gap = kind == TERRAIN_GROUND_CLEAR ? clear : opaque;
-        int level = ground_gaps_add(g, q.w[0], q.w[1], q.w[q.nc == 4 ? 3 : 2], gap);
-        if (q.nc == 4) level |= ground_gaps_add(g, q.w[1], q.w[2], q.w[3], gap);
-        if (!level || kind != TERRAIN_GROUND_CLEAR || count >= GROUND_FACES) continue;
+        if (!ground_boxes_meet(l->f[i].b, wb) || !ground_face_now(&l->f[i].key, wb, P, &q)) continue;
+        int level = ground_gaps_add(g, q.w[0], q.w[1], q.w[q.nc == 4 ? 3 : 2], gap[q.kind]);
+        if (q.nc == 4) level |= ground_gaps_add(g, q.w[1], q.w[2], q.w[3], gap[q.kind]);
+        if (!level || q.kind == TERRAIN_GROUND_OPAQUE || count >= GROUND_FACES) continue;
         q.flat = q.nc == 3 || ground_flat(q.w);
         face[count++] = q;
     }
@@ -372,33 +374,44 @@ static void ground_feed_face(int fan, const ground_face* q, double L[3][3], cons
 
 /** @brief Prints a fan's verdict under OPENPETE_SHADOW_PLAYER_TRACE: the gaps at its anchor and how many of its points lie on see-through ground.
  * @param g The fan.
- * @param clear The see-through faces' gap at the anchor, HUGE_VAL without one.
- * @param opaque The opaque faces'.
- * @param points The points on see-through ground. */
-static void ground_trace(const ground_fan* g, double clear, double opaque, int points) OP_REQUIRES(sim) {
+ * @param gap Its gaps by kind (ground_read).
+ * @param waves The points on water with waves.
+ * @param faces The see-through faces read.
+ * @param points The points on see-through ground, water included. */
+static void ground_trace(const ground_fan* g, double gap[GROUND_KINDS][GROUND_POINTS], int waves, int faces,
+                         int points) OP_REQUIRES(sim) {
     static int on OP_GUARDED_BY(sim) = -1;
     ENV_FLAG_LATCH(on, "OPENPETE_SHADOW_PLAYER_TRACE");
     if (on)
-        fprintf(stderr, "[shadow-ground f=%u] leg=%s fan=%d gap=%.2f opaque=%.2f lies=%d points=%d\n",
-                openpete_feed_key_now(), openpete_subtick_view_active() ? "inter" : "canon", g->fan, clear, opaque,
-                points > 0, points);
+        fprintf(stderr, "[shadow-ground f=%u] leg=%s fan=%d gap=%.2f opaque=%.2f wave=%.2f lies=%d faces=%d waves=%d points=%d\n",
+                openpete_feed_key_now(), openpete_subtick_view_active() ? "inter" : "canon", g->fan,
+                gap[TERRAIN_GROUND_CLEAR][0], gap[TERRAIN_GROUND_OPAQUE][0], gap[TERRAIN_GROUND_WAVES][0],
+                points > 0, faces, waves, points);
 }
 
 /** @brief Give one fan the see-through ground it lies on.
  * @param g The fan. */
 static void ground_serve(const ground_fan* g) OP_REQUIRES(sim) {
-    double clear[GROUND_POINTS], opaque[GROUND_POINTS], L[3][3], P[3];
+    double gap[GROUND_KINDS][GROUND_POINTS], L[3][3], P[3];
     ground_face face[GROUND_FACES];
     if (!terrain_snap_camera(L, P)) return;
-    const int n = ground_read(g, P, clear, opaque, face);
-    int points = 0;
-    for (int i = 0; i < GROUND_POINTS; i++) points += clear[i] <= SHADOW_GROUND_REACH && !(opaque[i] < clear[i]);
-    ground_trace(g, clear[0], opaque[0], points);
+    const int n = ground_read(g, P, gap, face);
+    int on[GROUND_KINDS] = { 0 };
+    for (int i = 0; i < GROUND_POINTS; i++) {
+        const double clear = gap[TERRAIN_GROUND_CLEAR][i], opaque = gap[TERRAIN_GROUND_OPAQUE][i];
+        on[TERRAIN_GROUND_CLEAR] += clear <= SHADOW_GROUND_REACH && !(opaque < clear);
+        on[TERRAIN_GROUND_WAVES] += gap[TERRAIN_GROUND_WAVES][i] <= SHADOW_GROUND_REACH_WAVES &&
+                                    !(opaque <= SHADOW_GROUND_REACH);
+    }
+    const int points = on[TERRAIN_GROUND_CLEAR] + on[TERRAIN_GROUND_WAVES];
+    ground_trace(g, gap, on[TERRAIN_GROUND_WAVES], n, points);
     if (!points) return;
     float view[3];
     terrain_snap_view(&view[0], &view[1], &view[2]);
-    openpete_native_shadow_footprint_on_ground(g->fan, (float)SHADOW_GROUND_REACH, g->floor);
-    for (int i = 0; i < n; i++) ground_feed_face(g->fan, &face[i], L, view);
+    openpete_native_shadow_footprint_on_ground(
+        g->fan, (float)(on[TERRAIN_GROUND_WAVES] ? SHADOW_GROUND_REACH_WAVES : SHADOW_GROUND_REACH), g->floor);
+    for (int i = 0; i < n; i++)
+        if (on[face[i].kind]) ground_feed_face(g->fan, &face[i], L, view);
 }
 
 void shadow_ground_terrain_fed(void) OP_REQUIRES(sim) {

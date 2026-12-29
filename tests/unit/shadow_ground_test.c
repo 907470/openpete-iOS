@@ -89,7 +89,7 @@ int terrain_snap_ground_faces(const float wb[6], const terrain_snap_ground_face*
 int terrain_snap_clear_near(const float wb[6]) OP_REQUIRES_SHARED(sim) {
     (void)wb;
     for (int i = 0; i < s_face_n; i++)
-        if (s_face[i].kind == TERRAIN_GROUND_CLEAR) return 1;
+        if (s_face[i].kind != TERRAIN_GROUND_OPAQUE) return 1;
     return 0;
 }
 int terrain_snap_face_corners(const terrain_snap_face* f, double w[4][3], int* kind) OP_REQUIRES_SHARED(sim) {
@@ -305,7 +305,17 @@ static int run_cases(void) {
     floor_at(0, 1000, 3000, -900, 900, -500); floor_at(1, 1000, 3000, -900, 900, -490);
     run("a film 10 over opaque ground", 0, 0);
     floor_at(TERRAIN_GROUND_WAVES, 1000, 3000, -900, 900, -500);
-    run("water with waves at the shadow's height", 0, 0);
+    run("water with waves at the shadow's height", 0, 1);
+    floor_at(TERRAIN_GROUND_WAVES, 1000, 3000, -900, 900, -590);
+    run("a trough 90 under it", 0, 1);
+    floor_at(TERRAIN_GROUND_WAVES, 1000, 3000, -900, 900, -602);
+    run("a trough 102 under it", 0, 0);
+    floor_at(TERRAIN_GROUND_WAVES, 1000, 3000, -900, 900, -440); floor_at(0, 1000, 3000, -900, 900, -530);
+    run("a crest 60 over it, the bed 30 under it", 0, 1);
+    floor_at(TERRAIN_GROUND_WAVES, 1000, 3000, -900, 900, -495); floor_at(0, 1000, 3000, -900, 900, -510);
+    run("waves over ground that is the floor", 0, 0);
+    floor_at(TERRAIN_GROUND_WAVES, 1000, 3000, -900, 900, -900); floor_at(1, 1000, 3000, -900, 900, -500);
+    run("ice over water with waves", 0, 1);
     floor_at(1, 1000, 3000, -900, 900, -523);
     run("23 under the shadow", 0, 1);
     floor_at(1, 1000, 3000, -900, 900, -526);

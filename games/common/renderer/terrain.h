@@ -306,7 +306,7 @@ typedef struct { terrain_snap_fkey key; uint8_t kind; float b[6]; } terrain_snap
  * @param out Receives the faces, valid until the next call.
  * @return The face count, or -1 when terrain_snap_ready does not hold. */
 int  terrain_snap_ground_faces(const float wb[6], const terrain_snap_ground_face** out) OP_REQUIRES(sim);
-/** @brief Whether a sector the last build found visible holds a TERRAIN_GROUND_CLEAR face and its bounding sphere meets a world box: whether terrain_snap_faces can list such a face there.
+/** @brief Whether a sector the last build found visible holds a TERRAIN_GROUND_CLEAR or _WAVES face and its bounding sphere meets a world box: whether terrain_snap_faces can list such a face there.
  * @param wb The box, full-world units: x0, y0, z0, x1, y1, z1.
  * @return 1 when one does, else 0; 0 when terrain_snap_ready does not hold. */
 int  terrain_snap_clear_near(const float wb[6]) OP_REQUIRES_SHARED(sim);

@@ -7927,11 +7927,11 @@ static void tsc_vert_aabb(tscache_t* C) {
     C->vMaxX = mx[0]; C->vMaxY = mx[1]; C->vMaxZ = mx[2];
 }
 
-/** @brief Notes whether a sector holds see-through ground: a see-through HP face of a sector that is not water with waves.
+/** @brief Notes whether a sector holds see-through ground: a see-through HP face.
  * @param C The sector, its faces' materials and its animation marks current. */
 static void tsc_note_clear(tscache_t* C) {
     C->clearGround = 0;
-    for (int f = 0; f < C->nHpF && C->hpF && !C->waves; f++)
+    for (int f = 0; f < C->nHpF && C->hpF; f++)
         if (C->hpF[f].mat.blend) { C->clearGround = 1; return; }
 }
 /** @brief Derives a freshly decoded sector's animation and coverage state: poly-anim membership, env-anim colours, uncovered-LP tags and borrowed HP faces.
