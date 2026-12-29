@@ -35,6 +35,10 @@
  *           instance changed is refused (McErrCardInvalid, -1 for the
  *           frame) and its retry succeeds; a card lock held past the wait
  *           refuses the save without refusing the one after the release.
+ *   unread  another program saves to the card, or replaces it by a file of
+ *           another format, and this instance cannot read it at its own
+ *           save: the save is refused and the file keeps its bytes. Once
+ *           the card can be read, or the file is gone, the next save lands.
  *   backup  the copies in "backups" beside the card. A savestate load
  *           (openpete_memcard_state_loaded) stores the card as it stands,
  *           and the one from before a save the load fell into; a write into
@@ -497,6 +501,101 @@ static int case_merge(void) {
            locked, lo, after, after_ok);
     if (locked != 2 || lo != 1 || after != 0 || !after_ok)
         rc |= fail("merge: a held lock did not refuse, or poisoned the next save");
+    return rc;
+}
+
+/** @brief Report whether a file holds exactly the bytes given. */
+static int file_is(const char* path, const unsigned char* want, long len) {
+    long n = 0;
+    unsigned char* got = slurp(path, &n);
+    const int same = got && n == len && memcmp(got, want, (size_t)len) == 0;
+    free(got);
+    return same;
+}
+
+/** @brief Save through both card paths, the libmcrd write and a BIOS frame of the same block, with one byte value.
+ * @return The number of the two that were refused. */
+static int save_both(int v) {
+    unsigned char fr[128];
+    memset(fr, v, sizeof fr);
+    return (save_fill("TESTFILE", v) != 0) + (openpete_memcard_write_frame(0, 70, fr) != 0);
+}
+
+/** @brief Report whether the slot's card counts as unreadable for a state from another folder, and has no copy made of it before the load. */
+static int load_refused(void) {
+    const uint8_t* image = NULL;
+    return openpete_memcard_card_file(0, &image) == OPENPETE_CARD_UNREADABLE && !image &&
+           openpete_memcard_backup_before_load(0) == -1;
+}
+
+/** @brief A save onto a card file that is there and cannot be read is refused and leaves the file alone.
+ *
+ * Both orders of two programs' writes: the other's before this one's,
+ * where the file is unreadable when this one saves, and the other's after
+ * it. The mode 0200 stands for a file another
+ * program holds: opening it for reading fails while replacing it works.
+ * @return 0 when no write replaced the other program's bytes. */
+static int case_unread(void) {
+    char dir[600], path[700];
+    fresh_dir(dir, sizeof dir);
+    snprintf(path, sizeof path, "%s/card1.mcr", dir);
+    if (geteuid() == 0) { printf("unread: not run as root\n"); return 0; }
+    if (seed_card() != 0) return fail("unread: seeding the card failed");
+    int rc = 0;
+    long n = 0;
+
+    /* The other's save, then this one's, while the file cannot be read. */
+    if (other_instance(b_same_file) != 0) return fail("unread: second instance save failed");
+    unsigned char* theirs = slurp(path, &n);
+    if (!theirs || chmod(path, 0200) != 0) return fail("unread: chmod failed");
+    const int held = save_both(0x66), told = load_refused();
+    if (chmod(path, 0644) != 0) return fail("unread: chmod failed");
+    const int kept = file_is(path, theirs, n);
+    free(theirs);
+    /* It can be read again: refused once more for the change, then written. */
+    const int first = save_fill("TESTFILE", 0x66), second = save_both(0x66);
+    printf("unread: other's save, file held: refused=%d of 2, kept=%d; let go: save=%d, again refused=%d\n", held, kept, first, second);
+    if (held != 2 || !kept) rc |= fail("unread: a card that could not be read was overwritten");
+    if (!told) rc |= fail("unread: a state from another folder loads over a card that cannot be read");
+    if (first != 2 || second != 0) rc |= fail("unread: the card did not take saves again");
+
+    /* This one's save, then the other's: the other's stays. */
+    if (other_instance(b_same_file) != 0) return fail("unread: second instance save failed");
+    theirs = slurp(path, &n);
+    const int after = theirs && theirs[8192] == 0x22;
+    free(theirs);
+    if (!after) rc |= fail("unread: the later save of the other instance is not on the card");
+    return rc;
+}
+
+/** @brief A save onto a file another program made of the card, in another format or of no length, is refused; a card that is gone is made again.
+ * @return 0 when both hold. */
+static int case_replaced(void) {
+    static const long k_len[] = { 3904 + CARD_SIZE, 0 };
+    char dir[600], path[700];
+    fresh_dir(dir, sizeof dir);
+    snprintf(path, sizeof path, "%s/card1.mcr", dir);
+    if (seed_card() != 0) return fail("unread: seeding the card failed");
+    int rc = 0;
+    long n = 0;
+    for (int i = 0; i < 2; i++) {
+        if (write_fixture(path, k_len[i], k_len[i] ? 3904 : 0, "123-456-STD", k_len[i] ? 11 : 0) != 0) return fail("unread: fixture write");
+        unsigned char* theirs = slurp(path, &n);
+        const int refused = save_both(0x77), same = theirs && file_is(path, theirs, n);
+        free(theirs);
+        printf("unread: file of %ld bytes: refused=%d of 2, kept=%d\n", k_len[i], refused, same);
+        if (refused != 2 || !same) rc |= fail("unread: a file that is no raw card was written into");
+        const uint8_t* image = NULL;
+        if (openpete_memcard_card_file(0, &image) != OPENPETE_CARD_UNREADABLE)
+            rc |= fail("unread: a file that is no raw card counts as a card for a state from another folder");
+    }
+    /* A card that was deleted is made again, with what it held. */
+    if (remove(path) != 0) return fail("unread: remove failed");
+    const int gone = save_both(0x88);
+    unsigned char* img = slurp(path, &n);
+    printf("unread: file gone: refused=%d, card of %ld bytes\n", gone, n);
+    if (gone != 0 || !img || n != CARD_SIZE || img[8192] != 0x88) rc |= fail("unread: a deleted card was not made again");
+    free(img);
     return rc;
 }
 
@@ -1620,6 +1719,8 @@ int main(int argc, char** argv) {
     rc |= run_case(case_folder);
     rc |= run_case(case_guard);
     rc |= run_case(case_merge);
+    rc |= run_case(case_unread);
+    rc |= run_case(case_replaced);
     rc |= run_case(bk_mid_save);
     rc |= run_case(bk_two_saves);
     rc |= run_case(bk_relied_on);

@@ -24,10 +24,15 @@ Two OpenPete windows can run on the same card, for example Spyro 1 and
 Spyro 2 side by side. Each save first takes in what the other window saved
 since, so saves to different save slots both stay on the card; a window
 reads the other window's saves only after its own next save. When both
-windows save to the same save slot, the second save fails with the game's
-own save-failed message and the card keeps the first; saving again from
-the second window then succeeds and replaces it. A save also fails when
-the other window holds the card for more than a second.
+windows save to the same save slot, the later save replaces the earlier one,
+and a copy of the card from before it goes to the `shared` folder
+([Card backups](#card-backups)). Spyro 1 shows its save-failed message first
+and replaces the save when you save again; Spyro 2 and 3 try again by
+themselves. A save also fails when the other window holds the card for more
+than a second, and while the card file cannot be read or written; save again
+once it can, with no restart. Under [runahead](../graphics/smoothness.md#runahead)
+the game can report such a save as done; the notification
+**CARD 1: SAVE LOST, SAVE AGAIN** then says that it is not on the card.
 
 | Setting | Effect |
 | --- | --- |
@@ -67,8 +72,9 @@ create or delete one, or swap the card's file.
 - Of the other copies OpenPete keeps the newest 64 of each card (8 MiB),
   and the first copy of each day for the latest 14 days that have one. It
   deletes the rest. It never deletes a copy whose folder you rename.
-- When a copy cannot be written at the load, the state still loads, unless it
-  comes from another folder, and the next save tries again. When that fails too, the save is refused before it
+- When a copy cannot be written at the load, or the card cannot be read then,
+  the state still loads, unless it comes from another folder, and the next
+  save tries again. When that fails too, the save is refused before it
   changes the card
   ([OP-E-CARD-BACKUP](../help/troubleshooting.md#op-e-card-backup)). Spyro 1
   and Spyro 2 then say **Save Error**; Spyro 2 says that the card is full
@@ -198,7 +204,8 @@ loads when all of these hold:
 - both cards are ordinary ones: `card1.mcr` or `card2.mcr` in a folder named
   `cards`, in the same slot, with no `--card1` or `--card2` now;
 - the card in the old folder is gone, or is the same as the one in the new
-  folder. When the two differ, the load is refused and the log names both.
+  folder. A load is refused while either of them is there and cannot be read,
+  and when the two differ; the log names both.
   When the new one holds no saves, as after you copy `states` alone, close
   OpenPete and copy the old card over it. Otherwise keep the one you want in
   the new folder and move the other away;

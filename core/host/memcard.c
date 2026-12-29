@@ -380,7 +380,9 @@ static void mc_mark_write_failed(int slot)
  * differing frame this write also touches refuses the write and the
  * process takes the whole file as its card; every other differing frame is
  * taken into s_card and s_disk and the write proceeds. One process alone
- * on its card finds the file equal to s_disk and changes nothing. */
+ * on its card finds the file equal to s_disk and changes nothing. A file
+ * that cannot be read now, or holds no raw card any more, refuses the write:
+ * what another program put there is unknown. A file that is gone does not. */
 
 /* The longest wait for the card lock, in milliseconds: another process
  * holds it for one 128 KiB read and one write. */
@@ -389,7 +391,7 @@ static void mc_mark_write_failed(int slot)
  * milliseconds. */
 #define MC_LOCK_POLL_MS 5u
 
-enum { MC_MERGE_OK = 0, MC_MERGE_CLASH = 1, MC_MERGE_LOCKED_OUT = 2 };
+enum { MC_MERGE_OK = 0, MC_MERGE_CLASH = 1, MC_MERGE_LOCKED_OUT = 2, MC_MERGE_UNREAD = 3 };
 
 /* The blocks of a card, bit b for block b. */
 #define MC_ALL_BLOCKS 0xFFFFu
@@ -413,6 +415,7 @@ static struct {
     int      spec_end[2];                 /* MC_SPEC_END_*: a boundary on the speculative ticks */
     uint8_t  spec_card[2][MC_CARD_SIZE];  /* the image at the latest of them */
     int      unreadable;                  /* the last re-read found a file it could not read */
+    int      absent;                      /* the last re-read found no file */
     unsigned hole[2];                     /* MC_HOLE_*: frames the game was told had landed, and did not */
     unsigned hole_kept[2];                /* hole as the last committed tick left it, for a rollback */
 } s_mg;
@@ -453,15 +456,16 @@ void openpete_memcard_merge_counts(unsigned* flushes, unsigned* adopted, unsigne
 
 /** @brief Read the slot's file into s_mg.file when it is a raw 128 KiB image.
  *
- * s_mg.unreadable tells a file that is there and cannot be read now from
- * one that is absent or no raw card.
+ * s_mg.unreadable tells a file that is there and cannot be read now, and
+ * s_mg.absent one that is not there; with neither the file is no raw card.
  * @param slot Card slot, 0 or 1.
  * @return 1 when s_mg.file holds the file, else 0. */
 static int mc_reread_file(int slot)
 {
     errno = 0;
     FILE* f = fopen(s_path[slot], "rb");
-    s_mg.unreadable = !f && errno != ENOENT;
+    s_mg.absent = !f && errno == ENOENT;
+    s_mg.unreadable = !f && !s_mg.absent;
     if (!f) return 0;
     const long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
     const int ok = size == MC_CARD_SIZE && fseek(f, 0, SEEK_SET) == 0 &&
@@ -469,15 +473,6 @@ static int mc_reread_file(int slot)
     fclose(f);
     s_mg.unreadable = !ok && (size < 0 || size == MC_CARD_SIZE);
     return ok;
-}
-
-/** @brief Report whether nothing lies at the slot's image path.
- * @param slot Card slot, 0 or 1.
- * @return 1 when nothing does, else 0. */
-static int mc_file_gone(int slot)
-{
-    struct stat st;
-    return stat(s_path[slot], &st) != 0 && errno == ENOENT;
 }
 
 /** @brief Fold the frames another process wrote to the slot's file into s_card and s_disk.
@@ -555,7 +550,8 @@ static int mc_lock(int slot, intptr_t* lk, int* locked)
  * @param hi One past the last byte the write touches.
  * @param lk Receives the lock handle.
  * @param locked Set to 1 when the lock is held and must be released.
- * @return MC_MERGE_OK, MC_MERGE_CLASH, or MC_MERGE_LOCKED_OUT when another process held the lock for the whole wait. */
+ * @return MC_MERGE_OK, MC_MERGE_CLASH, MC_MERGE_LOCKED_OUT when another process held the lock for the whole wait, or
+ *         MC_MERGE_UNREAD when the file is there and is not a card that can be read. */
 static int mc_merge_begin(int slot, size_t lo, size_t hi, intptr_t* lk, int* locked)
 {
     if (mc_lock(slot, lk, locked) != 0) {
@@ -569,7 +565,12 @@ static int mc_merge_begin(int slot, size_t lo, size_t hi, intptr_t* lk, int* loc
         atexit(mc_merge_summary);
     }
     s_mg.flushes++;
-    return mc_reread_file(slot) ? mc_merge_file(slot, lo, hi) : MC_MERGE_OK;
+    if (mc_reread_file(slot)) return mc_merge_file(slot, lo, hi);
+    if (s_mg.absent) return MC_MERGE_OK;
+    OPL_ERROR_F("memcard", "card %d: %s %s; this save is refused and the file left as it is %s", slot, s_path[slot],
+                s_mg.unreadable ? "cannot be read now" : "is not a 128 KiB card image any more",
+                openpete_error_ref(s_mg.unreadable ? OP_E_CARD_OPEN : OP_E_CARD_BAD));
+    return MC_MERGE_UNREAD;
 }
 
 /** @brief Return the blocks a pending write changes a save or the directory in, bit b for block b.
@@ -1668,7 +1669,7 @@ openpete_card_file_t openpete_memcard_card_file(int slot, const uint8_t** image)
     if (!s_present[slot] || s_mem_only[slot] || (!s_loaded[slot] && mc_resolve_path(slot) != 0))
         return OPENPETE_CARD_UNREADABLE;
     if (mc_reread_file(slot)) *image = s_mg.file;
-    else if (s_mg.unreadable || !mc_file_gone(slot)) return OPENPETE_CARD_UNREADABLE;
+    else if (!s_mg.absent) return OPENPETE_CARD_UNREADABLE;
     else if (s_loaded[slot]) *image = s_disk[slot];
     return *image ? OPENPETE_CARD_IMAGE : OPENPETE_CARD_NO_FILE;
 }
