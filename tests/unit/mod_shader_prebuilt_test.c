@@ -5,16 +5,20 @@
  * module of each contract, compiled here against the staged SDK. Each is
  * registered with no sidecar, with one whose last digit is wrong, with the
  * hash of each interface, and with its own hash under each line ending: only
- * its own is taken.
+ * its own is taken. Then a shader with a source is registered: glslang
+ * reads its include under a crash breadcrumb naming the mod and the file.
  *
  * Usage: mod_shader_prebuilt_test <sdk-dir>
  * Exit 0 when every check passes. */
+
+#define _GNU_SOURCE 1   /* nftw */
 
 #include "mod_glsl.h"
 #include "mod_shader_ihash.h"
 #include "openpete_mods.h"
 #include "openpete_native_render.h"
 
+#include <ftw.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,6 +122,52 @@ static void check_module(int m)
     check(!taken(path, hash[k_mod[m].iface]), path, "refused without the module");
 }
 
+/* The reads of the material include under a breadcrumb, and those whose
+ * breadcrumb names the mod and the shader. The build key reads the include
+ * too, outside glslang and with no breadcrumb. */
+static int s_includes, s_named;
+
+/** @brief Read hook: judge the breadcrumb at an include's read and leave the read to the file.
+ * @param path The file asked for.
+ * @param len_out Unused.
+ * @return NULL. */
+static char *look_at_crumb(const char *path, size_t *len_out)
+{
+    (void)len_out;
+    if (!strstr(path, "openpete_psx_material.glsl") || !t_crumb_text[0]) return NULL;
+    s_includes++;
+    s_named += strstr(t_crumb_text, "mod shader stress: source.frag") != NULL;
+    return NULL;
+}
+
+/** @brief Check that a compile from source runs under a breadcrumb with the mod's id and the shader's path, and leaves none. */
+static void check_crumb(void)
+{
+    const char *const path = "source.frag";
+    put(path, "", k_mod[1].text, strlen(k_mod[1].text));
+    openpete_mod_glsl_read_hook_set(look_at_crumb);
+    const int handle = openpete_mods_shader_register(NULL, path);
+    openpete_mod_glsl_read_hook_set(NULL);
+    check(handle >= 0, path, "registers from its source");
+    check(s_includes > 0 && s_named == s_includes, path, "glslang's include reads run under a breadcrumb naming mod and file");
+    check(!t_crumb_text[0], path, "no breadcrumb is left after the compile");
+    openpete_mods_shader_remove_owner(k_mod_id);
+    drop(path, "");
+}
+
+/** @brief nftw callback: remove one entry of the scratch mod directory.
+ * @param path The entry.
+ * @param st Unused.
+ * @param type Unused.
+ * @param at Unused.
+ * @return 0. */
+static int drop_entry(const char *path, const struct stat *st, int type, struct FTW *at)
+{
+    (void)st; (void)type; (void)at;
+    remove(path);
+    return 0;
+}
+
 /** @brief Run every module in a scratch mod directory.
  * @param argc The argument count.
  * @param argv The SDK directory.
@@ -129,12 +179,8 @@ int main(int argc, char **argv)
     snprintf(s_mod_dir, sizeof s_mod_dir, "/tmp/mod_shader_prebuilt.XXXXXX");
     if (!mkdtemp(s_mod_dir)) { perror("mkdtemp"); return 1; }
     for (int m = 0; m < (int)(sizeof k_mod / sizeof *k_mod); m++) check_module(m);
-    char dir[700];
-    snprintf(dir, sizeof dir, "%s/.build/shaders", s_mod_dir);
-    rmdir(dir);
-    snprintf(dir, sizeof dir, "%s/.build", s_mod_dir);
-    rmdir(dir);
-    rmdir(s_mod_dir);
+    check_crumb();
+    nftw(s_mod_dir, drop_entry, 8, FTW_DEPTH | FTW_PHYS);
     printf("mod_shader_prebuilt_test: %s\n", s_failed ? "FAIL" : "PASS");
     return s_failed != 0;
 }

@@ -1,19 +1,31 @@
 /* tests/unit/mod_loader_stubs.h - what core/mods/mod_shader.c calls of the mod
  * loader and the renderer, for a test that links it alone: one enabled mod in
  * s_mod_dir, api pin 13, the SDK in s_sdk_dir, no prepare worker and no link
- * prefetch. Included once per test program. */
+ * prefetch. Included once per test program. The crash breadcrumb is kept in
+ * t_crumb_text. */
 #ifndef OPENPETE_MOD_LOADER_STUBS_H
 #define OPENPETE_MOD_LOADER_STUBS_H
 
 #include "mod_link_prefetch.h"
 #include "mod_prepare.h"
+#include "openpete_crash.h"
 #include "openpete_mods.h"
 #include "openpete_native_render.h"
+
+#include <stdio.h>
 
 OPENPETE_THREAD_LOCAL int openpete_mods_in_present;
 static char s_mod_dir[512];
 static const char *s_sdk_dir = "";
 static const char *const k_mod_id = "stress";
+static OPENPETE_THREAD_LOCAL char t_crumb_text[OPENPETE_CRASH_CRUMB_MAX];
+
+/** @brief Keep the calling thread's breadcrumb.
+ *
+ * @param text The line. */
+void openpete_crash_crumb_set(const char *text) { snprintf(t_crumb_text, sizeof t_crumb_text, "%s", text); }
+/** @brief Empty the calling thread's breadcrumb. */
+void openpete_crash_crumb_clear(void) { t_crumb_text[0] = 0; }
 
 /** @brief Return the stress mod's id.
  *

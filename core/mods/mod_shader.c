@@ -22,6 +22,7 @@
  */
 
 #include "openpete_mods.h"
+#include "openpete_crash.h"   /* the breadcrumb of a compile in progress */
 #include "openpete_env_rows.h"
 #include "openpete_atomic_file.h"
 #include "openpete_fnv1a64.h"
@@ -504,6 +505,20 @@ void openpete_mods_shader_compile_counts(unsigned* sim, unsigned* prepare) {
     if (prepare) *prepare = atomic_load(&s_compiles_prep);
 }
 
+/** @brief Make the shader handed to glslang the calling thread's crash breadcrumb, so that the report of a fault inside the parser names the mod and the file.
+ *
+ * openpete_crash_crumb_clear ends it.
+ * @param doing "compiling" or "reading".
+ * @param id The mod id, or "material composition" for a combined module.
+ * @param path The shader's mod-relative path, or the combined module's name.
+ * @param suffix The profile's name in the cache files, "" for the stock one. */
+static void shader_crumb_set(const char* doing, const char* id, const char* path, const char* suffix) {
+    char line[OPENPETE_CRASH_CRUMB_MAX];
+    snprintf(line, sizeof line, "%s mod shader %s: %s%s%s%s", doing, id, path,
+             *suffix ? " (profile " : "", *suffix ? suffix + 1 : "", *suffix ? ")" : "");
+    openpete_crash_crumb_set(line);
+}
+
 /* How compile_cached came by a module, or why it has none. */
 enum { CACHE_FAILED, CACHE_NO_MEMORY, CACHE_HIT, CACHE_COMPILED };
 
@@ -547,7 +562,9 @@ static size_t compile_cached(const cache_slot_t* s, const openpete_mod_glsl_inpu
     openpete_mod_link_prefetch_drop(stamp_path);
     compile_note_thread();
     openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
+    shader_crumb_set("compiling", s->id, s->path, s->suffix);
     const size_t n = openpete_mod_glsl_compile(in, deps, s->log_path, out_words);
+    openpete_crash_crumb_clear();
     if (n == 0 && t_preparing) prep_failed_add(stamp_path);
     for (int i = 0; n != 0 && deps && i < s->from_n; i++)
         if (s->from[i]) openpete_mod_shader_dep_add(deps, s->from[i]);
@@ -778,7 +795,12 @@ static int shader_link_decide_ctx(openpete_mod_link_ctx_t* ctx, mod_shader_t* sh
     for (int p = 0; p < sh->link_n; p++) {
         if (sh->link[p].verdict != OPENPETE_MOD_LINK_PENDING) continue;
         link_cache_t c = { { build_dir, flat, k_suffix[p], 1, NULL, sh->owner, sh->path, NULL, 0 }, sh->mod_dir };
+        /* Covers the member's preprocess; its compile (compile_cached) sets
+         * and clears a line of its own. */
+        // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): link_n is 0, 1 or the size of k_suffix
+        shader_crumb_set("reading", sh->owner, sh->path, k_suffix[p]);
         openpete_mod_link_prepare(ctx, src, src_path, link_compile_cached, &c, log_path, &sh->link[p]);
+        openpete_crash_crumb_clear();
         decided++;
     }
     free(src);

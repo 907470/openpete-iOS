@@ -10,6 +10,7 @@
 #include "mod_filter_source.h"
 #include "mod_filter_text.h"
 #include "mod_glsl.h"
+#include "openpete_crash.h"   /* the breadcrumb of a compile in progress */
 #include "openpete_thread_roles.h"
 #include "../host/sha256.h"
 
@@ -128,6 +129,8 @@ static const entry_t* entry_keep(entry_t* e) OP_REQUIRES_CAP(s_store_lock) {
 
 /** @brief Return what the check of a file comes to, from the disk when an earlier start kept it there; a new one is kept.
  *
+ * The check hands the text to glslang, so the calling thread's crash
+ * breadcrumb names the file while it runs.
  * @param mod_dir The mod's folder.
  * @param got Receives it.
  * @return 1 when it was remembered, else 0. */
@@ -135,7 +138,11 @@ static int result_of(const char* mod_dir, const char* src, size_t len, const ope
     char key[65];
     openpete_mod_filter_result_key(src, len, row, key);
     if (openpete_mod_filter_result_read(mod_dir, row, key, got)) return 1;
+    char line[OPENPETE_CRASH_CRUMB_MAX];
+    snprintf(line, sizeof line, "compiling mod texture filter %s/%s", mod_dir, row->shader);
+    openpete_crash_crumb_set(line);
     (void)openpete_mod_filter_source_check(src, len, row->footprint, row->picks, row->sees, got);
+    openpete_crash_crumb_clear();
     if (got->text || got->in_file) openpete_mod_filter_result_write(mod_dir, row, key, got);
     return 0;
 }

@@ -11,6 +11,7 @@
 #include "mod_filter_mark.h"
 #include "mod_glsl.h"
 #include "mod_filter_store.h"
+#include "openpete_crash.h"
 #include "openpete_mod_api.h"
 #include "openpete_native_render.h"
 #include "openpete_paths.h"
@@ -19,6 +20,7 @@
 #include <SDL3/SDL.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +54,19 @@ const char* openpete_mod_filter_checker(void) { return s_checker; }
 void openpete_mods_shader_cache_path(const char* dir, const char* path, const char* suffix, char* out, size_t cap) {
     snprintf(out, cap, "%s/%s%s%s", dir, s_keep || strcmp(suffix, ".log") == 0 ? "" : "nowhere/", path, suffix);
 }
+/* The breadcrumbs the checks of the files left, those naming no file, and those still up. */
+static atomic_int s_crumbs, s_crumbs_blank, s_crumbs_up;
+/** @brief Count a breadcrumb.
+ *
+ * @param text The line. */
+void openpete_crash_crumb_set(const char* text) {
+    static const char k_head[] = "compiling mod texture filter ";
+    atomic_fetch_add(&s_crumbs, 1);
+    atomic_fetch_add(&s_crumbs_up, 1);
+    if (strncmp(text, k_head, sizeof k_head - 1) != 0 || !strchr(text + sizeof k_head - 1, '/')) atomic_fetch_add(&s_crumbs_blank, 1);
+}
+/** @brief Count a breadcrumb's end. */
+void openpete_crash_crumb_clear(void) { atomic_fetch_sub(&s_crumbs_up, 1); }
 
 /** @brief Send stderr to a file, or with 0 back to where it went, and return how many of the file's lines hold a text.
  *
@@ -1494,6 +1509,8 @@ static void remembered(void) {
 
 /** @brief Print the count and return the exit status. */
 static int finish(void) {
+    CHECK(atomic_load(&s_crumbs) > 0 && !atomic_load(&s_crumbs_blank) && !atomic_load(&s_crumbs_up),
+          "%d breadcrumbs, %d naming no file, %d left up", atomic_load(&s_crumbs), atomic_load(&s_crumbs_blank), atomic_load(&s_crumbs_up));
     for (int m = 0; m < MODS; m++) openpete_mods_filters_free(&s_mod[m].own);
     printf("mod_filter_state_test: %d checks, %d failed\n", s_checked, s_failed);
     return s_failed ? 1 : 0;
