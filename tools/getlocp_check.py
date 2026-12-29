@@ -1,48 +1,43 @@
 #!/usr/bin/env python3
-"""Replay openpete's CdlGetlocP head model against a reference drive's answers.
+"""Compare openpete's drive head with the reference's, at the position queries of a recording.
 
-Input: a golden's .cdirq sidecar (psxtrace-cdirq 2: `C` command records,
-`I` interrupt records with the response bytes). A streaming run starts at
-a CdlReadS (0x1B) at the last CdlSetloc's LBA and ends at CdlPause,
-CdlStop or CdlReadN; every 8-byte response to a CdlGetlocP (0x11) inside
-it is one reference answer, its absolute position at bytes 5..7 (BCD).
+CDIRQ is a golden's .cdirq sidecar (psxtrace-cdirq 2: `C` command records,
+`I` interrupt records with the response bytes). A streaming run starts at a
+CdlReadS (0x1B) at the last CdlSetloc's LBA and ends at CdlPause, CdlStop or
+CdlReadN; every 8-byte response to a CdlGetlocP (0x11) inside it is one answer
+of the reference, its absolute position at bytes 5..7 (BCD).
 
-Model `openpete` mirrors the drive head in
-games/common/psyq/psyq_thunks.cpp (cd_head_at, cd_head_read and the
-commands that move it), replayed over the reference's own commands: a data
-read (CdlReadN) rests the head after its last sector (the Setloc LBA plus
-its data-ready interrupts), CdlSeekL/CdlSeekP rest it at the Setloc LBA,
-CdlPlay starts it at the Setloc LBA, CdlPause/CdlStop stop it where it is,
-and a CdlReadS starts it at the Setloc LBA after the seek time of the
-distance from its current position (plus the speed-change term when the
-mode's speed differs from the last read's or play's). A moving head
-advances rate * 37609 / 30000 LBA per VBL. --source names that file; the
-check refuses (exit 64) when a mirrored expression is absent from it, so a
-changed model fails loudly here until this mirror follows it.
-Model `calibrate` is the positive control: the drive rate 37609/15000 LBA
-per VBL from the VBL at which a least squares fit of the run's answers
-crosses the start LBA (the seek latency read off the reference itself).
+LOG is the log of a replay of that golden under OPENPETE_GETLOCP_AB, which
+says at each replayed answer where openpete's own head stood
+(getlocp_ab_compare in games/common/psyq/psyq_thunks.cpp). --records is how
+many records that replay consumed: it owes every answer recorded before that,
+in order, whatever it says itself.
 
-Pass: |model - reference| <= --tol LBA at every answer of every run, at
-least --min-runs runs. Engagement: answers compared; zero is VACUOUS.
-Verdict line: [getlocp] runs=N answers=A over=O max_abs_diff=D
-verdict=PASS|FAIL|VACUOUS. Exit 0 PASS, 2 FAIL or VACUOUS, 64 input missing.
+Judged is the rate at which the two run on. Their distance must stay what it is,
+each head taken at the VBLANK of its own answer, since the game can ask at
+another VBLANK than in the recording. A head that stands at the run's start has
+to be one that cannot have left it yet by that distance. How large the distance
+is is not judged: openpete's seek takes another time than
+the reference's, and which of the two is nearer to a console is not known
+(docs/src/developer/psx-oracle.md, "The drive's seek").
+
+--rate NUM/DEN stretches openpete's way to that many LBA per VBL: the negative
+control.
+
+Pass: every owed answer is in LOG, and none is more than --tol LBA off the
+middle of its run's distances. Each one is compared; a run in which the two heads
+never move together has no distance and fails. Engagement: at least --min-runs
+runs; fewer is VACUOUS. Verdict line: [getlocp] runs=N answers=A of=OWED over=O
+max_off=D verdict=PASS|FAIL|VACUOUS. Exit 0 PASS, 2 otherwise.
 """
 import argparse
 import math
-import os
+import re
 import sys
+from fractions import Fraction
 
-MIRRORED = (
-    "#define CD_HEAD_TU 30000u",
-    "#define CD_SEEK_C0            499349u",
-    "#define CD_SEEK_C1_PER_1E5    215288u",
-    "#define CD_SEEK_C2_PER_1E5     73043u",
-    "#define CD_SEEK_SPEED_CHANGE  520500u",
-    "const uint64_t k = (uint64_t)s_head_rate * 37609u * per;",
-)
-TU = 30000
-SEEK_C0, SEEK_C1, SEEK_C2, SEEK_SPEED = 499349, 215288, 73043, 520500
+RATE = Fraction(37609, 15000)
+OWN = re.compile(r"\[getlocp-ab\] vbl=(\d+) anchor=(\d+)@(\d+) model=(\d+) ref=(\d+) ")
 
 
 def bcd(s):
@@ -56,144 +51,82 @@ def msf_lba(m, s, f):
     return (bcd(m) * 60 + bcd(s)) * 75 + bcd(f) - 150
 
 
-class Head:
-    """The drive head of cd_head_at / cd_head_read: rest or anchor LBA, anchor time (1/TU VBL), rate, last speed."""
-
-    def __init__(self):
-        self.lba, self.t, self.rate, self.speed = 0, 0, 0, 2
-
-    def at(self, t):
-        if not self.rate or t <= self.t:
-            return self.lba
-        return self.lba + (t - self.t) * self.rate * 37609 // 900000000
-
-    def read(self, lba, rate, now):
-        d = abs(lba - self.at(now))
-        seek = SEEK_C0 + d * SEEK_C1 // 100000 + math.isqrt(d * 1000000) * SEEK_C2 // 100000
-        if rate != self.speed:
-            seek += SEEK_SPEED
-        self.lba, self.t, self.rate, self.speed = lba, now + seek, rate, rate
-
-    def play(self, lba, rate, now):
-        self.lba, self.t, self.rate, self.speed = lba, now, rate, rate
-
-    def stop(self, now):
-        if self.rate:
-            self.lba, self.rate = self.at(now), 0
-
-    def rest(self, lba, rate):
-        self.lba, self.rate, self.speed = lba, 0, rate
-
-
-def runs(path):
-    """Streaming runs of the .cdirq at path: dicts with vbl, lba, pts [(vbl, lba)], and the
-    mirrored head as it stood at the run's CdlReadS (key head)."""
+def recorded(path, records):
+    """The streaming runs of the .cdirq at PATH before record RECORDS, as (start LBA, [(VBL, the reference's LBA) at each answer])."""
     out, cur, setloc, pend = [], None, None, None
-    head, mode, readn = Head(), 0, None
-    with open(path) as fh:
+    with open(path, encoding="ascii") as fh:
         for line in fh:
             f = line.split()
-            if not f or f[0] not in ("C", "I"):
+            if not f or f[0] not in ("C", "I") or int(f[2]) >= records:
                 continue
             if f[0] == "C":
-                cmd = f[5]
-                pend = cmd
-                now = int(f[3]) * TU
-                rate = 2 if mode & 0x80 else 1
-                if cmd == "0x02" and int(f[6]) == 3:
+                pend = f[5]
+                if pend == "0x02" and int(f[6]) == 3:
                     setloc = msf_lba(f[7], f[8], f[9])
-                elif cmd == "0x0E" and int(f[6]) >= 1:
-                    mode = int(f[7], 16)
-                elif cmd in ("0x15", "0x16") and setloc is not None:
-                    head.rest(setloc, head.speed)
-                elif cmd == "0x03" and setloc is not None:
-                    head.play(setloc, rate, now)
-                elif cmd == "0x06":
-                    readn = [setloc or 0, 0, rate]
-                    head.rate = 0
-                elif cmd == "0x1B":
-                    if setloc is not None:
-                        head.read(setloc, rate, now)
-                    snap = Head()
-                    snap.lba, snap.t, snap.rate, snap.speed = head.lba, head.t, head.rate, head.speed
-                    cur = {"vbl": int(f[3]), "lba": setloc, "pts": [], "head": snap}
+                elif pend == "0x1B":
+                    cur = (setloc, [])
                     out.append(cur)
-                elif cmd in ("0x09", "0x08"):
-                    if readn:
-                        head.rest(readn[0] + readn[1], readn[2])
-                        readn = None
-                    head.stop(now)
+                elif pend in ("0x09", "0x08"):
                     cur = None
-            else:
-                if f[4] == "1" and readn:
-                    readn[1] += 1
-                if pend == "0x11" and f[5] == "8" and cur is not None:
-                    r = f[6:14]
-                    cur["pts"].append((int(f[3]), msf_lba(r[5], r[6], r[7])))
-                    pend = None
+            elif pend == "0x11" and f[5] == "8" and cur is not None:
+                cur[1].append((int(f[3]), msf_lba(*f[11:14])))
+                pend = None
     return out
 
 
-def model_openpete(run, vbl):
-    """openpete's drive head at reference VBL vbl, as it stood after the run's CdlReadS."""
-    return run["head"].at(vbl * TU)
+def replayed(path):
+    """The streaming runs of a replay's log, as (start LBA, [(VBL, openpete's LBA, the reference's) at each answer])."""
+    out, last = [], None
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for m in map(OWN.search, fh):
+            if m:
+                now, lba, anchor, own, ref = map(int, m.groups())
+                if (lba, anchor) != last:
+                    last = (lba, anchor)
+                    out.append((lba, []))
+                out[-1][1].append((now, own, ref))
+    return out
 
 
-def make_calibrate(run):
-    """Drive-rate head anchored at the fitted VBL the head reaches the start LBA."""
-    p = run["pts"]
-    n = len(p)
-    mx = sum(v for v, _ in p) / n
-    my = sum(s for _, s in p) / n
-    k = sum((v - mx) * (s - my) for v, s in p) / sum((v - mx) ** 2 for v, _ in p)
-    t0 = round(mx + (run["lba"] - my) / k)
-    return lambda r, vbl: r["lba"] + max(vbl - t0, 0) * 37609 // 15000
+def off_the_middle(start, owed, own, stretch):
+    """How far each answer is off the middle of the run's distances, those taken where both heads have left START."""
+    d = [(lba > start, ref > start, start + (lba - start) * stretch - ref - RATE * (now - then)) for (then, ref), (now, lba, _) in zip(owed, own)]
+    both = [x for left, right, x in d if left and right]
+    if not both:
+        return [math.inf] * len(d)
+    middle = (min(both) + max(both)) / 2
+    # A head that waits at the start lies ahead of its line, which has not reached the start yet; two that wait have no distance.
+    return [x - middle if left and right else min(x - middle, 0) if right else max(x - middle, 0) if left else 0 for left, right, x in d]
 
 
 def main():
+    """Judge one replay; return the exit code."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cdirq")
-    ap.add_argument("--model", choices=("openpete", "calibrate"), default="openpete")
-    ap.add_argument("--source", default="games/common/psyq/psyq_thunks.cpp")
-    ap.add_argument("--tol", type=int, default=2)
-    ap.add_argument("--min-runs", type=int, default=1)
-    ap.add_argument("--min-answers", type=int, default=10,
-                    help="runs with fewer answers are listed and not compared")
+    ap.add_argument("log")
+    ap.add_argument("--records", type=int, required=True)
+    ap.add_argument("--rate", type=Fraction, default=RATE, metavar="NUM/DEN", help="LBA per VBL, in place of openpete's")
+    ap.add_argument("--tol", type=int, default=1)
+    ap.add_argument("--min-runs", type=int, default=3)
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
-    if not os.path.isfile(a.cdirq):
-        print(f"[getlocp] {a.cdirq} missing", file=sys.stderr)
-        return 64
-    if a.model == "openpete":
-        try:
-            src = open(a.source).read()
-        except OSError:
-            print(f"[getlocp] model source {a.source} missing", file=sys.stderr)
-            return 64
-        missing = [m for m in MIRRORED if m not in src]
-        if missing:
-            print(f"[getlocp] {a.source} no longer contains `{missing[0]}`: update the Head mirror",
-                  file=sys.stderr)
-            return 64
+    owed, own = recorded(a.cdirq, a.records), replayed(a.log)
+    owed = [r for r in owed if r[1]]
+    lost = [i for i, (start, refs) in enumerate(owed)
+            if i >= len(own) or own[i][0] != start or [ref for *_, ref in own[i][1][:len(refs)]] != [ref for _, ref in refs]]
     nruns = answers = over = 0
-    worst = 0
-    for r in runs(a.cdirq):
-        if r["lba"] is None or len(r["pts"]) < a.min_answers:
-            print(f"ReadS vbl {r['vbl']} LBA {r['lba']}: {len(r['pts'])} answers, not compared")
+    worst = 0.0
+    for i, (start, refs) in enumerate(owed):
+        if i in lost:
+            print(f"run {i} from LBA {start}: the replay does not hold the {len(refs)} recorded answers")
             continue
-        m = model_openpete if a.model == "openpete" else make_calibrate(r)
-        d = [m(r, v) - s for v, s in r["pts"]]
-        o = sum(abs(x) > a.tol for x in d)
-        mx = max(d, key=abs)
-        nruns += 1
-        answers += len(d)
-        over += o
-        worst = max(worst, abs(mx))
-        print(f"ReadS vbl {r['vbl']} LBA {r['lba']}: answers {len(d)} vbl {r['pts'][0][0]}-{r['pts'][-1][0]} "
-              f"diff first {d[0]:+d} last {d[-1]:+d} max {mx:+d} over {o} {'ok' if o == 0 else 'FAIL'}")
-    v = "VACUOUS" if answers == 0 else ("FAIL" if over or nruns < a.min_runs else "PASS")
-    print(f"[getlocp] {a.tag + ' ' if a.tag else ''}model={a.model} runs={nruns} min_runs={a.min_runs} "
-          f"answers={answers} over={over} max_abs_diff={worst} tol={a.tol} verdict={v}")
+        off = off_the_middle(start, refs, own[i][1], a.rate / RATE)
+        far = max(map(abs, off))
+        nruns, answers, over, worst = nruns + 1, answers + len(off), over + sum(abs(x) > a.tol for x in off), max(worst, float(far))
+        print(f"run {i} from LBA {start}: {len(off)} answers, {float(far):.1f} LBA off at most")
+    v = "FAIL" if lost or over else "VACUOUS" if nruns < a.min_runs else "PASS"
+    print(f"[getlocp] {a.tag + ' ' if a.tag else ''}rate={a.rate} runs={nruns} answers={answers} of={sum(len(refs) for _, refs in owed)} not_replayed={len(lost)} "
+          f"over={over} max_off={worst:.1f} tol={a.tol} verdict={v}")
     return 0 if v == "PASS" else 2
 
 

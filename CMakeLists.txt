@@ -1103,8 +1103,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-    # CD drive head: the CdlGetlocP head model replayed against every
-    # reference answer of the Spyro 2/3 20k goldens (|diff| <= 2 LBA), and
+    # CD drive head: its rate against every CdlGetlocP answer of the
+    # reference in the Spyro 2/3 attract demos (|diff| <= 2 LBA), and
     # the XA decoder head's rate on a Spyro 2 boot run (37609/15000 LBA per
     # VBL +- 0.0005). Exit 64 = no golden, binary or disc for any row.
     add_test(NAME cd_head
@@ -1179,6 +1179,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # script that starts the gate is in the table of its callers.
     add_test(NAME oracle_verdict_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_verdict.py)
+    add_test(NAME getlocp_check_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_getlocp_check.py)
     add_test(NAME oracle_callers_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_callers.py)
 

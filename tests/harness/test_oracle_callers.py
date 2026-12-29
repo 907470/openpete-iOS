@@ -49,6 +49,7 @@ CALLERS = {
     "tests/harness/check_card_boot.sh": ({0}, "rc == '0' in every row"),
     "tests/harness/check_ubsan.sh": ({0}, "rc == 0"),
     "tests/harness/check_subtick_ram_guard.sh": ({0}, "verdict=$rc"),
+    "tests/harness/check_cd_head.sh": ({4}, "the replay ended with $rc, for any other"),
     "tests/harness/check_vbl_hold.sh": ({0, 2}, "0 for the dry leg, 2 for the held one"),
     "tests/harness/check_livepad.sh": ({0, 2}, "its own report; the gate's verdict file names what else is wrong"),
     "scripts/container.sh": ({0}, "fail on any other"),

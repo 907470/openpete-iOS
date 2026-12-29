@@ -1447,7 +1447,8 @@ three the two have to be equal and not zero. One answer may be missing where a r
 ends before the golden does: the host can end it while the VBLANKs up to that answer
 are charged. The line then says `1 in flight at the end`; two, or one in a run that
 reached the golden's end, fail. The returns owed are at least the waits that were
-answered less those the `.vsync` holds in record 0. A `VSync(0)` recorded
+answered less those the `.vsync` holds in record 0; the queries owed have no number of
+the recording to be held against. A `VSync(0)` recorded
 over two VBLANKs that returned less than one VBLANK and 30,000 cycles after its
 entry was entered just before a VBLANK and lasted one; the recorded ones took
 27,346 to 28,963 cycles beyond the VBLANK. openpete's own counter has
@@ -1501,6 +1502,7 @@ not what ran. These faults leave a row green, each with what would show it:
 | a VBLANK whose place is a store, where the VBL body updates the stored word wrongly | the store erases the update, as it does on the reference: the body runs before it, not after | a test of the body's update without a schedule; the VBLANKs of the same body at other places |
 | a library's own store counted for the game's | the recorder leaves out the library's stores of a counted word, and openpete those of a host call and of the VBL body alone | the count of stores, a stored number, where one is added; the digest, where the caller differs |
 | a read that would complete at another time in play | a replayed read completes at the reference's VBLANK, after its recorded polls | openpete's own completion time beside it; a run without the replay is what a player has |
+| a stream whose seek takes another time than the reference's | the recorded position answers replace openpete's, and `cd_head` compares how fast the head runs on and not when it arrives | [a console's seeks](#the-drives-seek) |
 | which call of a run of equal polls the read completed in | a sidecar's row holds the first call's clock and the count | a recorder that starts a new row at the completion |
 | a completion whose callback is missing or wrong | the line is written before the callback is called | the callback's address and result in the line; its effect on RAM is compared as far as the hashed regions go |
 | the wrong last pad is held on a VBLANK without pad data | the bytes compared are the ones the port itself chose to show | the reference's pad buffer at that VBLANK |
@@ -1605,6 +1607,31 @@ divergence is logged and never fails, on the strength of a 20k keep-going
 `g_Spyro`, `g_Camera`, `g_Sparx`, and `g_MobyAllocPtr` stayed bit-identical
 to hardware for all 20000 ticks. Those five regions stay tracked as the
 tripwire for that audit.
+
+### The drive's seek
+
+How long the drive takes from a `CdlReadS` to the first sector of a stream is an open
+finding and held by no row. openpete's time is a formula fitted to an earlier reference
+(`CD_SEEK_C0` and below in `games/common/psyq/psyq_thunks.cpp`). Against the attract
+demos on ares, in ms, for the starts with ten position answers or more:
+
+| Game | Sectors from the head's place | Starts | openpete | ares |
+| --- | --- | ---: | --- | --- |
+| Spyro 1 | 0 to 200 | 8 | 278 | 336 to 481 |
+| Spyro 1 | 80,000 to 160,000 | 8 | 551 | 781 to 787 |
+| Spyro 2 | 20,000 to 80,000 | 16 | 424 to 489 | 337 to 552 |
+| Spyro 2 | 80,000 to 160,000 | 7 | 529 to 601 | 579 to 634 |
+| Spyro 3 | 2,000 to 20,000, another speed before | 1 | 607 | 491 |
+| Spyro 3 | 20,000 to 80,000 | 7 | 397 to 440 | 272 to 382 |
+| Spyro 3 | 80,000 to 160,000 | 17 | 536 to 583 | 486 to 796 |
+
+openpete is now earlier and now later, so neither is a shifted copy of the other, and which
+of them is nearer to a console is not known: no measurement of a console's seeks over these
+distances was found. The game reads its music position from the head, so a stream starts and
+ends by this time. What is held is the rate after the seek, 150 sectors a second at double
+speed, as the distance between openpete's head and the recorded answers over each
+stream, every one of them (`tests/harness/check_cd_head.sh`, ctest `cd_head`). A program on a console that
+seeks over a list of distances and logs the first position answers would settle it.
 
 ## Known artefacts
 
