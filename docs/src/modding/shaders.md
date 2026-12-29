@@ -376,7 +376,8 @@ error and reads the engine's data instead of yours.
 ### Texture filter
 
 Under a [texture filter](glossary.md#texture-filter) your material is
-filtered without a change. Everything it does runs once for each texel the
+filtered without a change; how a mod brings a filter of its own is on the page
+[Texture filters](texture-filters.md). Everything it does runs once for each texel the
 filter reads, on that texel, as with the filter off; the engine blends the
 results.
 

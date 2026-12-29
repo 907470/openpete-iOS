@@ -188,6 +188,11 @@ separately and carries no stability promise.
 See [Custom levels](levels.md) and
 [Shaders](shaders.md#declare-a-material-in-the-manifest).
 
+### `[[filter]]` and `[texture_filter]`
+
+The texture filters a mod brings and the kinds of surface that take them:
+[Texture filters](texture-filters.md#the-manifest).
+
 ### `[prepare]`
 
 A mod whose sources export `openpete_mod_prepare` (`openpete_mod_prepare.h`)

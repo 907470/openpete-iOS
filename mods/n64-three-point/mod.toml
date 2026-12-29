@@ -1,0 +1,30 @@
+# n64-three-point: textures as the Nintendo 64 drew them. Its filter mixed three
+# texels where bilinear mixes four: the square between four texel centres is cut
+# into two triangles, and a pixel mixes the corners of the one it lies in. Soft
+# like bilinear, with the diagonal grain of that console.
+#
+# uses: `[[filter]]` - a filter of three texels, by the pixel's place alone
+# uses: `[texture_filter.channels]` - `any`, every textured surface
+
+[mod]
+id      = "n64-three-point"
+name    = "N64 Three-Point"
+version = "0.1.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 14           # texture filters
+state    = "none"      # nothing derived from guest history
+runahead = "pure"      # no tick hooks
+sim_mutative = false
+
+[[filter]]
+name      = "three-point"
+shader    = "shaders/three_point.glsl"
+footprint = "2x2"      # the four texels round the pixel
+picks     = 3          # and three of them are mixed
+sees      = "nothing"
+
+[texture_filter]
+label = "N64 3-POINT"
+
+[texture_filter.channels]
+any = "three-point"

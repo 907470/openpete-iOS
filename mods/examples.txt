@@ -8,6 +8,8 @@ hud-stopwatch
 crt-beans
 declarative-example
 filter-example
+n64-three-point
+sharp-bilinear
 channel-gallery
 teapot-dragons
 imgui-panel
