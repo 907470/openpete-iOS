@@ -1235,6 +1235,28 @@ extern "C" void psyq_sched_clock_read_gate(CPUState* cpu, uint32_t addr) OP_REQU
     openpete_psxtrace_gate_host_leave();
 }
 
+/** @brief Answer a VSync(-1): read the counter, wait for nothing.
+ *
+ * Every Spyro game's frame wait is `VSync(0); VSync(-1); while (cur - ref < 2)`,
+ * so VSync(0) advances the counter and this call only observes it. Under the
+ * reference's schedule the game sees the reference's answer to the same read,
+ * and the VBLs whose interrupts the reference had seen by then are charged
+ * first.
+ * @param cpu Guest CPU state; v0 receives the counter.
+ * @param masked Whether interrupts are masked outside a delivery. */
+static void vsync_query(CPUState* cpu, int masked) OP_REQUIRES(sim) {
+    uint32_t target = 0;
+    const int32_t sc = openpete_sched_query_answer(cpu->ra, &target);
+    if (sc >= 0 && target > openpete_sched_pos()) {
+        if (masked) s_masked_query_charges++;
+        sched_charge_to(cpu, target, "VSync(-1)", VBL_SRC_VSYNC);
+    }
+    spu_clock_charge(openpete_sched_query_tick());
+    const int own = SDL_GetAtomicInt(&openpete_vbl);   /* the VBLs charged above have been counted */
+    openpete_sched_counter_own(1, sc, own);
+    cpu->v0 = (sc >= 0) ? (uint32_t)sc : (uint32_t)own;
+}
+
 /** @brief Thunk for libetc VSync: returns the VBL counter, waiting first when a0 is not negative.
  *
  * A0 below 0 only reads the counter. A0 of 0 waits one VBL and any other
@@ -1264,36 +1286,22 @@ void psyq_VSync(CPUState* cpu) OP_REQUIRES(sim) {
      * so BK2 state at any frame is identical regardless of pacing. */
     int mode = (int)cpu->a0;
     static uint32_t calls = 0u;
-    int observed = SDL_GetAtomicInt(&openpete_vbl);
+    const int observed = SDL_GetAtomicInt(&openpete_vbl);
     if ((++calls & 0x3FFu) == 1u) {
         OPL_INFO_F("thunks", "VSync(%d) vbl=%d frame=%u (call #%u)",
                    mode, observed, openpete_frame, calls);
     }
     const int masked = openpete_crit_masked() && s_dlv_depth == 0;
 
-    if (mode < 0) {
-        /* Query: read the counter, wait for nothing. Every Spyro game's
-         * frame wait is `VSync(0); VSync(-1); while (cur - ref < 2)`, so
-         * VSync(0) advances the counter and this call only observes it.
-         * Under the reference's schedule the game sees the reference's
-         * answer to the same read, and the VBLs whose interrupts the
-         * reference had seen by then are charged first. */
-        uint32_t target = 0;
-        int32_t sc = openpete_sched_query(cpu->ra, &target);
-        if (sc >= 0 && target > openpete_sched_pos()) {
-            if (masked) s_masked_query_charges++;
-            sched_charge_to(cpu, target, "VSync(-1)", VBL_SRC_VSYNC);
-        }
-        spu_clock_charge(openpete_sched_query_tick());
-        cpu->v0 = (sc >= 0) ? (uint32_t)sc : (uint32_t)observed;
-        return;
-    }
+    if (mode < 0) { vsync_query(cpu, masked); return; }
     if (masked) s_masked_vsync_waits++;
     const openpete_park_site_t outer_site = s_wait_site;
     s_wait_site = openpete_park_site_t{cpu->ra, cpu->sp};
     int wait = (mode == 0) ? 1 : mode;
     uint32_t sched_target = 0;
-    if (openpete_sched_active() && openpete_sched_next_vsync(mode, &sched_target)) {
+    const int answered = openpete_sched_active() && openpete_sched_wait_answer(mode, &sched_target);
+    if (answered) {
+        openpete_sched_wait_own(wait);   /* before a callback below can wait itself */
         cd_defer_before_call(cpu);
         /* Up to the reference's VBLANK at this wait's return; a wait the
          * reference returned from at once charges nothing. */
@@ -1317,8 +1325,9 @@ void psyq_VSync(CPUState* cpu) OP_REQUIRES(sim) {
     }
     {
         /* A waited call's own value: the counter at its return. */
-        int32_t sc = openpete_sched_counter();
-        cpu->v0 = (sc >= 0) ? (uint32_t)sc : (uint32_t)SDL_GetAtomicInt(&openpete_vbl);
+        const int32_t sc = openpete_sched_counter(), own = SDL_GetAtomicInt(&openpete_vbl);
+        if (answered) openpete_sched_counter_own(0, sc, own);
+        cpu->v0 = (uint32_t)((sc >= 0) ? sc : own);
     }
     s_wait_site = outer_site;
     if (openpete_sched_active()) cd_defer_after_call(cpu);

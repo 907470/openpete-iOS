@@ -447,6 +447,12 @@ int      openpete_sched_pos_known(void);
  *         is unknown, or the sidecar carries no counter. */
 int32_t  openpete_sched_query(uint32_t ra, uint32_t* target_out);
 
+/** @brief Answer a VSync(-1) query (openpete_sched_query) and count the comparison its answer is owed from record 1 on.
+ * @param ra Call site of the query.
+ * @param target_out Receives the reference VBLANK to charge the position to.
+ * @return The counter, or -1. */
+int32_t  openpete_sched_query_answer(uint32_t ra, uint32_t* target_out) OP_REQUIRES(sim);
+
 /** @brief Return the game-visible counter at the position.
  *
  * The counter is the reference VBLANK count minus the capture's constant
@@ -505,6 +511,45 @@ int openpete_sched_rcnt2_read(uint16_t* value_out);
  *         past the trace end), no row or stamp answers, or the position
  *         is unknown inside a window or the boot. */
 int  openpete_sched_next_vsync(int mode, uint32_t* target_out);
+
+/** @brief Answer a waited VSync call (openpete_sched_next_vsync) and count the comparison the counter at its return is owed from record 1 on.
+ * @param mode The VSync mode openpete called with.
+ * @param target_out Receives the reference VBLANK to charge the position to.
+ * @return 1 with target_out set, else 0. */
+int  openpete_sched_wait_answer(int mode, uint32_t* target_out) OP_REQUIRES(sim);
+
+/** @brief Compare the VBLANKs openpete's own wait would have lasted with the row openpete_sched_next_vsync just consumed.
+ *
+ * The recorded length is the row's return VBLANK minus its entry VBLANK. A
+ * VSync(0) recorded over two, whose return lies less than one VBLANK and
+ * 30,000 cycles after its entry, lasted one: it was entered just before a
+ * VBLANK. Does nothing when no row answered the wait.
+ * @param vbls openpete's own length. */
+void openpete_sched_wait_own(int vbls) OP_REQUIRES(sim);
+
+/** @brief Compare openpete's own VBL counter with the recorded answer that replaces it.
+ *
+ * The recorded side is the schedule's position as the game's counter, for a
+ * wait's return too: the value a `.vsync` row stores for a return is the
+ * library's HBLANK count. The two count from other starts, so what is compared is their distance,
+ * which stays that of the first answer from record 1 on. Before it openpete
+ * can hold VBLANKs the reference did not, which the first stamp reconciles.
+ * @param query 1 for a query, whose answer openpete_sched_query gave, 0 for
+ *        a wait's return, openpete_sched_counter's.
+ * @param recorded The answer the game gets, or a negative value for none.
+ * @param own The counter openpete would have returned. */
+void openpete_sched_counter_own(int query, int32_t recorded, int32_t own) OP_REQUIRES(sim);
+
+/** @brief Write the line that says what of openpete's own VSync was owed a comparison, compared, and different.
+ *
+ * Owed is every wait, wait return and query the recording answered, the
+ * counter's from record 1 on, counted with the answer and apart from what is
+ * compared. In flight are the owed answers whose VBLANKs were still being
+ * charged: charging yields to the host, which may end the run there, and the
+ * game never gets that answer.
+ * @param out Receives the line.
+ * @param size Its size; 400 bytes hold every line. */
+void openpete_sched_own_line(char* out, size_t size);
 /** @brief Return the reference's VBLANK stamp at anchor hit record and check the position against it.
  *
  * At record 0 the boot, which ran under openpete's own count, ends: the
@@ -830,11 +875,15 @@ int  openpete_sched_spuq(int kind, uint32_t ra, uint32_t a0, uint32_t a1, uint64
  * @return 1 with tick_out set when an access matched, else 0. */
 int  openpete_sched_spureg(int kind, int unit, uint64_t* tick_out);
 /** @brief Return the exact return clock of the waited `.vsync` row the last openpete_sched_next_vsync consumed.
+ *
+ * Asked once for every answer of openpete_sched_wait_answer, when the VBLANKs up to it have been charged.
  * @return The row's return tick, 0 when the last call consumed no row. */
-uint64_t openpete_sched_wait_tick(void);
+uint64_t openpete_sched_wait_tick(void) OP_REQUIRES(sim);
 /** @brief Return the exact clock of the query row the last openpete_sched_query answered from.
+ *
+ * Asked once for every call of openpete_sched_query_answer, when the VBLANKs up to its answer have been charged.
  * @return The row's tick, 0 when the last call answered from no row. */
-uint64_t openpete_sched_query_tick(void);
+uint64_t openpete_sched_query_tick(void) OP_REQUIRES(sim);
 /** @brief Report and clear the request to re-seed the SPU clock that the schedule raises at open and at every load-window skip.
  * @return 1 when a re-seed was pending, else 0. */
 int  openpete_sched_clock_reseed_take(void);

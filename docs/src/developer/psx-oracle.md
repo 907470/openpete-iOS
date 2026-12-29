@@ -1063,6 +1063,10 @@ requires those tests to notice: every check switched off, every part of the
 expectation forgotten, and a list of weakenings by hand. Run it for a change
 to the gate, the verdict program or a caller (ctest `oracle_mutants`, label
 `oracle-mutants`; about an hour on two cores, no game).
+`tests/harness/oracle_program_mutants.py` (ctest `oracle_program_mutants`, the
+same label; a few minutes) compiles openpete without some of its own comparisons, all of
+a kind, those from one record on or a single one, and requires a short run of the
+game to fail, which no test of the scripts sees.
 
 The ctest name is `psx_oracle_match`, labels `slow;oracle`, timeout 600 s
 (`CMakeLists.txt`). On divergence openpete names the first divergent
@@ -1385,6 +1389,25 @@ counted, so that a wrong one is not hidden by the right one that replaced it:
 - `SPU transfer polls answered otherwise by openpete`: the same for
   `SpuIsTransferCompleted`; a golden without `.spuxfer` has no such line.
 
+openpete's own `VSync` runs beside the recorded one (`schedule: own VSync`). Each
+wait's own length has to be the recorded one, its return VBLANK minus its entry
+VBLANK. Every wait, every wait's return and every query the recording answered is
+owed a comparison. The schedule counts the owed ones with the answers it gives, the
+call that hands an answer to the game counts the compared ones, and for each of the
+three the two have to be equal and not zero. One answer may be missing where a run
+ends before the golden does: the host can end it while the VBLANKs up to that answer
+are charged. The line then says `1 in flight at the end`; two, or one in a run that
+reached the golden's end, fail. A `VSync(0)` recorded
+over two VBLANKs that returned less than one VBLANK and 30,000 cycles after its
+entry was entered just before a VBLANK and lasted one; the recorded ones took
+27,346 to 28,963 cycles beyond the VBLANK. openpete's own counter has
+to keep one distance to the recorded one from record 1 on; for a wait's return the
+recorded one is the schedule's position, since the row stores the library's HBLANK
+count. A single wait or answer
+that differs fails the row, also in a short run and in one that stops; the line
+is no stored number. What this does not see stands in the table of
+[what a replayed run does not show](#what-a-replayed-run-does-not-show).
+
 The drive's position, status and responses have no such count.
 `cdrom: controller streams` counts the CdlReadS whose first sector was compared
 with the reference's last CdlSetloc before it; another sector fails the schedule
@@ -1418,8 +1441,11 @@ not what ran. These faults leave a row green, each with what would show it:
 
 | Fault | Why it passes | What would show it |
 | --- | --- | --- |
-| `VSync(0)` waits another number of VBLANKs than the reference | the wait goes to the recorded VBLANK | each wait's own length, worked out from its entry, compared with the recorded one |
-| `VSync(-1)` returns another count | the recorded count is returned | openpete's own count beside it, compared as a difference between two queries |
+| `VSync(-1)` returns a wrong value in play | the recorded answer replaces it, and what is compared is openpete's counter, not the value it would return without a schedule | a test of the call without a schedule |
+| a wait that delivers more VBLANKs in play than the length openpete worked out for it | the length is compared, and the replay charges the recorded VBLANKs | openpete's counter around a wait without a schedule |
+| openpete's counter gains VBLANKs in record 0 | the first answer from record 1 on sets the distance the others keep; the line does not say how large it is | the distance beside the reference's, whose boot has another length |
+| `VSync(2)` waits another number of VBLANKs | no recording holds one, though Spyro 2 (`func_80012488`) and Spyro 3 (`func_level_41_8007FDC0`) call it | a recording that reaches the call |
+| a wait without a row of its own lasts another number of VBLANKs: one charged to the anchor's stamp, one inside a load window | there is no recorded length to compare | the waits inside a window recorded with it |
 | a `CdSync` or `SpuIsTransferCompleted` poll the reference did not make | with no row left openpete's own answer is given, and nothing counts the call | a count of the polls answered without a row, stored at 0 where the golden has the sidecar |
 | a VBLANK delivered at another point of a tick | the comparison is of RAM at the anchor, and the counts are sums over the run | the record and the clock of each delivery, compared one by one with `.vblpos` |
 | a read that would complete at another time in play | a replayed read completes at the reference's VBLANK, after its recorded polls | openpete's own completion time beside it; a run without the replay is what a player has |

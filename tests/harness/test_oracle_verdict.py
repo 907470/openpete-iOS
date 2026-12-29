@@ -378,6 +378,30 @@ class Verdicts(unittest.TestCase):
         log, key = oracle_fake.differing(log), ("ended", "vbl deltas policy")
         self.assertEqual([ov.replay.read_log(text)[key] for text in (log, log.replace("policy=report", "policy=log"))], ["report", "log"])
 
+    def test_own_vsync_of_a_run_that_ends_early(self):
+        """A short run and one that stops are held to openpete's own waits and counter as a whole one is."""
+        for reached in (None, 21):
+            want, log = oracle_fake.healthy(reached=reached)
+            self.assertEqual([f for f in ov.judge(want, log)["findings"] if f["check"] == "own-vsync"], [])
+            for name in (n for n, spoil in oracle_fake.SPOILS.items() if spoil[1] == "own-vsync"):
+                if reached and name == "own-return-in-flight-at-the-golden-end":
+                    continue
+                found = ov.judge(want, oracle_fake.SPOILS[name][2](log))["findings"]
+                self.assertEqual({f["check"] for f in found}, {"own-vsync"}, (name, reached))
+        # The answer whose VBLANKs were being charged when a short run ended: one, and no more than the program says.
+        want, log = oracle_fake.healthy(reached=21)
+        for compared, flying, good in ((13, 0, True), (12, 1, True), (12, 0, False), (11, 1, False), (11, 2, False), (13, 1, False)):
+            text = log.replace("13 of 13 queries", f"{compared} of 13 queries").replace("0 in flight", f"{flying} in flight")
+            found = [f for f in ov.judge(want, text)["findings"] if f["check"] == "own-vsync"]
+            self.assertEqual(not found, good, (compared, flying, found))
+        # More of one kind makes up for nothing of another, and a few of each are enough.
+        want, log = oracle_fake.healthy()
+        found = ov.judge(want, log.replace("8 of 8 returns", "0 of 8 returns").replace("13 of 13 queries", "900 of 900 queries"))["findings"]
+        self.assertEqual([f["text"] for f in found], ["schedule: 0 of openpete's own wait returns were compared, the recording answered 8"])
+        self.assertEqual(ov.judge(want, log.replace("8 of 8 returns", "1 of 1 returns").replace("13 of 13 queries", "1 of 1 queries"))["findings"], [])
+        want["schedule"] = False
+        self.assertNotIn("own-vsync", ov.judge(want, log)["owed"])
+
     def test_paths_with_a_space(self):
         """The file a line was read from is no part of its name or its numbers, whatever the file is called."""
         line = "psxtrace: gte: 40 reference rows from {}.gte"

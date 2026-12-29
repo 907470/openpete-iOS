@@ -71,6 +71,7 @@ thunks: CdRead sectors=1 buf=0x8006D264 mode=0x80 ra=0x80050758 hit=1 vbl=6
 psxtrace: zero-change regions justified (constant_ok): crt0_heap
 psxtrace: zero-change regions unjustified: none
 psxtrace: schedule: consumed 9/9 waited VSync rows, 3/3 reads (3 sync, 0 async), 1/1 seeds; CdSync polls: 8 answered from the reference, 6 of the reference's unmade
+psxtrace: schedule: own VSync: 9 of 9 waits compared, 0 of another length (first in record 0), 1 entered just before a VBLANK, 8 of 8 returns and 13 of 13 queries compared, 0 off the first one's distance (first in record 0), 0 in flight at the end
 cdrom: controller streams: 6 CdlReadS compared with the sector of the reference's CdlSetloc, 0 with none recorded
 cdrom: controller stream the recording ends before: sector 164468, filter 1 7, as its last two commands say
 psxtrace: schedule: CdSync polls answered otherwise by openpete: 3 of 8, digest 0x00000000000000ab
@@ -304,6 +305,19 @@ SPOILS = {
     "waits-one-of-one": ("stock", "replay", sub("consumed 9/9", "consumed 1/1")),
     "waits-none-of-none": ("stock", "replay", sub("consumed 9/9", "consumed 0/0")),
     "library-query-unmade": ("stock", "replay", sub("9 answered from the reference's responses, 0 of", "8 answered from the reference's responses, 1 of")),
+    "own-wait-longer": ("stock", "own-vsync", sub("0 of another length", "1 of another length")),
+    "own-counter-off": ("stock", "own-vsync", sub("0 off the first", "1 off the first")),
+    "own-return-never-compared": ("stock", "own-vsync", sub("8 of 8 returns", "7 of 8 returns")),
+    "own-return-in-flight-at-the-golden-end": ("stock", "own-vsync", lambda log: sub("0 in flight", "1 in flight")(sub("8 of 8 returns", "7 of 8 returns")(log))),
+    "own-vsync-says-nothing": ("stock", "own-vsync", drop("own VSync")),
+    "own-waits-none-owed": ("stock", "own-vsync", sub("9 of 9 waits compared", "0 of 0 waits compared")),
+    "own-returns-none-owed": ("stock", "own-vsync", sub("8 of 8 returns", "0 of 0 returns")),
+    "own-queries-none-owed": ("stock", "own-vsync", sub("13 of 13 queries", "0 of 0 queries")),
+    "own-wait-not-compared": ("stock", "own-vsync", sub("9 of 9 waits compared", "8 of 9 waits compared")),
+    "own-return-not-compared": ("stock", "own-vsync", sub("8 of 8 returns", "7 of 8 returns")),
+    "own-query-not-compared": ("stock", "own-vsync", sub("13 of 13 queries", "12 of 13 queries")),
+    "own-vsync-cut": ("stock", "own-vsync", sub(r"0 off the first one's distance \(first in record 0\)", "0 off ")),
+    "own-vsync-joined": ("stock", "own-vsync", sub(r"(psxtrace: schedule: own VSync: .*) 0 off( the first.*)", r"\1 1 off\2\1 0 off\2")),
     "polls-one-more-unmade": ("stock", "replay", sub("reference, 6 of", "reference, 7 of")),
     "polls-one-fewer-answered": ("stock", "replay", sub("polls: 8 answered", "polls: 7 answered")),
     "stream-with-none-recorded": ("stock", "replay", sub("CdlSetloc, 0 with", "CdlSetloc, 1 with")),

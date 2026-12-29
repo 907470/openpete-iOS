@@ -437,6 +437,34 @@ def check_schedule(run):
     return ([fail("schedule: the reference made " + "; ".join(left))] if left else []) + replay_findings(run)
 
 
+OWN_VSYNC = re.compile(r"schedule: own VSync: (\d+) of (\d+) waits compared, (\d+) of another length \(first in record \d+\), \d+ entered just before a VBLANK, "
+                       r"(\d+) of (\d+) returns and (\d+) of (\d+) queries compared, (\d+) off the first one's distance \(first in record \d+\), (\d+) in flight at the end")
+
+
+def check_own_vsync(run):
+    """openpete's own VSync, which the recorded waits and counts stand in for, would have waited as long and counted alike, wherever the recording answered.
+
+    What is owed a comparison is counted apart from what was compared, for each kind by itself.
+    A run ends where it yields to the host, which can be while the VBLANKs up to an answer are charged:
+    that one answer never reached the game. A run that came to the golden's end did not end there."""
+    row = run.last(r"psxtrace: (schedule: own VSync: .*)")
+    m = OWN_VSYNC.fullmatch(row)
+    if not m:
+        return [fail(f"schedule: no whole line compares openpete's own waits and counter: {row or 'there is none'}")]
+    waits, answered, longer, returns, returned, queries, queried, off, flying = map(int, m.groups())
+    out = []
+    if flying:
+        if flying > 1 or run.reason == "psxtrace-eof" or sorted((returned - returns, queried - queries)) != [0, 1]:
+            out.append(fail(f"schedule: {flying} answer(s) of the recording in flight at the end of a run that ended for {run.reason or 'no reason'}"))
+        returned, queried = returns, queries
+    for kind, compared, owed in (("waits", waits, answered), ("wait returns", returns, returned), ("queries", queries, queried)):
+        if not owed:
+            out.append(vacuous(f"schedule: the recording answered none of openpete's {kind}"))
+        elif compared != owed:
+            out.append(fail(f"schedule: {compared} of openpete's own {kind} were compared, the recording answered {owed}"))
+    return out + ([fail(row)] if longer or off else [])
+
+
 def replay_findings(run):
     """The game's own commands to the disc controller, its reads of it and of root counter 2 each met the reference's."""
     out = []
@@ -846,6 +874,7 @@ CHECKS = (
     ("replay", lambda want, complete: True, check_replay),
     ("load-windows", lambda want, complete: want["load_windows"], check_load_windows),
     ("schedule", lambda want, complete: want["schedule"] and complete, check_schedule),
+    ("own-vsync", lambda want, complete: want["schedule"], check_own_vsync),
     ("regions", lambda want, complete: complete, check_regions),
     ("music", lambda want, complete: True, check_music),
     ("antipiracy", lambda want, complete: True, check_antipiracy),

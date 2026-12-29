@@ -1188,6 +1188,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/oracle_mutants.py -j 4)
     set_tests_properties(oracle_mutants PROPERTIES LABELS "slow;oracle-mutants" TIMEOUT 5400)
 
+    # The program without a comparison it owes, over a real short run.
+    add_test(NAME oracle_program_mutants
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/oracle_program_mutants.py --build ${CMAKE_BINARY_DIR})
+    set_tests_properties(oracle_program_mutants PROPERTIES LABELS "slow;oracle-mutants" SKIP_RETURN_CODE 64 TIMEOUT 1800
+        RESOURCE_LOCK openpete_game)
+
     # The soak row's reader of stored capture logs: the lead passes under any
     # capture tag, the line the capture script prints today, and every log of
     # a session on this machine.

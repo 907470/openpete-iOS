@@ -908,6 +908,92 @@ static uint32_t sched_cur_rec(void) {
     return r < 0 ? 0u : (uint32_t)r;
 }
 
+/* What openpete's own VSync would have done where the recording answered, for
+ * waits, for the counter a wait returns and for the counter a query reads:
+ * what is owed a comparison, what was compared, and what differed, with its
+ * first record. Owed is counted here, with the answer the recording gives, and
+ * compared where the game gets it (psyq_thunks.cpp): a wait's length with each
+ * row consumed (s_vsync_consumed), a counter with each answer (own_owe). */
+typedef struct { uint32_t owed, compared, differ, first_rec; } sched_own_t;
+typedef struct {
+    sched_own_t wait, count[2]; /* a wait's return, a query */
+    uint32_t    crossed;        /* waits recorded over one VBLANK more than they lasted */
+    uint32_t    seen;           /* s_vsync_consumed at the last compared wait */
+    int32_t     distance;       /* the first compared answer's */
+    uint32_t    charging;       /* a bit per answer whose VBLANKs are being charged, the innermost lowest; 1 when it is owed and has any */
+} sched_own_vsync_t;
+static sched_own_vsync_t s_own OP_GUARDED_BY(sim) = {{0, 0, 0, 0}, {{0, 0, 0, 0}, {0, 0, 0, 0}}, 0, 0, 0, 0};
+
+/* A VBLANK of the reference, and how long after one a VSync(0) entered just
+ * before it returns at most. The recorded ones, 620 in 286 recordings of two
+ * references, returned 27,346 to 28,963 cycles after it; no other VSync(0) is
+ * recorded over two VBLANKs. */
+#define SCHED_VBL_CYCLES   566107u
+#define SCHED_ENTRY_CYCLES 30000u
+
+/** @brief Note one comparison.
+ * @param own The count it belongs to.
+ * @param same Whether openpete's own value was the recorded one. */
+static void own_note(sched_own_t* own, int same) {
+    own->compared++;
+    if (same) return;
+    if (own->differ++ == 0) own->first_rec = sched_cur_rec();
+}
+
+void openpete_sched_wait_own(int vbls) OP_REQUIRES(sim) {
+    if (s_vsync_consumed == s_own.seen) return;   /* no row answered this wait */
+    s_own.seen = s_vsync_consumed;
+    const sched_vsync_t* r = &s_vs[s_vs_next - 1u];
+    uint32_t recorded = r->ret_vbl - r->entry_vbl;
+    /* A VSync(0) entered just before a VBLANK takes that one's count as its
+     * start and returns at the next: two by the stamps, one by the clock. */
+    if (r->mode == 0 && recorded == 2u && r->ret_tick - r->entry_tick < SCHED_VBL_CYCLES + SCHED_ENTRY_CYCLES) {
+        recorded = 1u;
+        s_own.crossed++;
+    }
+    own_note(&s_own.wait, (uint32_t)vbls == recorded);
+}
+
+/** @brief Count the comparison an answer of the recording is owed, from record 1 on, and note whether VBLANKs are charged before the game gets it.
+ *
+ * Charging yields to the host, which may end the run there: that answer is in
+ * flight, and own_landed takes it back when its charge is over.
+ * @param query 1 for a query, 0 for a wait's return.
+ * @param answered Whether the recording answered.
+ * @param target The VBLANK charged to. */
+static void own_owe(int query, int answered, uint32_t target) OP_REQUIRES(sim) {
+    const int owed = answered && sched_cur_rec() != 0;
+    s_own.count[query].owed += (uint32_t)owed;
+    s_own.charging = s_own.charging << 1 | (uint32_t)(owed && target > s_pos);
+}
+
+/** @brief Note that the charge of the last answer given is over: the caller asks for that answer's tick. */
+static void own_landed(void) OP_REQUIRES(sim) { s_own.charging >>= 1; }
+
+int openpete_sched_wait_answer(int mode, uint32_t* target_out) OP_REQUIRES(sim) {
+    const int answered = openpete_sched_next_vsync(mode, target_out);
+    if (answered) own_owe(0, s_counter_k_set, *target_out);
+    return answered;
+}
+
+void openpete_sched_counter_own(int query, int32_t recorded, int32_t own) OP_REQUIRES(sim) {
+    if (recorded < 0 || sched_cur_rec() == 0) return;
+    if (s_own.count[0].compared + s_own.count[1].compared == 0) s_own.distance = own - recorded;
+    own_note(&s_own.count[query != 0], own - recorded == s_own.distance);
+}
+
+void openpete_sched_own_line(char* out, size_t size) {
+    const sched_own_vsync_t* o = &s_own;
+    const sched_own_t *ret = &o->count[0], *query = &o->count[1];
+    const uint32_t first = !ret->differ ? query->first_rec : !query->differ || ret->first_rec < query->first_rec ? ret->first_rec : query->first_rec;
+    snprintf(out, size,
+             "schedule: own VSync: %u of %u waits compared, %u of another length (first in record %u), %u entered just before a VBLANK, "
+             "%u of %u returns and %u of %u queries compared, %u off the first one's distance (first in record %u), %d in flight at the end",
+             o->wait.compared, s_vsync_consumed, o->wait.differ, o->wait.first_rec, o->crossed,
+             ret->compared, ret->owed, query->compared, query->owed, ret->differ + query->differ, first,
+             __builtin_popcount(o->charging));
+}
+
 /* Leaving a window re-aligns the record index with the reference's window end. */
 int openpete_sched_anchor_window(uint32_t record, uint32_t value, uint32_t* skip_to_rec) {
     if (!s_active || s_failed) return 0;
@@ -1075,6 +1161,12 @@ int32_t openpete_sched_query(uint32_t ra, uint32_t* target_out) {
         s_q_extra++;
     }
     if (s_log) query_log(replay ? "extra" : "pos", counter, *target_out);
+    return counter;
+}
+
+int32_t openpete_sched_query_answer(uint32_t ra, uint32_t* target_out) OP_REQUIRES(sim) {
+    const int32_t counter = openpete_sched_query(ra, target_out);
+    own_owe(1, counter >= 0, *target_out);
     return counter;
 }
 
@@ -1369,8 +1461,8 @@ static sched_spureg_t* s_sr = NULL;  static uint32_t s_sr_n = 0;
 static uint32_t s_sr_charged = 0, s_sr_unlinked = 0;
 
 int openpete_sched_clock_replay(void) { return s_clock; }
-uint64_t openpete_sched_wait_tick(void) { return s_wait_tick; }
-uint64_t openpete_sched_query_tick(void) { return s_query_tick; }
+uint64_t openpete_sched_wait_tick(void) OP_REQUIRES(sim) { own_landed(); return s_wait_tick; }
+uint64_t openpete_sched_query_tick(void) OP_REQUIRES(sim) { own_landed(); return s_query_tick; }
 int openpete_sched_clock_reseed_take(void) { int r = s_clock_reseed; s_clock_reseed = 0; return r; }
 void openpete_sched_clock_seeded(uint64_t tick) { if (!s_clock_seed_tick) s_clock_seed_tick = tick; }
 
@@ -1904,6 +1996,9 @@ void openpete_sched_summary(void) {
     /* What the run left of the rows was not made either. */
     polls_end(&s_cs);
     polls_end(&s_xfer);
+    char own[400];
+    openpete_sched_own_line(own, sizeof(own));
+    OPL_INFO_F("psxtrace", "%s", own);
     OPL_INFO_F("psxtrace", "schedule: consumed %u/%u waited VSync rows, %u/%u reads (%u sync, %u async), %u/%u seeds, "
                "%u VSync call(s) and %u read(s) past the trace end, "
                "queries: %llu/%llu answered from the reference's rows, %llu past the record's rows, %llu of the reference's unmade, "

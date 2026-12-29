@@ -584,6 +584,74 @@ static int run_spu_transfer_run(const char* run) {
     return g_fail;
 }
 
+/** @brief Make a query as psyq_VSync does and compare openpete's own counter beside the answer.
+ * @param own openpete's own counter less the recorded one. */
+static void own_query(int own) OP_REQUIRES(sim) {
+    uint32_t target = 0;
+    const int32_t recorded = openpete_sched_query_answer(0x8001E89Cu, &target);
+    check(recorded >= 0, "the recording answers the query");
+    (void)openpete_sched_query_tick();
+    openpete_sched_counter_own(1, recorded, recorded + own);
+}
+
+/** @brief Compare the line of openpete's own VSync with what is counted.
+ * @param want The line. */
+static void own_line(const char* want) OP_REQUIRES(sim) {
+    char line[400];
+    openpete_sched_own_line(line, sizeof(line));
+    check(strcmp(line, want) == 0, line);
+}
+
+/** @brief Run the own-vsync case and return its exit status.
+ *
+ * Six recorded waits, five of them compared with what openpete's own would
+ * have been: one VBLANK, two asked for, a VSync(0) entered 100 cycles before a
+ * VBLANK, a real two for one, a wait of three where one is recorded. A wait no
+ * row answers compares nothing, and record 0 owes no counter. Of the six
+ * returns four are compared: one is never compared though the run goes on, and
+ * the last is still being charged when the line is written, a query made
+ * during that charge being compared as any other. Two queries are compared, of
+ * which one leaves the distance.
+ * @return 0 when every check passed, else 1. */
+static int run_own_vsync(void) {
+    OP_ROLE_BIND(sim);
+    const char* trace = "psxtrace_schedule_test.own-vsync";
+    cleanup(trace);
+    check(write_file(trace, ".vsync", "psxtrace-vsync v3\n"
+        "0 1 0 10 11 1000000 1500000 1 1 8001E89C\n"
+        "1 1 2 11 13 1600000 2700000 3 1 8001E89C\n"
+        "2 1 0 13 15 3000000 3594000 5 1 8001E89C\n"
+        "3 1 0 15 17 4000000 5000000 7 1 8001E89C\n"
+        "4 1 0 17 18 5100000 5600000 8 1 8001E89C\n"
+        "5 1 0 18 19 5700000 6200000 9 1 8001E89C\n"
+        "6 1 -1 19 19 6300000 6300100 9 4 8001E89C\n"), "write .vsync");
+    check(openpete_sched_open(trace) == 1, "schedule opens the sidecar");
+    own_query(5);
+    openpete_psxtrace_anchor_hits = 1;
+    static const struct { int mode, own; } wait[] = { {0, 1}, {2, 2}, {0, 1}, {0, 1}, {0, 3}, {0, 0} };
+    for (size_t i = 0; i < sizeof wait / sizeof wait[0]; i++) {
+        uint32_t target = 0;
+        check(openpete_sched_wait_answer(wait[i].mode, &target) == 1, "a row answers the wait");
+        if (wait[i].own) openpete_sched_wait_own(wait[i].own);
+        if (i == 0) openpete_sched_wait_own(9);
+        if (i == 5) break;
+        (void)openpete_sched_wait_tick();
+        const int32_t recorded = openpete_sched_counter();
+        if (i != 2) openpete_sched_counter_own(0, recorded, recorded - 60);
+    }
+    openpete_sched_counter_own(0, -1, 3);
+    own_query(-60);
+    own_query(-59);
+    own_line("schedule: own VSync: 5 of 6 waits compared, 2 of another length (first in record 1), 1 entered just before a VBLANK, "
+             "4 of 6 returns and 2 of 2 queries compared, 1 off the first one's distance (first in record 1), 1 in flight at the end");
+    (void)openpete_sched_wait_tick();
+    own_line("schedule: own VSync: 5 of 6 waits compared, 2 of another length (first in record 1), 1 entered just before a VBLANK, "
+             "4 of 6 returns and 2 of 2 queries compared, 1 off the first one's distance (first in record 1), 0 in flight at the end");
+    cleanup(trace);
+    printf("own-vsync: %s\n", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
 /** @brief Run one of the SPU transfer cases as the sim thread, whose polls they make.
  * @param name spu-transfer, spu-transfer-outlasts or spu-transfer-run, the last also with -none or -wide.
  * @return The case's exit status, 64 for another name. */
@@ -684,6 +752,7 @@ int main(int argc, char** argv) {
     if (strcmp(argv[1], "cdsync-own") == 0) return run_cdsync_own(0);
     if (strcmp(argv[1], "cdsync-own-other") == 0) return run_cdsync_own(1);
     if (strcmp(argv[1], "read-polled") == 0) return run_read_polled();
+    if (strcmp(argv[1], "own-vsync") == 0) return run_own_vsync();
     if (strncmp(argv[1], "read-slip-", 10) == 0) return run_read_slip(argv[1]);
     if (strncmp(argv[1], "spu-transfer", 12) == 0) return run_spu_transfer_case(argv[1]);
     if (strcmp(argv[1], "vblpos-covered") == 0) return run_vblpos_covered();

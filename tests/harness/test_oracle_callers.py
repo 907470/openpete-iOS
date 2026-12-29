@@ -50,6 +50,7 @@ CALLERS = {
     "tests/harness/check_vbl_hold.sh": ({0, 2}, "0 for the dry leg, 2 for the held one"),
     "tests/harness/check_livepad.sh": ({0, 2}, "its own report; the gate's verdict file names what else is wrong"),
     "scripts/container.sh": ({0}, "fail on any other"),
+    "tests/harness/oracle_program_mutants.py": ({0, 2, 4}, "4 or 0 for the built program, 2 for each mutant"),
     "tests/harness/test_golden_identity.py": (set(), "a test of the gate"),
     "tests/harness/test_load_regions.py": (set(), "a test of the gate"),
     "tests/harness/test_level_memory.py": (set(), "a test of the gate"),
