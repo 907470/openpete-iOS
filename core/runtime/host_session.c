@@ -29,6 +29,7 @@
 #include "openpete_menu.h"
 #include "openpete_mods.h"
 #include "openpete_native_render.h"
+#include "openpete_texture_filter.h"
 #include "openpete_pace_log.h"
 #include "openpete_present_thread.h"
 #include "openpete_profile.h"
@@ -645,6 +646,7 @@ static void close_shutdown(const host_session_t* S) OP_REQUIRES(sim)
     if (!S->split) {
         openpete_stall_monitor_stop();   /* its clock reads must not overlap SDL_Quit */
         openpete_native_render_shutdown();
+        openpete_texture_filter_end();   /* the device is gone, and no compile runs any more */
         PsyX_Shutdown();
         host_trace_close_step(HT_S_RENDER_SHUTDOWN);
     }

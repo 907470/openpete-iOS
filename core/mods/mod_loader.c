@@ -3190,11 +3190,12 @@ static int filters_mod_count(void) { return mod_count(); }
 /** @brief Name one loaded mod to the texture filters' sync. */
 static openpete_mod_filter_mod_t filters_mod_at(int i) {
     struct openpete_mod* m = mod_at(i);
-    return (openpete_mod_filter_mod_t){ m, m->id, m->enabled, &m->filters };
+    return (openpete_mod_filter_mod_t){ m, m->id, m->enabled, &m->filters, m->dir };
 }
 
 void openpete_mods_filters_boundary(void) {
     static const openpete_mod_filter_loader_t loader = { filters_mod_count, filters_mod_at };
+    if (!openpete_sim_paused()) openpete_mod_filter_mark_ticked();   /* a paused game drains here in each pass of the host loop */
     openpete_mods_filters_sync(&loader);
 }
 
@@ -3232,8 +3233,8 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {
     openpete_mods_material_chain_sync();
 }
 
-void openpete_mods_shutdown(void (*progress)(void)) {
-    static int s_ran;
+void openpete_mods_shutdown(void (*progress)(void)) OP_REQUIRES(sim) {
+    static int s_ran OP_GUARDED_BY(sim);
     if (s_ran) return;
     s_ran = 1;
     mod_prep_shutdown();
@@ -3249,7 +3250,6 @@ void openpete_mods_shutdown(void (*progress)(void)) {
     openpete_mods_bus_report();
     openpete_mods_svc_report();
     openpete_mods_hc_report();
-    openpete_mod_filter_mark_close();
     int hooks = 0;
     for (int i = mod_count() - 1; i >= 0; i--) {
         struct openpete_mod* mod = mod_at(i);

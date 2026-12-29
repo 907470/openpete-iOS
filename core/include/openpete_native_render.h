@@ -912,6 +912,17 @@ void openpete_native_set_texture_filter(int bilinear);
  * later present (rhi_tex_filter).
  * @return 1 for bilinear (any filter OPENPETE_TEXFILTER names included), 0 for nearest. */
 int  openpete_native_get_texture_filter(void);
+struct openpete_texture_filter_table;
+/** @brief Take note of a new table of texture filters, so that the texel bounds its filters read are built ahead of the first present that draws them; any thread.
+ *
+ * The presenting thread copies the table itself. Between the two, model
+ * decodes and the terrain build see how far the filters of a mod read.
+ * @param t The table (openpete_texture_filter.h). */
+void openpete_native_texture_filter_table(const struct openpete_texture_filter_table* t);
+/** @brief Return the serial of the table of texture filters that is in the picture and complete: presented, with nothing of it still being made; any thread.
+ *
+ * @return The serial, 0 while something is out or before the first present. */
+uint32_t openpete_native_texture_filter_whole(void);
 /** @brief Read OPENPETE_MOBY_TRUESCOPE: whether moby ordering keys yield to true depth.
  *
  * Reads the variable at each call and keeps nothing, so any thread may call

@@ -20,6 +20,7 @@ typedef enum {
     OPENPETE_MOD_FILTER_OTHER_GAME,     /* the mod is not for the running game                          */
     OPENPETE_MOD_FILTER_SHADER_ERROR,   /* one of its filters' files was refused                        */
     OPENPETE_MOD_FILTER_STOPPED,        /* the last run ended out of order while it was new             */
+    OPENPETE_MOD_FILTER_STARVED,        /* memory ran out over its pipelines, until the next choice    */
     OPENPETE_MOD_FILTER_NO_FILTER       /* the mod is on and is no choice: no [texture_filter], or a
                                          * manifest that was refused, or a load that did not finish     */
 } openpete_mod_filter_state_t;
@@ -35,6 +36,7 @@ typedef enum {
 typedef struct {
     const void*  mod;       /* the loader's object                                     */
     const char*  id;
+    const char*  dir;       /* its directory; NULL for none                            */
     int          enabled;
     uint32_t     load;      /* counts the object's loads                               */
     int          refused;   /* a file of its filters was refused                       */

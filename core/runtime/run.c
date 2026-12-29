@@ -53,6 +53,7 @@
 #include "openpete_rewind.h"
 #include "openpete_record.h"
 #include "openpete_native_render.h"
+#include "openpete_texture_filter.h"
 #include "openpete_build_id.h"
 #include "game_layout.h"
 #include "openpete_game_runtime.h"
@@ -2562,16 +2563,16 @@ static int run_recomp_fiber(const openpete_options_t* opts) OP_REQUIRES(sim) {
  * thread-affine, so the fiber must be created and switched on this one thread
  * for its whole life - which is why the loop moves wholesale rather than
  * having main drive parts of it. */
-static int  s_worker_rc;
-static const openpete_options_t* s_worker_opts;
+static int  s_worker_rc OP_GUARDED_BY(sim);
+static const openpete_options_t* s_worker_opts OP_GUARDED_BY(sim);
 
 /* PsyCross's GL context and the hidden window it was created on. A GL
  * context is current on one thread at a time: bring-up creates it current on
  * main, the worker takes it for the life of the host loop (psycross mode
  * rasterizes the OT and reads the present FBO back there), and main takes it
  * back for PsyX_Shutdown. Both NULL under null-GPU vk, which has no context. */
-static SDL_GLContext s_psyx_gl_ctx;
-static SDL_Window*   s_psyx_gl_win;
+static SDL_GLContext s_psyx_gl_ctx OP_GUARDED_BY(sim);
+static SDL_Window*   s_psyx_gl_win OP_GUARDED_BY(sim);
 
 /** @brief Body of the sim thread under the thread split: take the GL context and run the game loop until it exits.
  *
@@ -2809,6 +2810,7 @@ static int run_split_threaded(const openpete_options_t* opts) OP_REQUIRES(sim)
     openpete_stall_monitor_stop();   /* its clock reads must not overlap SDL_Quit */
     device_lost_tell();
     openpete_native_render_shutdown();
+    openpete_texture_filter_end();   /* the device is gone, and no compile runs any more */
     openpete_disc_cache_shutdown();
     PsyX_Shutdown();
     openpete_ticker_stop();   /* after the join: the pump read the clock until now */

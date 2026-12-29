@@ -973,7 +973,8 @@ int openpete_mods_hc_set_by(const struct knob_desc* k, char* mod, size_t mcap, c
  *
  * Runs after everything a tick boundary changed, in the drain of a paused
  * game, and at the end of openpete_mods_init, ahead of the first pipelines.
- * Returns at once when nothing that a table depends on was touched. */
+ * Counts a tick for the marks (mod_filter_mark.h) unless the game is paused,
+ * and does no more when nothing that a table depends on was touched. */
 void openpete_mods_filters_boundary(void);
 /** @brief Run the exit pass: every mod's shutdown hook in reverse load order, then close the mod api.
  *
@@ -991,7 +992,7 @@ void openpete_mods_filters_boundary(void);
  * @param progress Called after each mod; NULL for none. The host passes
  *        its teardown heartbeat, which bounds each hook by the pump's
  *        teardown grace. */
-void openpete_mods_shutdown(void (*progress)(void));
+void openpete_mods_shutdown(void (*progress)(void)) OP_REQUIRES(sim);
 /** @brief Report whether openpete_mods_shutdown has closed the mod api.
  *
  * Callable from any thread.
@@ -2200,12 +2201,15 @@ typedef struct openpete_mod_cdata {
 #define OPENPETE_MOD_FORM_BUILDING  1
 #define OPENPETE_MOD_FORM_READY     2
 #define OPENPETE_MOD_FORM_NO_MEMORY 3   /* memory ran out: it can be claimed again */
+#define OPENPETE_MOD_FORM_HELD      4   /* the material and the filter stopped an earlier run together: without modules until the player lets
+                                         * the filter's mod draw what is held of it, and then it can be claimed again */
 /* What became of one profile. */
 enum {
     OPENPETE_FORM_WAITS = 0,        /* not built                                                   */
     OPENPETE_FORM_MADE,             /* there is a module                                           */
     OPENPETE_FORM_PLAIN,            /* there is nothing to make: the profile has no module, or none with this filter */
     OPENPETE_FORM_FILTER_REFUSED,   /* a stage of the engine fails with the filter in it: no face can have it */
+    OPENPETE_FORM_HELD,             /* the two are held apart for now (OPENPETE_MOD_FORM_HELD)     */
     OPENPETE_FORM_PAIR_REFUSED,     /* this material fails with this filter; either draws without the other */
     OPENPETE_FORM_NO_MEMORY         /* says nothing about either                                   */
 };
@@ -2231,7 +2235,7 @@ struct openpete_mod_twin* openpete_mods_stage_twin(const char* frag_spv);
 /** @brief Return a record's build state; NULL (a stage without forms) is ready.
  *
  * @param f The record, or NULL.
- * @return OPENPETE_MOD_FORM_NONE, _BUILDING, _READY or _NO_MEMORY. */
+ * @return OPENPETE_MOD_FORM_*; _NONE for one that was held and is let go. */
 int  openpete_mods_form_state(const struct openpete_mod_form* f);
 /** @brief Claim a record's build: true for the one caller that is to run or queue openpete_mods_form_build.
  *
@@ -2245,6 +2249,15 @@ int  openpete_mods_form_claim(struct openpete_mod_form* f);
  * Any thread.
  * @param f The record. */
 void openpete_mods_form_build(struct openpete_mod_form* f);
+/** @brief Tell that the driver has answered every pipeline with a record's modules that was out, made or refused, so that the mark against a filter and a material that stop the game together counts its presents and ticks; the display owner, or whoever frees the record.
+ *
+ * @param f The record, or NULL. */
+void openpete_mods_form_shown(struct openpete_mod_form* f);
+/** @brief Tell that the graphics driver refused a pipeline with a module of a record, which is logged once with both mods' names; display owner only.
+ *
+ * @param f The record, or NULL.
+ * @param profile OPENPETE_MOD_TWIN_*. */
+void openpete_mods_form_refused(struct openpete_mod_form* f, int profile);
 /** @brief Return what became of one profile of a record, and so whose failure one is.
  *
  * @param f The record, or NULL.

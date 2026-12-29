@@ -23,6 +23,9 @@ static int                 s_mods_n OP_GUARDED_BY_CAP(s_choice_lock);
 static openpete_texture_filter_offer_t  s_now OP_GUARDED_BY_CAP(s_choice_lock);    /* the choice it looked at    */
 static const char*         s_words OP_GUARDED_BY_CAP(s_choice_lock) = "";
 static int                 s_now_held OP_GUARDED_BY_CAP(s_choice_lock);
+static char                s_with[64] OP_GUARDED_BY_CAP(s_choice_lock);    /* the mod of a material that the choice is held from */
+static uint32_t            s_drawn OP_GUARDED_BY_CAP(s_choice_lock);       /* the serial of its table, 0 for one without filters */
+static _Atomic unsigned    s_choices = 1;   /* thread-roles: raised on any thread, read on any */
 static _Atomic unsigned    s_touched = 1;   /* thread-roles: raised on any thread, read by the sync */
 
 /** @brief Lock the choice, spinning over the other side's copy of a few texts. */
@@ -39,8 +42,11 @@ void openpete_texture_filter_touch(void) { atomic_fetch_add(&s_touched, 1u); }
 
 unsigned openpete_texture_filter_touched(void) { return atomic_load(&s_touched); }
 
+unsigned openpete_texture_filter_choices(void) { return atomic_load(&s_choices); }
+
 /** @brief Put a text that is a choice in place. */
 static void choice_put(const char* choice) {
+    atomic_fetch_add(&s_choices, 1u);
     choice_lock();
     snprintf(s_choice, sizeof s_choice, "%s", choice);
     choice_unlock();
@@ -84,6 +90,8 @@ void openpete_texture_filter_offers_put(const openpete_texture_filter_offers_t* 
     s_now = offers->now;
     s_words = offers->words;
     s_now_held = offers->held;
+    snprintf(s_with, sizeof s_with, "%s", offers->with ? offers->with : "");
+    s_drawn = offers->drawn;
     choice_unlock();
     free(old);
 }
@@ -120,17 +128,31 @@ int openpete_texture_filter_offer(int i, openpete_texture_filter_offer_t* out) {
     return there;
 }
 
+/** @brief Return whether the choice in force is a mod's that is drawn and not in the picture as a whole yet. */
+static int compiling(void) OP_REQUIRES_CAP(s_choice_lock) {
+    return s_drawn && strcmp(s_choice, s_now.choice) == 0 && openpete_native_texture_filter_whole() != s_drawn;
+}
+
 const char* openpete_texture_filter_standing(char* label, size_t cap) {
     choice_lock();
     snprintf(label, cap, "%s", now_label());
     const char* words = strcmp(s_choice, s_now.choice) == 0 ? s_words : "";
+    if (!words[0] && compiling()) words = "COMPILING";
     choice_unlock();
     return words;
 }
 
 int openpete_texture_filter_held(void) {
     choice_lock();
-    const int held = s_now_held && strcmp(s_choice, s_now.choice) == 0;
+    const int held = (s_now_held || (s_with[0] && !compiling())) && strcmp(s_choice, s_now.choice) == 0;
+    choice_unlock();
+    return held;
+}
+
+int openpete_texture_filter_with(char* id, size_t cap) {
+    choice_lock();
+    const int held = s_with[0] && !compiling() && strcmp(s_choice, s_now.choice) == 0;
+    snprintf(id, cap, "%s", held ? s_with : "");
     choice_unlock();
     return held;
 }

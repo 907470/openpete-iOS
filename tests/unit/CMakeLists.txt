@@ -1731,6 +1731,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         # with no sidecar, wrong ones and its own.
         add_executable(mod_shader_prebuilt_test
             mod_shader_prebuilt_test.c
+            filter_mark_stub.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
@@ -1949,6 +1950,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     if(TARGET mod_shader_prebuilt_test AND NOT WIN32 AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         get_target_property(_form_srcs mod_shader_prebuilt_test SOURCES)
         list(TRANSFORM _form_srcs REPLACE "^mod_shader_prebuilt_test.c$" "mod_form_test.c")
+        list(REMOVE_ITEM _form_srcs filter_mark_stub.c)   # its own takes notes
         list(APPEND _form_srcs ${MOD_FILTER_SOURCE_SOURCES})
         list(REMOVE_DUPLICATES _form_srcs)
         add_executable(mod_form_test ${_form_srcs})
@@ -2017,6 +2019,11 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         target_link_libraries(${_target} PRIVATE
             glslang glslang-default-resource-limits SDL3::SDL3-static Threads::Threads)
         set_target_properties(${_target} PROPERTIES C_STANDARD 11)
+        if(NOT WIN32 AND NOT APPLE)   # one case has the lists of the marks find no memory
+            set_target_properties(${_target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+            target_link_options(${_target} PRIVATE -Wl,--wrap=realloc)
+            target_compile_definitions(${_target} PRIVATE TEST_REALLOC_FAILS)
+        endif()
     endforeach()
     add_test(NAME mod_filter_state_test
              COMMAND mod_filter_state_test ${CMAKE_CURRENT_BINARY_DIR}/mod-filter-state)
@@ -2842,6 +2849,7 @@ add_test(NAME rhi_pipe_forms_test COMMAND rhi_pipe_forms_test)
 # pipelines created holding that lock.
 set(RHI_STRESS_SOURCES
     rhi_compile_stress.c
+    filter_mark_stub.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c

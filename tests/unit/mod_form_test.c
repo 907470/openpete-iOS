@@ -547,15 +547,93 @@ static void check_broken(void) {
 /** @brief Return the key of the one filter that is still there (openpete_mod_shader_cache_sweep_filters). */
 static const char* key_left(void* ud, int i) { return i == 0 ? ((const openpete_filter_t*)ud)->key : NULL; }
 
+/* The marks against a filter and a material that stop the game together, as the
+ * builds set them: how many, the last one, and the one that an earlier run
+ * left, until the player lets it go. */
+static int s_marks, s_let, s_row, s_mark_none;
+static char s_mark[2][65], s_held[65];
+int openpete_mod_filter_mark_pair_holds(const char* pair, const char* id) { return strcmp(id, "filters") == 0 && !s_let && strcmp(pair, s_held) == 0; }
+int openpete_mod_filter_mark_pair(const char* filter, const char* pair) {
+    if (s_mark_none) return 0;
+    s_marks++;
+    snprintf(s_mark[0], sizeof s_mark[0], "%s", filter);
+    snprintf(s_mark[1], sizeof s_mark[1], "%s", pair);
+    return 1;
+}
+void openpete_mod_filter_mark_pair_shown(const char* pair) { check(strcmp(pair, s_mark[1]) == 0, "is the one shown", "a mark"); }
+void openpete_texture_filter_pair_held(const char* filter, const char* owner) { s_row += strcmp(filter, s_mark[0]) == 0 && owner[0]; }
+
+/** @brief A material's modules with a mod's filter are marked by their hash before anybody can take them, and one that an earlier run left has none until the player lets it go. */
+static void check_marked(void) {
+    int h;
+    size_t n;
+    put("marked.frag", HEAD "vec4 op_material(vec4 base) { return base.brga; }\n");
+    struct openpete_mod_twin* const t = material("marked.frag", &h);
+    int before = s_marks;
+    (void)built(t, NULL);
+    check(s_marks == before, "is not marked", "the engine's filter");
+    (void)built(openpete_mods_stage_twin("psx_scene.frag.spv"), s_soft);
+    check(s_marks == before, "is not marked here", "a stage of the engine");
+    struct openpete_mod_form* const r = built(t, s_soft);
+    char key[65];
+    snprintf(key, sizeof key, "%s", s_mark[1]);
+    check(s_marks == before + 1 && strcmp(s_mark[0], s_soft->key) == 0 && strlen(key) == 64, "is marked once, by its filter and its modules", "a material");
+    openpete_mods_form_shown(r);
+    (void)built(t, s_crisp);
+    check(strcmp(s_mark[1], key) != 0, "has another mark", "another filter");
+    openpete_mods_forms_trim(NULL, 0);
+    before = s_marks;
+    (void)built(t, s_soft);
+    check(s_marks == before + 1 && strcmp(s_mark[1], key) == 0, "has the same mark", "the same modules again");
+    openpete_mods_forms_trim(NULL, 0);
+    snprintf(s_held, sizeof s_held, "%s", key);
+    before = s_marks;
+    const int row = s_row;
+    check(built(t, s_soft) == r && openpete_mods_form_state(r) == OPENPETE_MOD_FORM_HELD && !openpete_mods_form_claim(r), "is held, and not built again", "a pair that stopped the game");
+    check(openpete_mods_form_outcome(r, 0) == OPENPETE_FORM_HELD && !openpete_mods_form_words(r, 0, &n) && s_marks == before && s_row == row + 1, "has no module and no new mark, and the row is told", "a held pair");
+    s_let = 1;
+    check(openpete_mods_form_state(r) == OPENPETE_MOD_FORM_NONE, "can be asked for", "a pair that the player lets go");
+    (void)built(t, s_soft);
+    check(openpete_mods_form_words(r, 0, &n) != NULL && s_marks == before + 1, "is built and marked", "a pair that the player lets go");
+    s_let = 0;
+    s_held[0] = '\0';
+}
+
+/** @brief Without memory for its mark a material has no module with the filter, and one that the driver refused in one profile keeps its modules for the others and is not built again when the filter is left and chosen again. */
+static void check_mark_ends(void) {
+    int h;
+    size_t n;
+    put("ends.frag", HEAD "vec4 op_material(vec4 base) { return base.gbra; }\n");
+    struct openpete_mod_twin* const t = material("ends.frag", &h);
+    s_mark_none = 1;
+    struct openpete_mod_form* const r = built(t, s_soft);
+    check(openpete_mods_form_state(r) == OPENPETE_MOD_FORM_NO_MEMORY && !openpete_mods_form_words(r, STOCK, &n), "has no module, as for any want of memory", "a pair that cannot be marked");
+    s_mark_none = 0;
+    const int before = s_marks;
+    (void)built(t, s_soft);
+    check(s_marks == before + 1 && openpete_mods_form_words(r, STOCK, &n) != NULL, "is marked at the next try", "a pair that could not be marked");
+    const uint32_t* const words = openpete_mods_form_words(r, STOCK, &n);
+    openpete_mods_form_refused(r, STOCK);
+    check(openpete_mods_form_words(r, PORTAL, &n) != NULL, "keeps the modules of its other profiles", "a pair with one refused");
+    openpete_mods_forms_trim(NULL, 0);
+    check(openpete_mods_form_state(r) == OPENPETE_MOD_FORM_READY && !openpete_mods_form_claim(r), "asks for no build", "a refused pair chosen again");
+    check(s_marks == before + 1 && openpete_mods_form_words(r, STOCK, &n) == words, "has the module that the driver knows", "a refused pair chosen again");
+}
+
 /** @brief The files of a filter go with it, in the names of a stage, a material and a combined module. */
 static void check_sweep(void) {
     char dir[700], part[40];
     snprintf(dir, sizeof dir, "%s/.build/shaders", s_mod_dir);
     snprintf(part, sizeof part, "flt-%.16s", s_crisp->key);
     const int left = cache_files(part), all = cache_files("flt-"), files = cache_files("");
-    const int gone = openpete_mod_shader_cache_sweep_filters(dir, key_left, s_crisp);
+    const int stages = openpete_mod_shader_cache_sweep_filters(dir, key_left, s_crisp, 1);
+    check(stages > 0 && cache_files("flt-") == all - stages && cache_files(".flt-") > cache_files(part), "the stages alone go", "filters that are gone");
+    const int gone = stages + openpete_mod_shader_cache_sweep_filters(dir, key_left, s_crisp, 0);
     check(left > 40 && all > left && gone == all - left, "those of the others go", "filters that are gone");
     check(cache_files(part) == left && cache_files("") == files - gone, "and nothing else does", "filters that are gone");
+    put(".build/shaders/flt-0123456789abcdef-own.frag.0123456789abcdef.spv", "x");
+    put(".build/shaders/look.flt-0123456789abcdef.frag.0123456789abcdef.spv", "x");
+    check(openpete_mod_shader_cache_sweep_filters(dir, key_left, s_crisp, 0) == 0 && cache_files("") == files - gone + 2, "stay", "an author's own modules, named like a filter's");
 }
 
 /** @brief Build a record with each allocation failing in turn: the answer is a module or want of memory, and the next claim builds it.
@@ -681,6 +759,8 @@ int main(int argc, char** argv) {
     if (pid == 0) { execv(argv[0], again); _exit(127); }
     int status = 1;
     check(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "compiles nothing", "a second start");
+    check_marked();
+    check_mark_ends();
     check_order();
     check_ends();
     check_broken();

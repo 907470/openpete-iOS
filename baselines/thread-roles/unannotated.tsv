@@ -697,7 +697,6 @@ core/mods/mod_loader.c	openpete_mods_cfg_row	sbuf	local	-
 core/mods/mod_loader.c	openpete_mods_cfg_row	view	local	-	
 core/mods/mod_loader.c	openpete_mods_prepare	c	local	-	
 core/mods/mod_loader.c	openpete_mods_register_key_defaults	scratch	local	seal	1 writer(s), all before openpete_run
-core/mods/mod_loader.c	openpete_mods_shutdown	s_ran	local	-	
 core/mods/mod_material_resolve.c	-	s_cen_atexit	static	-	
 core/mods/mod_material_resolve.c	-	s_chain_module_pending	static	-	
 core/mods/mod_material_resolve.c	-	s_cls	static	-	
@@ -2075,12 +2074,8 @@ core/runtime/run.c	-	s_knob_shown	static	-
 core/runtime/run.c	-	s_music_volume	static	atomic	1 storing function(s), none reads it
 core/runtime/run.c	-	s_mute	static	-	
 core/runtime/run.c	-	s_psxtrace_active	static	-	
-core/runtime/run.c	-	s_psyx_gl_ctx	static	-	
-core/runtime/run.c	-	s_psyx_gl_win	static	-	
 core/runtime/run.c	-	s_sfx_volume	static	atomic	1 storing function(s), none reads it
 core/runtime/run.c	-	s_skip_mute	static	-	
-core/runtime/run.c	-	s_worker_opts	static	-	
-core/runtime/run.c	-	s_worker_rc	static	-	
 core/runtime/run.c	hand_over_game_window_icon	s_disc_icon	local	-	
 core/runtime/run.c	openpete_cursor_update	cursor_shown	local	-	
 core/runtime/run.c	openpete_thread_split_enabled	v	local	once	= -1, one filler, first reference tests it

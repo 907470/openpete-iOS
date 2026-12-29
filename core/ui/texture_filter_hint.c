@@ -31,9 +31,15 @@ void openpete_texture_filter_hint(char* buf, size_t cap) {
     char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX], id[64], own[KNOB_STR_MAX];
     const knob_desc_t* k = knob_registry_find("texture_filter");
     const char* words = openpete_texture_filter_standing(label, sizeof label);
+    char name[64], with[64];
     snprintf(buf, cap, "%s", words);
+    if (!words[0] && openpete_texture_filter_with(with, sizeof with)) {
+        mod_name(with, name, sizeof name);
+        snprintf(buf, cap, "STOPPED THE GAME WITH %s", name);
+        return;
+    }
     if (words[0] || !k || !openpete_mods_hc_set_by(k, id, sizeof id, own, sizeof own)) return;
-    char name[64], mine[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
+    char mine[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
     mod_name(id, name, sizeof name);
     label_of(own, mine, sizeof mine);
     if (own[0]) snprintf(buf, cap, "SET BY %s. YOUR OWN IS %s", name, mine);

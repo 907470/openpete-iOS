@@ -107,6 +107,7 @@ typedef struct {
     const char*                 id;
     int                         enabled;
     openpete_mod_filter_own_t*  own;
+    const char*                 dir;
 } openpete_mod_filter_mod_t;
 
 /* What the sync asks the loader. */

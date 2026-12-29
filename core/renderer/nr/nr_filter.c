@@ -9,6 +9,7 @@
 #include "openpete_log.h"
 #include "openpete_mod_api.h"   /* OP_CHAN_* */
 #include "openpete_native_render.h"
+#include "openpete_texture_filter.h"
 #include "rhi.h"
 
 #include <stdatomic.h>
@@ -185,6 +186,13 @@ void openpete_native_set_texture_filter(int bilinear) {
     op_live_set(&s_texfilter_want, filter);
     rhi_announce_tex_forms(plan_now(filter, 0).tex);
 }
+
+/* No table of a mod is drawn: under one the engine's own filter is off. */
+void openpete_native_texture_filter_table(const openpete_texture_filter_table_t *t) {
+    if (t->by_mod && openpete_native_get_texture_filter()) openpete_native_set_texture_filter(0);
+}
+
+uint32_t openpete_native_texture_filter_whole(void) { return openpete_texture_filter_serial(); }
 
 int openpete_native_get_texture_filter(void) {
     return op_live_get(&s_texfilter_want) != RHI_TEX_FILTER_NEAREST;

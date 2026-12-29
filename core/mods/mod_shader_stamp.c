@@ -221,17 +221,23 @@ void openpete_mod_shader_cache_forget(const char* build_dir, const char* name) {
     sweep(build_dir, name, strlen(name), NULL);
 }
 
-/** @brief Return the 16 digits of the filter a file's name is of, or NULL. */
+/** @brief Return whether a cache file is that of an author's shader: its name keeps the source's extension, and a module made from others has no source. */
+static int of_a_source(const char* name) { return strstr(name, ".frag.") != NULL || strstr(name, ".vert.") != NULL; }
+
+/** @brief Return the 16 digits of the filter a file's name is of, or NULL.
+ *
+ * A name in which a source's extension follows the digits is that of an
+ * author's own shader, whatever he called it. */
 static const char* filter_digits(const char* name) {
     static const char k_mark[] = "flt-";
     for (const char* p = strstr(name, k_mark); p; p = strstr(p + 1, k_mark)) {
         const char* const at = p + sizeof k_mark - 1;
-        if ((p == name || p[-1] == '.') && strspn(at, "0123456789abcdef") == CACHE_DIGITS) return at;
+        if ((p == name || p[-1] == '.') && strspn(at, "0123456789abcdef") == CACHE_DIGITS && !of_a_source(at)) return at;
     }
     return NULL;
 }
 
-int openpete_mod_shader_cache_sweep_filters(const char* build_dir, const char* (*key)(void* ud, int i), void* ud) {
+int openpete_mod_shader_cache_sweep_filters(const char* build_dir, const char* (*key)(void* ud, int i), void* ud, int stages) {
     char path[OPENPETE_MOD_SHADER_CACHE_PATH_MAX + 256];
     DIR* d = opendir(build_dir);
     const struct dirent* de;
@@ -241,7 +247,7 @@ int openpete_mod_shader_cache_sweep_filters(const char* build_dir, const char* (
         const char* k = NULL;
         int there = 0;
         for (int i = 0; at && !there && (k = key(ud, i)) != NULL; i++) there = strncmp(k, at, CACHE_DIGITS) == 0;
-        if (!at || there) continue;
+        if (!at || there || (stages && strncmp(de->d_name, "flt-", 4) != 0)) continue;
         const int n = snprintf(path, sizeof path, "%s/%s", build_dir, de->d_name);
         gone += n > 0 && n < (int)sizeof path && remove(path) == 0;
     }
@@ -455,9 +461,6 @@ static int made_current(const char* path, const char* sdk_dir, char* words, size
     free(text);
     return form >= 0 && module && openpete_mod_shader_stamp_current(path, key, sdk_dir, words, cap);
 }
-
-/** @brief Return whether a cache file is that of an author's shader: its name keeps the source's extension, and a module made from others has no source. */
-static int of_a_source(const char* name) { return strstr(name, ".frag.") != NULL || strstr(name, ".vert.") != NULL; }
 
 int openpete_mod_shader_cache_sweep(const char* build_dir, const char* prefix, const char* sdk_dir) {
     cache_list_t l = { NULL, 0, 0 };
