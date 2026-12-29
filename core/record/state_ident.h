@@ -70,7 +70,8 @@ void state_ident_fill_stamped(char out[OPENPETE_STATE_HASH_LEN], const char* cg,
 /** @brief Decide whether a file's identity is one the running module can load.
  *
  * Either form is admitted: the current one, or the one naming the codegen
- * stamp when that stamp is the running module's.
+ * stamp when that stamp is the running module's or a released package's
+ * whose states this layout reads.
  * @param have The file's identity field.
  * @param cg The running module's codegen stamp, or NULL.
  * @param rom The running module's ROM stamp, or NULL.

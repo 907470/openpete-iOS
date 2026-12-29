@@ -57,6 +57,29 @@ static void check_src(const char* src, int admitted, const char* what) {
     check((state_ident_admit(f, CG_NOW, ROM_A) != NULL) == admitted, what);
 }
 
+/** @brief Check that a file of each released package loads under its own name, and only with its disc's game code. */
+static void released(void) {
+    static const struct { const char* stamp; const char* from; } k_files[] = {
+        {"1070111964e8704c", "v0.5.0 or v0.5.1 for Linux, spyro-1"},
+        {"e8021f58c6ef2c03", "v0.5.0 or v0.5.1 for Linux, spyro-2"},
+        {"18e75c5bc32178d6", "v0.5.0 or v0.5.1 for Linux, spyro-3"},
+        {"9bef0677a0cc2145", "v0.5.0 for Windows, spyro-1"},
+        {"afec766cec828e58", "v0.5.0 for Windows, spyro-2"},
+        {"f3a357dae12b08bb", "v0.5.0 for Windows, spyro-3"},
+        {"7ac0a44e8e2fd0de", "v0.5.1 for Windows, spyro-1"},
+        {"ae1cc920cd94c1e5", "v0.5.1 for Windows, spyro-2"},
+        {"1f408012c181d648", "v0.5.1 for Windows, spyro-3"},
+    };
+    for (size_t i = 0; i < sizeof k_files / sizeof k_files[0]; i++) {
+        char f[OPENPETE_STATE_HASH_LEN], src[160];
+        snprintf(src, sizeof src, "stateabi:12|cg:fnv1a-%s-O2-fno-strict-aliasing|rom:" ROM_A, k_files[i].stamp);
+        field_of(f, src);
+        const char* from = state_ident_admit(f, CG_NOW, ROM_A);
+        check(from && !strcmp(from, k_files[i].from), k_files[i].from);
+        check(!state_ident_admit(f, CG_NOW, ROM_B), "a released file with another disc's game code is refused");
+    }
+}
+
 /** @brief Run every case.
  * @return 0 when all hold. */
 int main(void) {
@@ -95,6 +118,9 @@ int main(void) {
     check(!strcmp(a, "292864d8734bc6f926c3d1ceb216ce"), "the current form's value");
     state_ident_fill_stamped(a, "fnv1a-1070111964e8704c-O2-fno-strict-aliasing", ROM_A);
     check(!strcmp(a, "e4273b41a0578e9ab096c4d23daff7"), "the value a file written by v0.5.1 carries");
+
+    released();
+    check_src("stateabi:11|cg:" CG_LINK_2 "|rom:" ROM_A, 0, "a released stamp under an older layout is refused");
 
     if (!s_fail) printf("state_ident_test: PASS\n");
     return s_fail;
