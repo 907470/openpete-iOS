@@ -15,7 +15,8 @@ and no build runs meanwhile (scripts/lib/build_lock.py). A mutant's program
 that a killed run left behind goes at the next start.
 
 Exit 0 when every mutant is noticed by the checks it names and by no other, 2
-when one is not, 64 when the build, its commands or a golden are missing, 75
+when one is not, 64 when the build or its commands are missing or no mutant's
+row has its golden (a row without skips its own mutants, by name), 75
 when a build holds its directory for too long."""
 import argparse
 import json
@@ -36,14 +37,22 @@ THUNKS = "games/common/psyq/psyq_thunks.cpp"
 WAIT = "        openpete_sched_wait_own(wait);   /* before a callback below can wait itself */\n"
 QUERY, RETURN = "    openpete_sched_counter_own(1, sc, own);\n", "        if (answered) openpete_sched_counter_own(0, sc, own);\n"
 EARLY, ONCE = "        if (openpete_sched_current_record() < 100u)\n", "        static int s_left = 0;\n        if (openpete_sched_current_record() != 2000u || s_left++)\n"
+DISPATCH = "core/psx/dispatch.c"
+STORE, MARK = "word_gate(1, addr); rg_stores()->write_%s(addr, value);", "    s_cd_at_anchor = 1;\n    sched_charge_late(cpu);\n"
 # The rows: the gate's arguments, and its exit code for a program without a fault.
 DEMO = (("--game", "spyro-1", "--truncate", "8000"), 4)
+SAVE, LOAD = ((("--game", "spyro-3", "--recipe", f"games/spyro-3/reference-ares/oracle-card-{name}.conf"), 0) for name in ("save", "load"))
+# What a run that stops at a difference shows beside it.
+STOPS = ["complaints", "exit", "records", "replay", "verifier"]
 # name, row, file, the texts changed and what each becomes, the checks that have to notice.
 MUTANTS = (
     ("no comparison of openpete's own VSync", DEMO, THUNKS, {WAIT: "", QUERY: "", RETURN: ""}, ["own-vsync"]),
     ("no comparison at a wait's return", DEMO, THUNKS, {RETURN: ""}, ["own-vsync"]),
     ("no comparison of the counter from record 100 on", DEMO, THUNKS, {QUERY: EARLY + QUERY, RETURN: EARLY + RETURN}, ["own-vsync"]),
     ("one query never compared though the run goes on", DEMO, THUNKS, {QUERY: ONCE + QUERY}, ["own-vsync"]),
+    ("a VBLANK due at a store is delivered after it", SAVE, DISPATCH,
+     {STORE % size: f"rg_stores()->write_{size}(addr, value); word_gate(1, addr);" for size in ("word", "half", "byte")}, STOPS),
+    ("a VBLANK charged at the anchor belongs to the record before", LOAD, THUNKS, {MARK: "".join(MARK.splitlines(True)[::-1])}, sorted([*STOPS, "level-memory"])),
 )
 
 
@@ -129,11 +138,15 @@ def main():
     for row in dict.fromkeys(m[1] for m in mutants):
         code, checks = judged(build / "openpete", row)
         if code == 64:
-            print(f"oracle_program_mutants: SKIP, the golden or the disc of {' '.join(row[0])} is missing", file=sys.stderr)
-            return 64
+            left = [m[0] for m in mutants if m[1] == row]
+            print(f"oracle_program_mutants: SKIP {', '.join(left)}: the golden or the disc of {' '.join(row[0])} is missing", file=sys.stderr)
+            mutants = [m for m in mutants if m[1] != row]
+            continue
         if (code, checks) != (row[1], []):
             print(f"oracle_program_mutants: the build's own program over {' '.join(row[0])}: exit {code}, {checks}", file=sys.stderr)
             return 2
+    if not mutants:
+        return 64
     bad = 0
     for mutant in mutants:
         with tempfile.TemporaryDirectory(prefix="oracle-program-") as d:

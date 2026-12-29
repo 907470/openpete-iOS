@@ -3522,6 +3522,23 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
     endforeach()
 
+    # Spyro 3 with a card in slot 1, played by a movie: a new game saves, and the
+    # save is loaded. The only recordings in which a VBLANK is due at a store,
+    # and in which one charged at the anchor is followed by a drive event.
+    foreach(_row card-save card-load)
+        openpete_game_bin(spyro-3 _gbin _gargs)
+        add_test(NAME psx_oracle_match_spyro-3_ares_${_row}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
+                         --game spyro-3 --recipe games/spyro-3/reference-ares/oracle-${_row}.conf)
+        set_tests_properties(psx_oracle_match_spyro-3_ares_${_row} PROPERTIES
+            LABELS "slow;oracle"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 5400
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            ENVIRONMENT "OPENPETE_BIN=${_gbin}")
+    endforeach()
+
     # The same rows go red on a spoiled hash and on a changed byte of each piece
     # of the memory they compare: short runs, about six minutes.
     add_test(NAME psx_oracle_level_memory

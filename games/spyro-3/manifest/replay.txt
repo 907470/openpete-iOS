@@ -3,6 +3,91 @@
 # and reviewed as a change; no number is edited by hand.
 # docs/src/developer/psx-oracle.md, "The replay's numbers".
 
+[ares/psxtrace-card-load clock]
+loaded cdrom controller replay commands interrupts reads = 809 2776 198
+loaded schedule event table words taken from = 3 3 17 5
+loaded schedule memory hashes over pieces of = 1200 2 1190944
+loaded schedule CdSync poll rows = 1347
+loaded schedule SPU transfer poll rows = 61
+loaded clock replay in work VBLANK rows = 1502 46 1230 28826 0
+loaded schedule controller commands known from vblank = 697 3927
+loaded schedule controller handler vblanks known from = 3 3927
+loaded schedule card transfer starts with their = 249 206
+loaded schedule game reads of root counter = 1 2
+loaded schedule waited VSync rows and queries = 1264 2146911 29 1
+loaded gte reference rows = 1199
+loaded anchor armed PC hit = 0x80055400 1
+ended schedule memory records compared differ first = 1200 0 0 0
+ended vbl deltas mismatches reference openpete = 0 0 1 2 1130 3 63 4 1 7 1 16 3 0 1 2 1130 3 63 4 1 7 1 16 3
+ended schedule long frames charged at the = 0 0 0 0
+ended schedule consumed waited VSync rows reads = 1264 1264 29 29 15 14 1 1 3 0 3553 2146911 1 2143356 320 4868 3 3 0 0 0 0 0 0 0 0 3240 110 3122 109 57305 0 51
+ended schedule root counter game reads answered = 2 1 1 0 0
+ended schedule reads issued off the reference = 0 29 0
+ended schedule CdSync polls answered otherwise by = 56045 57305 0x999652e8033973a8
+ended schedule SPU transfer polls answered otherwise = 71631 71653 0x2d55b9e78ece653c
+ended schedule SPU transfer polls answered from = 71653 0 5
+ended clock vblpos delivered covered late skipped = 1023 475 4 0 0 1502 1230 2 0 1230 0 253044121 28826 28826 46 0 0
+ended clock digest of the deliveries at = 0x2128d5897e7d1e44 0x0000000000000000 0x0000000000000000
+ended clock late rows whose target the = 0 4
+ended loop quanta delivered no row due = 0 9 0 0 0 0
+ended cdrom controller commands from the game = 13 13 0 198 0 0 757 3 0
+ended cdrom controller streams CdlReadS compared with = 1 0
+ended gte records mismatches ops_hashed ref_ops skipped = 1199 0 9268531 9268531 0 0 0 0
+ended card transfers held for an anchor = 37 37 222 0
+ended input log slot staging check s = 0 2625 0 0 1
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 261 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 3484 3484
+loaded golden = v2 frames=1200 regions=46 flags=0x3c has_ram=0 anchor_pc=0x80055400 table=0x55204485a7f12987
+ended vbl deltas policy = exact
+ended disc reads = 29 bd52b29feb2de15d
+ended disc reads completed = 87 75b8b6f389fe70e4
+ended music streams started = 1 f95277a6625026df
+ended transients and bursts = 0 e3b0c44298fc1c14
+ended srand arguments replaced = 0 e3b0c44298fc1c14
+
+[ares/psxtrace-card-save clock]
+loaded cdrom controller replay commands interrupts reads = 916 4051 198
+loaded schedule event table words taken from = 3 3 17 5
+loaded schedule memory hashes over pieces of = 1490 2 1190944
+loaded schedule CdSync poll rows = 1767
+loaded schedule SPU transfer poll rows = 77
+loaded clock replay in work VBLANK rows = 1863 126 1525 35788 0
+loaded schedule controller commands known from vblank = 697 4899
+loaded schedule controller handler vblanks known from = 3 4899
+loaded schedule card transfer starts with their = 399 347
+loaded schedule game reads of root counter = 5 2
+loaded schedule waited VSync rows and queries = 1875 2205080 54 1
+loaded gte reference rows = 1489
+loaded anchor armed PC hit = 0x80055400 1
+ended schedule memory records compared differ first = 1490 0 0 0
+ended vbl deltas mismatches reference openpete = 0 0 1 1 2 2 1366 3 105 4 3 7 2 16 10 0 1 1 2 2 1366 3 105 4 3 7 2 16 10
+ended schedule long frames charged at the = 0 0 0 0
+ended schedule consumed waited VSync rows reads = 1875 1875 54 54 23 31 1 1 3 0 4505 2205080 1 2200573 392 5877 3 3 0 0 0 0 0 0 0 0 4184 147 4057 146 84971 0 55
+ended schedule root counter game reads answered = 2 5 5 0 0
+ended schedule reads issued off the reference = 0 54 0
+ended schedule CdSync polls answered otherwise by = 83376 84971 0xf2eb4a751ee8840a
+ended schedule SPU transfer polls answered otherwise = 99908 99937 0xd08ba6a3bd2572c3
+ended schedule SPU transfer polls answered from = 99937 0 7
+ended clock vblpos delivered covered late skipped = 1098 760 5 0 0 1863 1525 2 0 1525 0 253044121 35788 35788 126 0 0
+ended clock digest of the deliveries at = 0x8d650808dc2595e6 0x0000000000000000 0xbd595d25ac2c27d2
+ended clock vblpos store rows stores counted = 2 2 1
+ended clock late rows whose target the = 0 5
+ended loop quanta delivered no row due = 106 9 1 106 0 3210479346
+ended cdrom controller commands from the game = 13 13 0 198 0 0 864 3 0
+ended cdrom controller streams CdlReadS compared with = 1 0
+ended gte records mismatches ops_hashed ref_ops skipped = 1489 0 8411273 8411273 0 0 0 0
+ended card transfers held for an anchor = 36 36 216 0
+ended input log slot staging check s = 0 3597 0 0 7
+ended delivery held vsync charge spin loop = 0 0 0 0 0 0 0 261 0
+ended delivery D conversions with D hits = 0 0 0 0 0 0 0 0 0 0 4456 4456
+loaded golden = v2 frames=1490 regions=46 flags=0x3c has_ram=0 anchor_pc=0x80055400 table=0x55204485a7f12987
+ended vbl deltas policy = exact
+ended disc reads = 54 7c651de5b169adff
+ended disc reads completed = 162 c9d9e433849f8d9c
+ended music streams started = 1 f95277a6625026df
+ended transients and bursts = 0 e3b0c44298fc1c14
+ended srand arguments replaced = 0 e3b0c44298fc1c14
+
 [ares/psxtrace-demo-20k clock]
 loaded cdrom controller replay commands interrupts reads = 17039 44381 196
 loaded schedule event table words taken from = 3 3 17 5

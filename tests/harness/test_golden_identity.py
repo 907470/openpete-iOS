@@ -226,6 +226,21 @@ class GoldenIdentity(unittest.TestCase):
                 self.assertEqual(sidecar_check.missing(ROOT / said[0], said[1:]), [], recipe.name)
         print(f"recipes whose golden is here: {asked}")
 
+    def test_the_recorder_takes_every_recipe(self) -> None:
+        """Each recipe's options are the recorder's, read as it reads them: a value after each but a flag. The replay reads no option, so it does not notice."""
+        source = (ROOT / "tools/reference/ares/host.cpp").read_text()
+        flags = set(re.findall(r'name == "(--[\w-]+)"', source.split("flagOption = ", 1)[1].split("return nullptr;", 1)[0]))
+        known = set(re.findall(r'name == "(--[\w-]+)"', source))
+        self.assertTrue({"--card-export-end", "--no-card"} <= flags and {"--card-import", "--spuq"} <= known - flags)
+        recipes = sorted(ROOT.glob("games/*/reference-ares/*.conf"))
+        self.assertGreaterEqual(len(recipes), 5)
+        for recipe in recipes:
+            words = iter(subprocess.run(["bash", "-c", 'source "$1" && printf "%s\\n" "${CAPTURE_ARGS[@]}"', "x", recipe], cwd=ROOT, check=True,
+                                        stdout=subprocess.PIPE, text=True).stdout.splitlines())
+            for word in words:
+                self.assertIn(word, known, f"{recipe.name}: no option of the recorder")
+                self.assertTrue(word in flags or not next(words, "--").startswith("--"), f"{recipe.name}: {word} has no value")
+
     def test_no_manifest_without_its_inputs(self) -> None:
         """No manifest is written that names a card or a movie nobody can read."""
         import golden_manifest

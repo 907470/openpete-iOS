@@ -907,7 +907,8 @@ clock row (`cutscene-intro`, `cutscene-intro-clock`);
 `oracle-card-with-save.conf` the stock row `card+save`; any other
 `oracle-*.conf` one stock row named by the recipe (`card-load`,
 `card-save`, `card-format`); `reference-NAME/oracle.conf` one clock row
-`NAME`, on the golden of that reference (`ares`). A recipe setting `STOCK_ROW_OUT` to a reason
+`NAME`, on the golden of that reference (`ares`), and
+`reference-NAME/oracle-ROW.conf` one clock row `NAME-ROW` (`ares-card-save`). A recipe setting `STOCK_ROW_OUT` to a reason
 has its stock row printed `OUT` with that reason and not run. The flags
 after `--` reach the stock rows only. Exit 0 when every row ran and
 passed, 2 when any row fails, is VACUOUS, short or errors, or its golden,
@@ -928,6 +929,7 @@ linux-release build:
 | Spyro 2 | cutscene-intro | - | OUT: diverges at record 215 (above) |
 | Spyro 3 | stock, clock, card, card+save | 20000 | 173 |
 | Spyro 3 | card-load, card-save | 1200, 1490 | 12, 13 |
+| Spyro 3 | ares-card-load, ares-card-save | 1200, 1490 | 22, 20 on a loaded machine |
 
 The whole table took 957 s with `OPENPETE_ORACLE_JOBS=2`. The music-routing bounds (`MODE_RT_CLEARED_MIN`,
 `READS_RT_CLEAR_MAX`) come from the recipe and apply to a run that reached

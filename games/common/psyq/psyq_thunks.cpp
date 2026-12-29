@@ -1376,9 +1376,11 @@ extern "C" void psyq_sched_anchor(CPUState* cpu, uint32_t record) OP_REQUIRES(si
      * and charged by the next wait: the interrupt landed inside the tick's
      * work after the tick had consumed its counters, so a body run before
      * the hash would count it one tick early. */
+    /* The hit has opened the next record, whose drive events follow this hash,
+     * also those of a VBLANK charged here. */
+    s_cd_at_anchor = 1;
     sched_charge_late(cpu);
     (void)openpete_sched_anchor_target(openpete_psxtrace_current_record(), &target);
-    s_cd_at_anchor = 1;
     cd_defer_tick(cpu, 0u);
     s_cd_at_anchor = 0;
 }
