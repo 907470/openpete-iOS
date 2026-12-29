@@ -2771,6 +2771,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The live backdrop waits for no compile: a Spyro 1 movie pauses while
+    # the pipelines of a mod's material are out, held back by
+    # OPENPETE_VK_FAULT=compile:MS, on a private Xvfb display. Exit 64 = no
+    # xvfb-run, binary, disc or movie.
+    add_test(NAME freeze_backdrop_late
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_freeze_backdrop_late.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(freeze_backdrop_late PROPERTIES
+        LABELS "slow;freeze;windowed"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 3600
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Paused repaint draws the retained terrain: one windowed row per game
     # pauses at a pinned VBL (OPENPETE_PAUSE_AT_VBL), steps one tick, resumes,
     # and compares every paused present's terrain-cache draw count with the

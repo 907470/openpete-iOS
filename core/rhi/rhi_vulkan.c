@@ -381,6 +381,20 @@ static int fault_submit_due(void)
     return at > 0 && ++n == at;
 }
 
+/** @brief Return how long OPENPETE_VK_FAULT holds a pipeline compile back on a worker of the pool.
+ *
+ * OPENPETE_VK_FAULT=compile:MS models a slow driver: each compile submitted
+ * from the first tick on ends no earlier than MS milliseconds after its
+ * submit, however many are out.
+ * @return The milliseconds, 0 without the fault. */
+static uint32_t fault_compile_ms(void)
+{
+    const char *e = rhi_env("OPENPETE_VK_FAULT");
+    const int ms = (e && !strncmp(e, "compile:", 8)) ? atoi(e + 8) : 0;
+    if (ms > 0) RHI_LOG("fault injection: a compile takes %d ms at least\n", ms);
+    return ms > 0 ? (uint32_t)ms : 0u;
+}
+
 /** @brief Return whether OPENPETE_VK_FAULT schedules a refusal of this offline frame.
  *
  * OPENPETE_VK_FAULT=offline:N makes the N-th rhi_begin_frame_offline of the
@@ -12062,6 +12076,7 @@ typedef struct pool_item {
     bool                probe_hit; /* a probe found the create info cached */
     int                 rc;        /* the run's result */
     uint64_t            run_ns;
+    uint64_t            hold_ns;        /* a worker runs it no earlier than this, 0 for at once (fault_compile_ms) */
 } pool_item;
 
 struct compile_pool {
@@ -12077,6 +12092,7 @@ struct compile_pool {
     bool           stepped;        /* a worker has applied the first tick's cap, under mx */
     SDL_Thread    *lo_thr[POOL_MAX_WORKERS]; /* low-priority workers (rhi_compile_pool_low); worker-line: written at start only */
     int            lo_n;           /* low-priority worker threads started */
+    uint32_t       fault_ms;       /* fault_compile_ms, written at pool start only */
     pool_item     *q_head, *q_tail;   /* queued */
     pool_item     *l_head, *l_tail;   /* library parts queued, taken before q_head */
     pool_item     *s_head, *s_tail;   /* staged for the display owner */
@@ -12450,6 +12466,8 @@ static void pool_worker_loop(rhi_device *dev, bool low)
         pl->lo_running += it->low;
         pool_key_take(pl, it);
         SDL_UnlockMutex(pl->mx);
+        const Uint64 now = it->hold_ns ? SDL_GetTicksNS() : 0;  /* clock-guard: wall: an injected delay */
+        if (it->hold_ns > now) SDL_DelayNS(it->hold_ns - now);
         pool_run_item(dev, it);
         SDL_LockMutex(pl->mx);
         pool_key_drop(pl, it);
@@ -12592,6 +12610,7 @@ static struct compile_pool *pool_get(rhi_device *dev)
     pl->done = SDL_CreateCondition();
     if (!pl->mx || !pl->work || !pl->lo_work || !pl->done) { pool_free(pl); return NULL; }
     pl->paused = dev->cpool_paused;
+    pl->fault_ms = fault_compile_ms();
     dev->cpool = pl;
     const int steady = pool_size_wanted();
     const int want = pool_size_boot(steady);
@@ -12663,6 +12682,8 @@ int rhi_compile_pool_submit(rhi_device *dev, rhi_compile_job *job, unsigned flag
         SDL_UnlockMutex(pl->mx);
         return 0;
     }
+    if (pl->fault_ms && atomic_load_explicit(&s_pool_first_tick, memory_order_relaxed))
+        it->hold_ns = SDL_GetTicksNS() + pl->fault_ms * (Uint64)1000000;  /* clock-guard: wall: an injected delay */
     pool_item *libs = gpl_items_for(dev, job, it->phase, it->rebuild);
     SDL_LockMutex(pl->mx);
     pool_queue_parts_locked(pl, libs, it->bg);

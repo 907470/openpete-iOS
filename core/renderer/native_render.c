@@ -13017,6 +13017,22 @@ static rhi_pipeline* nr_pipe_of(void* v) {
  * @return true for a synchronous context. */
 static bool late_sync(void) { return !s_late_async; }
 
+/** @brief Let lazy slots and combined material modules compile on the pool from here on, in place of on the display owner, or no longer.
+ *
+ * @param on true for a part of a live present; a synchronous or deterministic run compiles at once all the same. */
+static void late_async_set(bool on) {
+    s_late_async = on && !s_nr.sync_run && !openpete_interp_deterministic();
+    if (on) openpete_mods_material_chain_async_set(s_late_async);
+}
+
+/** @brief Return how often a draw site found its pipeline not there yet, with s_late's other counts a number that only rises. */
+static unsigned late_missed(void) { return s_late.queued + s_late.stock_visits; }
+
+/** @brief Return how many late compiles have come back, whatever became of them. */
+static unsigned late_returned(void) {
+    return s_late.installed + s_late.failed + s_late.stale_gen + s_late.requeued + s_late.duplicate + s_late.cancelled;
+}
+
 /** @brief Pack a material draw-site request into an openpete_lazy_ref sub field.
  *
  * @param q The request.
@@ -19495,6 +19511,10 @@ static struct {
     unsigned            gen;        /* keeps and drops made: the displayed source's generation */
     unsigned            key;        /* the source frozen_tex holds (freeze_bd_edge) */
     unsigned            look;       /* the settings it was drawn under (freeze_bd_look) */
+    int                 part;       /* a pipeline of it was still being compiled, and its faces were drawn as without the material */
+    unsigned            came;       /* late_returned() then */
+    unsigned            parts, waits;   /* renders with part set; synchronous waits on a compile in a render, 0 wanted */
+    float               ms_max;     /* the longest render, as the present waited for it */
     unsigned            pins, drops, disp, fallback;
     freeze_target_t     ref;        /* OPENPETE_FREEZE_BD_DUMP: the last world present's scene */
     uint32_t            ref_id;     /* scene id of the slot ref holds, 0 for the live scene */
@@ -21385,8 +21405,7 @@ static void late_queue_entered(void) {
  * A synchronous run leaves the window closed, so its lazy slots compile at
  * once. */
 static void late_present_begin(void) {
-    s_late_async = !s_nr.sync_run && !openpete_interp_deterministic();
-    openpete_mods_material_chain_async_set(s_late_async);
+    late_async_set(true);
     if (!s_late_async) return;
     rhi_compile_pool_drain(s_nr.dev);
     late_install(false);
@@ -22682,7 +22701,7 @@ static void render_frame_common(uint64_t record_pts_us, bool have_ref)
     shot_cycle();
     NR_PROF_END();   /* render.tail */
 
-    s_late_async = false;
+    late_async_set(false);
     openpete_mods_hold_owners(NULL, 0);
     openpete_mods_registry_read_unlock();
     { OP_PROF_ACCUM_SCOPE("gpu.endframe");   /* submit + present (or submit into a stage) */
@@ -23543,9 +23562,8 @@ static int ring_bd_keep(void)
  * moves nothing here: a kept scene redrawn under it is the same picture. Nor
  * does one applied to the finished scene over the backdrop (dither, raster
  * quantize, supersampling), nor one that changes the backdrop's size (aspect,
- * resolution), which ensure_frozen_tex sees. Nor does a mod toggle: the
- * redraw compiles what it needs before it returns, and would hold the
- * present for an entered mod's shaders. Presenting thread only.
+ * resolution), which ensure_frozen_tex sees. Nor does a mod toggle, since
+ * the kept scene names the materials it was fed with. Presenting thread only.
  * @return The number. */
 static unsigned freeze_bd_look(void)
 {
@@ -23564,6 +23582,49 @@ static void freeze_bd_ref_fit(void)
     const float wf = frozen_live_extent(&w, &h);
     if (!(s_bdl.ref.tex && s_bdl.ref.w == w && s_bdl.ref.h == h)) s_bdl.ref_id = 0;
     (void)freeze_target_fit(&s_bdl.ref, wf, w, h);
+}
+
+/** @brief Draw the live freeze backdrop's source into frozen_tex, with the pipelines there are.
+ *
+ * Runs in the late-compile window, as a live present does: a pipeline that is
+ * missing is queued, its faces are drawn as without the material, and the
+ * backdrop is noted as wanting it (s_bdl.part).
+ * @param ds The kept ring slot, or -1.
+ * @param wf Its width factor (frozen_live_extent).
+ * @param base The render base, or NULL.
+ * @param r Receives what became of the render.
+ * @return Nonzero when there was a scene to draw. */
+static int freeze_bd_draw(int ds, float wf, const openpete_render_res_plan_t *base, freeze_bd_render_t *r)
+{
+    int drew = 1;
+    const unsigned missed = late_missed(), waits = s_late.waits;
+    const uint64_t t0 = SDL_GetTicksNS();  /* clock-guard: wall: how long the redraw held the present, for the report */
+    s_bdl.came = late_returned();
+    late_async_set(true);
+    if (freeze_bd_from_slot(ds)) {
+        const scene_slot_t *sl = &s_ring[ds];
+        /* The composed VRAM still is the slot's while no write followed the keep. */
+        SDL_LockMutex(vram_mx());
+        const uint16_t *vram = s_bdl.vram_ok ? s_bdl.vram : NULL;
+        SDL_UnlockMutex(vram_mx());
+        freeze_bd_render_slot(&s_nr.frozen_tex, wf, base, sl, vram, 0, r);
+        /* The render's GPU reads retire with the frame after it; a refused
+         * render reads nothing and the serial then only holds the slot longer. */
+        SDL_LockMutex(ring_mx());
+        s_ring[ds].presented_serial = rhi_frame_serial(s_nr.dev) + 1u;
+        SDL_UnlockMutex(ring_mx());
+        s_bdl.disp += r->refused ? 0u : 1u;
+    } else {
+        drew = freeze_bd_render_pin(&s_nr.frozen_tex, wf, base, 0, r);
+        s_bdl.fallback += drew && !r->refused ? 1u : 0u;
+    }
+    late_async_set(false);
+    const float ms = (float)(SDL_GetTicksNS() - t0) / 1e6f;  /* clock-guard: wall: as above */
+    s_bdl.part = late_missed() != missed;
+    s_bdl.parts += s_bdl.part ? 1u : 0u;
+    s_bdl.waits += s_late.waits - waits;
+    s_bdl.ms_max = ms > s_bdl.ms_max ? ms : s_bdl.ms_max;
+    return drew;
 }
 
 /** @brief Render the live freeze backdrop at the first present that is not a source since its source changed, or since frozen_tex lost its image.
@@ -23596,6 +23657,8 @@ static void freeze_bd_edge(void)
     const unsigned key = ds >= 0 ? (s_bdl.gen << 1) | 1u : hold_bd_gen() << 1;
     if (key == 0) return;
     const unsigned look = freeze_bd_look();
+    /* Owed until a present that is not a source draws it, and once for all the compiles that came back since. */
+    if (s_bdl.part && late_returned() != s_bdl.came) s_bdl.key = s_bdl.part = 0;
     if (key == s_bdl.key && look == s_bdl.look && (s_nr.frozen_tex.valid || !on)) return;
     const scene_view_t v = scene_present_view();
     openpete_tercache_frame_select(v.stamp);
@@ -23609,24 +23672,7 @@ static void freeze_bd_edge(void)
     const float wf = frozen_live_extent(&w, &h);
     const openpete_render_res_plan_t *base = s_rr.plan.active ? &s_rr.plan : NULL;
     freeze_bd_render_t r = { 0 };
-    int drew = 1;
-    if (freeze_bd_from_slot(ds)) {
-        const scene_slot_t *sl = &s_ring[ds];
-        /* The composed VRAM still is the slot's while no write followed the keep. */
-        SDL_LockMutex(vram_mx());
-        const uint16_t *vram = s_bdl.vram_ok ? s_bdl.vram : NULL;
-        SDL_UnlockMutex(vram_mx());
-        freeze_bd_render_slot(&s_nr.frozen_tex, wf, base, sl, vram, 0, &r);
-        /* The render's GPU reads retire with the frame after it; a refused
-         * render reads nothing and the serial then only holds the slot longer. */
-        SDL_LockMutex(ring_mx());
-        s_ring[ds].presented_serial = rhi_frame_serial(s_nr.dev) + 1u;
-        SDL_UnlockMutex(ring_mx());
-        s_bdl.disp += r.refused ? 0u : 1u;
-    } else {
-        drew = freeze_bd_render_pin(&s_nr.frozen_tex, wf, base, 0, &r);
-        s_bdl.fallback += drew && !r.refused ? 1u : 0u;
-    }
+    const int drew = freeze_bd_draw(ds, wf, base, &r);
     /* The source stays owed: the next present that is not a source renders it. */
     if (r.refused) s_bdl.key = 0;
     freeze_bd_note_render(drew, &r);
@@ -24109,7 +24155,9 @@ static int hold_take_for_compose(int area, unsigned stamp)
  * rendered scene, and the canonical pins; then, live, the renders of a
  * displayed scene's kept ring slot and of the canonical pin in its place
  * (fallback), the world presents that kept their slot, and the world
- * presents with no slot of their own that dropped the keep. */
+ * presents with no slot of their own that dropped the keep; and the renders
+ * that wanted a pipeline still being compiled, the waits for a compile inside
+ * a render, and the longest render. */
 static void hold_report(void)
 {
     unsigned tk = 0, tm = 0, td = 0;
@@ -24123,9 +24171,11 @@ static void hold_report(void)
             s_hold.stale_drops, tk, tm, td, hold_on() ? "" : " (OPENPETE_HOLD=0)",
             hold_slot_ref_on() ? "" : " (OPENPETE_HOLD_SLOT_REF=0)");
     fprintf(stderr, "[freeze-bd] rendered=%u edges=%u lost=%u nofree=%u tc_miss=%u vram_ahead=%u pins=%u"
-                    " displayed=%u fallback=%u keeps=%u keep_drops=%u refused=%u bare=%u%s\n",
+                    " displayed=%u fallback=%u keeps=%u keep_drops=%u refused=%u bare=%u"
+                    " part=%u waits=%u ms_max=%.1f%s\n",
             s_hold.bd_rendered, s_hold.bd_edges, s_hold.bd_lost, s_hold.bd_nofree, s_hold.bd_tc_miss,
             s_hold.bd_vram_ahead, s_hold.bd_gen, s_bdl.disp, s_bdl.fallback, s_bdl.pins, s_bdl.drops, s_hold.bd_refused, s_bdl.bare,
+            s_bdl.parts, s_bdl.waits, (double)s_bdl.ms_max,
             freeze_bd_on() ? "" : " (OPENPETE_FREEZE_BD=0)");
 }
 

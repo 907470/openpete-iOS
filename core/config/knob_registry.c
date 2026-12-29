@@ -3144,8 +3144,9 @@ static const knob_desc_t g_builtin_debug[] = {
     ENVROW_LATCHED("VK_FAULT", "Debug", "",
         "submit:N = the N-th fenced Vulkan queue submit (a frame or present "
         "submit) fails without submitting, which drives the "
-        "device-lost shutdown on a working device. Read at the first "
-        "submit."),
+        "device-lost shutdown on a working device. compile:MS = a pipeline "
+        "compile of the pool ends MS milliseconds after its submit at the "
+        "earliest, as on a slow driver. Read at the first submit."),
     ENVROW_DEVICE("GPU_TIMERS", "Debug", "0",
         "Per-pass GPU timestamp zones (query pools created at device init)."),
     ENVROW_DEVICE("GPU_MARKS", "Debug", "1",
