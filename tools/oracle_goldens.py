@@ -19,6 +19,7 @@ card it boots with, the movie, the recipe. Logs and lock files are left out.
 import argparse
 import hashlib
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,11 +31,18 @@ PINS = ROOT / "baselines/oracle/earlier-goldens.sha256"
 LEFT_OUT = (".log", ".lock", ".json")
 
 
+def own_set(game, name):
+    """Return the path of the golden NAME that this checkout's recorder makes, which lies in a folder of the recorder's id."""
+    recorder = subprocess.run([ROOT / "tools/reference/reference_id.sh"], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    return ROOT / f"tests/golden/{game}/ares/{recorder[:8]}/{name}"
+
+
 def name_of(game, trace):
-    """Return the golden's name: a soak session's is its folder's, one of a reference's folder carries the reference."""
+    """Return the golden's name: a soak session's is its folder's, one of a reference's folder carries the reference, not the recorder's id."""
     trace = Path(trace)
-    if trace.name != "trace.bin" and trace.parent.parent.name == game:
-        return f"{game}/{trace.parent.name}/{trace.name.rsplit('.', 1)[0]}"
+    folder = trace.parent.parent if re.fullmatch("[0-9a-f]{8}", trace.parent.name) else trace.parent
+    if trace.name != "trace.bin" and folder.parent.name == game:
+        return f"{game}/{folder.name}/{trace.name.rsplit('.', 1)[0]}"
     return f"{game}/soak/{trace.parent.name}" if trace.name == "trace.bin" else f"{game}/{trace.name.rsplit('.', 1)[0]}"
 
 

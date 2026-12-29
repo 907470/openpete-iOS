@@ -23,6 +23,24 @@ target_include_directories(bk2_movie_test PRIVATE
 set_target_properties(bk2_movie_test PROPERTIES C_STANDARD 99)
 add_test(NAME bk2_movie_test COMMAND bk2_movie_test)
 
+# reference_movie_test - the oracle's reference recorder (tools/reference/movie.hpp)
+# and openpete's reader answer every poll of a movie alike.
+add_executable(reference_movie_test
+    reference_movie_test.cpp
+    ${CMAKE_SOURCE_DIR}/core/record/bk2_movie.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c
+    ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c)
+target_include_directories(reference_movie_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/third_party/miniz)
+set_target_properties(reference_movie_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME reference_movie_test COMMAND reference_movie_test
+    ${CMAKE_SOURCE_DIR}/games/spyro-2/bk2/s2-create-save.bk2
+    ${CMAKE_SOURCE_DIR}/games/spyro-2/bk2/s2-format-card.bk2
+    ${CMAKE_SOURCE_DIR}/games/spyro-2/bk2/s2-cutscene-intro.bk2
+    ${CMAKE_SOURCE_DIR}/games/spyro-3/bk2/s3-create-save.bk2
+    ${CMAKE_SOURCE_DIR}/games/spyro-3/bk2/s3-load-save.bk2)
+
 # bk2_movie_bounds_test - the .bk2 readers against crafted entries: a lone
 # '|' ending the Input Log at a guard page, group and LoadDelay counts past
 # INT_MAX or ending the entry with no newline. POSIX only: mmap and fork.
@@ -465,6 +483,15 @@ add_test(NAME psxtrace_schedule_sync_sample_boot COMMAND psxtrace_schedule_test 
 add_test(NAME psxtrace_schedule_vblpos_anchor COMMAND psxtrace_schedule_test vblpos-anchor)
 add_test(NAME psxtrace_schedule_sync_spin COMMAND psxtrace_schedule_test sync-spin)
 add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vblpos-covered)
+add_test(NAME psxtrace_schedule_vblpos_store COMMAND psxtrace_schedule_test vblpos-store)
+add_test(NAME psxtrace_schedule_vblpos_store_old COMMAND psxtrace_schedule_test vblpos-store-old)
+# The digest of VBLANK 15 at the second store to 0x8006E484, called from 0x80001234; a version 2 file's replay prints none.
+set_tests_properties(psxtrace_schedule_vblpos_store PROPERTIES PASS_REGULAR_EXPRESSION
+    "at loads 0x0+, at stores 0x653ed3278439d83d.*vblpos-store: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+set_tests_properties(psxtrace_schedule_vblpos_store_old PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL;digest of the deliveries")
+foreach(_case RANGE 8)
+    add_test(NAME psxtrace_schedule_vblpos_columns_${_case} COMMAND psxtrace_schedule_test vblpos-columns-${_case})
+endforeach()
 add_test(NAME psxtrace_schedule_vblpos_missed COMMAND psxtrace_schedule_test vblpos-missed)
 set_tests_properties(psxtrace_schedule_vblpos_missed PROPERTIES PASS_REGULAR_EXPRESSION
     "before the wait: 3 of 5.*vblpos-missed: PASS" FAIL_REGULAR_EXPRESSION "FAIL")

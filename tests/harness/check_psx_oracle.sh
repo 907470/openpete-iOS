@@ -24,9 +24,9 @@
 # --game SLUG (default spyro-1) sources games/SLUG/oracle.conf: the golden's
 # path, the disc, the openpete binary and the flags the run needs. The
 # golden is derived from the disc and the reference build and is
-# not committed: when it is missing the script captures it first
-# (scripts/capture_golden.sh, about 20 min for 20k records)
-# and exits 64 when the reference emulator is not built (scripts/setup_reference.sh).
+# not committed: when it is missing the script exits 64 and names the command
+# that captures it (scripts/capture_golden.sh, about 20 min for 20k records), or
+# 2 when another recorder's set lies where this checkout's belongs.
 # A recipe names the emulator its golden comes from (REFERENCE, a row of
 # tests/harness/references.tsv; without one, `earlier`): the golden and every
 # sidecar must carry that reference's id, a reference the table marks `never`
@@ -36,7 +36,7 @@
 # LOAD_WINDOWS=1 beside it lets a region differ inside the golden's load windows.
 # --recipe PATH sources another recipe of the game in place of its
 # oracle.conf (games/spyro-3/oracle-card.conf: the card-present golden),
-# and the missing-golden capture uses the same recipe. A recipe that sets
+# and the capture it names uses the same recipe. A recipe that sets
 # CARD1_FIXTURE (the slot 1 card image its capture exported) runs openpete
 # with a scratch copy of that image as --card1, so the fixture itself is
 # never written; a missing fixture beside a present golden exits 64, unless
@@ -335,10 +335,10 @@ if [[ -n "$CARD1_FIXTURE" && ! -f "$CARD1_FIXTURE" ]] && declare -F card1_fixtur
     echo "[psx-oracle] card fixture $CARD1_FIXTURE written by the recipe's card1_fixture_make"
 fi
 
-# The golden is generated, not committed: a missing default golden is
-# captured from the reference build here, so a fresh checkout's
-# first gate run produces its own reference. One the archive holds whole and of
-# this recipe is not captured again. An explicit trace path is never captured.
+# The golden is generated, not committed, and never here: a capture takes the
+# machine for an hour and is made when it is asked for. Where the recipe names
+# a folder by the recorder's id and another recorder's set lies beside it, the
+# checkout's goldens are out of date, which is a failure and not an absence.
 if [[ ! -f "$TRACE" ]]; then
     if [[ "$TRACE" != "$GOLDEN" ]]; then
         wrong "trace not found: $TRACE"
@@ -346,18 +346,15 @@ if [[ ! -f "$TRACE" ]]; then
     if [[ "$REF_CAPTURE" != yes ]]; then
         absent "golden $TRACE missing, and its reference ('$REFERENCE') cannot be captured any more"
     fi
-    if archive_holds; then
-        absent "golden $TRACE missing; $(advice)"
+    _why="golden $TRACE missing; $(advice)"
+    if [[ "$(basename "$(dirname "$TRACE")")" == "${REF_ID:0:8}" ]]; then
+        _others=()
+        for _f in "$(dirname "$(dirname "$TRACE")")"/{,*/}"$(basename "$TRACE")"; do
+            [[ ! -f "$_f" ]] || _others+=("$_f")
+        done
+        (( ! ${#_others[@]} )) || wrong "$_why. Beside it lies a set of another recorder, which this checkout does not replay: ${_others[*]}"
     fi
-    echo "[psx-oracle] $ARCHIVE_SAYS"
-    if [[ ! -x third_party/reference/build/reference-capture ]]; then
-        echo "[psx-oracle] run scripts/setup_reference.sh, then rerun (the golden is captured on the first run)" >&2
-        absent "golden $TRACE missing and the reference emulator is not built"
-    fi
-    echo "[psx-oracle] golden $TRACE missing: capturing it (scripts/capture_golden.sh --game $GAME --recipe $CONF)"
-    scripts/capture_golden.sh --game "$GAME" --recipe "$CONF" || {
-        wrong "capture failed"
-    }
+    absent "$_why"
 fi
 if [[ ! -x "$BIN" ]]; then
     absent "binary missing: $BIN - run cmake --build --preset linux-release"
@@ -442,17 +439,10 @@ EXTRA=()
 # Every sidecar the recipe's capture flags record must sit beside the
 # golden: a golden copied without one replays without that part of the
 # reference's schedule and diverges in a way that reads as an engine defect.
-declare -A _SC_OF=([--cd-read-pc]=loads [--vsync-pc]=vsync [--srand-pc]=srand [--watch-word]=watch
-    [--cd-irq]=cdirq [--pad-cmds]=padcmd [--cdsync-pc]=cdsync [--spuxfer-pc]=spuxfer [--sio0-word]=sio0
-    [--card-active]=card [--event-table]=evcb [--memory]=mem [--rcnt2-pc]=rcnt2 [--vblpos]=vblpos [--spuq]=spuq [--spureg]=spureg)
-_missing=()
-for _a in "${CAPTURE_ARGS[@]}"; do
-    _sc="${_SC_OF[$_a]:-}"
-    [[ -n "$_sc" && ! -f "$TRACE.$_sc" && " ${_missing[*]} " != *" $TRACE.$_sc "* ]] && _missing+=("$TRACE.$_sc")
-done
-if (( ${#_missing[@]} )); then
+_missing="$(python3 tools/reference/sidecar_check.py --missing "$TRACE" -- "${CAPTURE_ARGS[@]}")" || wrong "tools/reference/sidecar_check.py failed"
+if [[ -n "$_missing" ]]; then
     echo "[psx-oracle] $(advice)" >&2
-    wrong "golden $TRACE: sidecars its recipe $CONF records are missing: ${_missing[*]}"
+    wrong "golden $TRACE: sidecars its recipe $CONF records are missing: ${_missing//$'\n'/ }"
 fi
 # The reference's schedule: openpete consumes these beside the golden and
 # runs under the reference's VBL, read and seed timing (psxtrace_schedule.c).
@@ -660,6 +650,9 @@ _cache="$(is "$_native" "${OPENPETE_TERRAIN_CACHE_FORCE:-0}")"
 if (( WIN_EXE )); then _cache="$(is "$_native" "$(flag_value --terrain-cache "${OPENPETE_TERRAIN_CACHE:-1}")")"; fi
 _runahead="$(flag_value --runahead 0)"
 _schedule=0; [[ -f "$TRACE.vsync" ]] && _schedule=1
+_boot_waits=0; [[ ! -f "$TRACE.vsync" ]] || _boot_waits="$(awk '$1 ~ /^[0-9]+$/ && $2 == 0 && $3 >= 0 { n++ } END { print n + 0 }' "$TRACE.vsync")"
+# Owed by the recording, not by what the run says it loaded.
+_memory=0; [[ -f "$TRACE.mem" ]] && _memory=1
 _card_left=- _card_reference=-
 [[ -n "$CARD_DIR" ]] && _card_left="$CARD_DIR/card1.mcr" _card_reference="${CARD1_END:--}"
 # How the golden is replayed is stored for it, by golden and timing: by its
@@ -688,7 +681,7 @@ judge() {
         game="$GAME" golden="$TRACE" opened="$(bin_path "$TRACE")" golden_build="$GOLDEN_BUILD" reference="$REFERENCE" reference_id="$REF_ID" \
         records="$RECORDS" truncate="$TRUNCATE" reach="$_reach" exit_code="$1" binary="$(sha256sum < "$BIN" | cut -c1-64)" module="$MODULE" module_ran="$MODULE_RAN" disc="$_disc" \
         gte=1 tolerated="$TOLERATED" \
-        clock="$(is "$CLOCK")" replay="$_replay" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" \
+        clock="$(is "$CLOCK")" replay="$_replay" load_windows="$(is "${OPENPETE_PSXTRACE_LOAD_WINDOWS:-0}")" schedule="$_schedule" boot_waits="$_boot_waits" memory="$_memory" \
         windowed="$(is "$WINDOWED")" mods="$(is "$MODS_GIVEN")" reextract="$(is "$REEXTRACT")" ram_guard="$(is "${OPENPETE_SUBTICK_RAM_GUARD:-0}")" \
         native_feed="$_native" terrain_cache="$_cache" sector_filled="$_filled" \
         runahead="$_runahead" scan_watch="$SCAN_WATCH" ident_audit="$(is "${OPENPETE_IDENT_AUDIT:-}")" \

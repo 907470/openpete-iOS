@@ -281,14 +281,9 @@ core/diag/psxtrace_schedule.c	-	s_vp_late	static	-
 core/diag/psxtrace_schedule.c	-	s_vp_n	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_next	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_ntgt	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_read_bits	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_read_counted	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_read_delivered	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_read_rows	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_rec	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_skipped	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_tgt	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_tread	static	-	
 core/diag/psxtrace_schedule.c	-	s_vs	static	-	
 core/diag/psxtrace_schedule.c	-	s_vs_left	static	-	
 core/diag/psxtrace_schedule.c	-	s_vs_n	static	-	

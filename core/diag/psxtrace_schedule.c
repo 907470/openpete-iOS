@@ -1414,19 +1414,24 @@ int openpete_sched_next_srand(uint32_t* seed_out) {
  * every VBLANK interrupt the reference took outside a waited VSync, with
  * the first game-code function entered after its handler (t), that entry's
  * ordinal since the record's anchor (k) and the record it fell in (t_rec),
- * and, when the game loaded a word its VSync callback stored before
- * reaching t, that word (rt) and the load's ordinal among the record's
- * loads of the word (rk): the row is due at whichever comes first;
+ * and, when the game loaded or stored a word its VSync callback stored
+ * before reaching t, that word (rt), the access's ordinal among the
+ * record's loads or stores of the word (rk) and which of the two it is
+ * (access): the row is due at whichever comes first;
  * `.spuq` holds every libspu call that reads or moves envelope state with
  * the exact clock. Gate hits are counted per target, so a guest call a
  * presentation flag adds or removes elsewhere does not move a delivery. */
-typedef struct { uint32_t rec, vbl, t, t_rec, k, insns, rt, rk; uint64_t tick, t_tick; uint8_t has_rt, before_wait, missed; } sched_vblpos_t;
+typedef struct { uint32_t rec, vbl, t, t_rec, k, insns, rt, rk; uint64_t tick, t_tick; uint8_t access, before_wait, missed; } sched_vblpos_t;
 typedef struct { uint32_t rec, ra, a0, a1, idx, reg_first, reg_n; uint64_t tick; uint8_t kind, used; } sched_spuq_t;
 /* A `.spureg` row: one SPU register access inside the libspu call of `.spuq`
  * row `spuq`; unit is the KON half (0 low, 1 high) for a key-on store and
  * the voice for a sample-rate store or an envelope-level load. */
 typedef struct { uint32_t spuq; uint64_t tick; uint8_t kind, unit, used; } sched_spureg_t;
 #define VBLPOS_TARGETS 32u
+/* How the game reaches a row's place: by a function's entry, or by loading or
+ * storing a RAM word. A counted target is a word-aligned address with this in
+ * its low two bits. */
+enum { VP_ENTRY = 0, VP_LOAD = 1, VP_STORE = 2 };
 
 static int      s_clock = 0;           /* the knob was set and both sidecars loaded */
 static int      s_clock_reseed = 1;    /* the SPU clock seeds from the next charged clock */
@@ -1449,11 +1454,25 @@ static int vblpos_all_follow(uint32_t from, uint32_t to, uint64_t tick) {
 static uint32_t s_vp_delivered = 0, s_vp_covered = 0, s_vp_late = 0, s_vp_skipped = 0;
 static uint32_t s_vp_rec = 0xFFFFFFFFu;              /* record the target counters belong to */
 static uint32_t s_vp_tgt[VBLPOS_TARGETS], s_vp_cnt[VBLPOS_TARGETS], s_vp_ntgt = 0;
-static uint8_t  s_vp_tread[VBLPOS_TARGETS];          /* the target is a RAM word (a row's rt) */
-/* Every RAM word a row's rt names, one bit per word: the read gate's
- * filter. */
-static uint8_t  s_vp_read_bits[0x200000u >> 5];
-static uint32_t s_vp_read_rows = 0, s_vp_read_counted = 0, s_vp_read_delivered = 0;
+/* By kind of place. Of a load and a store: every RAM word the rows name, one
+ * bit per word, which is the word gate's filter; the rows' count; the accesses
+ * to those words counted; the rows delivered at one. Of all three: a digest of
+ * the deliveries, each its VBLANK, its place, the place's ordinal and the return
+ * address the guest holds there: the ordinal is the row's own at every delivery,
+ * and the address tells an access of the same number that another caller made. */
+typedef struct { uint8_t bits[0x200000u >> 5]; uint32_t rows, counted, delivered; uint64_t digest; } sched_vp_words_t;
+/* The `.vblpos` file's version and what is held by kind of place. */
+typedef struct { uint32_t version; sched_vp_words_t kind[3]; } sched_vp_places_t;
+static sched_vp_places_t s_vp_places OP_GUARDED_BY(sim);
+
+/** @brief Return what is held about the places the rows name: filled at the open, before the game runs, and touched by the sim thread alone from then on.
+ * @return It. */
+static sched_vp_places_t* vblpos_places(void) { return &s_vp_places; }
+
+/** @brief Return what is held about one kind of place.
+ * @param kind VP_ENTRY, VP_LOAD or VP_STORE.
+ * @return It. */
+static sched_vp_words_t* vblpos_words(uint8_t kind) { return &vblpos_places()->kind[kind]; }
 static sched_spuq_t* s_sq = NULL;    static uint32_t s_sq_n = 0, s_sq_next = 0;
 static uint32_t s_sq_charged = 0, s_sq_unmatched = 0, s_sq_unmade = 0;
 static uint32_t s_sq_last = 0xFFFFFFFFu;  /* s_sq index of the last matched call, or none */
@@ -1466,51 +1485,86 @@ uint64_t openpete_sched_query_tick(void) OP_REQUIRES(sim) { own_landed(); return
 int openpete_sched_clock_reseed_take(void) { int r = s_clock_reseed; s_clock_reseed = 0; return r; }
 void openpete_sched_clock_seeded(uint64_t tick) { if (!s_clock_seed_tick) s_clock_seed_tick = tick; }
 
-/** @brief Load the `.vblpos` sidecar into s_vp, one row per VBLANK interrupt taken outside a waited VSync.
+/** @brief Read one line of a `.vblpos` sidecar.
  *
  * A row whose target column is `-` (the reference reached no game-code
  * entry before the trace ended) keeps target 0, which no gate hit
- * matches, so it is consumed late. A row with rt and rk columns
- * (recorder version 2) also targets that load; the word's bit is set in
- * s_vp_read_bits. A version 1 sidecar has neither column.
+ * matches, so it is consumed late. The version says which columns there
+ * are: 1 ends at the interrupt's clock or before it; 2 adds the RAM word whose
+ * load comes first and the load's ordinal, and the target's clock on most
+ * recordings; 3 has all of these and whether the word is loaded or stored.
+ * @param line The line.
+ * @param version The sidecar's version.
+ * @param r Receives the row.
+ * @return 1 when the line is a row of that version, else 0. */
+static int vblpos_row(const char* line, unsigned version, sched_vblpos_t* r) {
+    static const struct { int fewest, most; } columns[] = { { 10, 11 }, { 13, 14 }, { 15, 15 } };
+    unsigned idx;
+    char via[16], epc[16], entry[16], insns[16], t[16], t_rec[16], k[16], tick[24] = "0", rt[16] = "-", rk[16] = "-", t_tick[24] = "-", access[8] = "-", more[2];
+    const int n = sscanf(line, "%u %u %u %15s %15s %15s %15s %15s %15s %15s %23s %15s %15s %23s %7s %1s", &idx, &r->rec, &r->vbl, via, epc,
+                         entry, insns, t, t_rec, k, tick, rt, rk, t_tick, access, more);
+    if (n < columns[version - 1u].fewest || n > columns[version - 1u].most) return 0;
+    r->t = (uint32_t)strtoul(t, NULL, 16);
+    r->t_rec = (t_rec[0] == '-') ? r->rec : (uint32_t)strtoul(t_rec, NULL, 10);
+    r->k = (uint32_t)strtoul(k, NULL, 10);
+    r->insns = (uint32_t)strtoul(insns, NULL, 10);
+    r->tick = strtoull(tick, NULL, 10);
+    r->t_tick = strtoull(t_tick, NULL, 10);  /* 0 for `-` or no such column */
+    r->before_wait = r->missed = 0;
+    r->access = (uint8_t)(rt[0] == '-' ? VP_ENTRY : strcmp(access, "store") == 0 ? VP_STORE : VP_LOAD);
+    r->rt = r->access ? (uint32_t)strtoul(rt, NULL, 16) & 0x1FFFFCu : 0u;  /* offset in main RAM */
+    r->rk = r->access ? (uint32_t)strtoul(rk, NULL, 10) : 0u;
+    if ((r->access != VP_ENTRY) != (r->rk != 0u)) return 0;
+    return version < 3u || strcmp(access, r->access == VP_ENTRY ? "-" : r->access == VP_STORE ? "store" : "load") == 0;
+}
+
+/** @brief Drop the `.vblpos` rows read so far, which leaves the sidecar as not loaded. */
+static void vblpos_drop(void) {
+    free(s_vp);
+    s_vp = NULL;
+    s_vp_n = 0;
+    memset(vblpos_places(), 0, sizeof(sched_vp_places_t));
+}
+
+/** @brief Load the `.vblpos` sidecar into s_vp, one row per VBLANK interrupt taken outside a waited VSync, and set the bit of every word a row names (vblpos_words).
+ *
+ * A sidecar of an unknown version, or with a line that is no row of its
+ * version, is not loaded.
  * @param trace Path of the golden trace.
  * @return 1 when at least one row loaded, else 0. */
 static int load_vblpos(const char* trace) {
     char* buf = read_sidecar(trace, ".vblpos", "psxtrace-vblpos");
     if (!buf) return 0;
+    unsigned version = 0;
+    if (sscanf(buf, "psxtrace-vblpos %u", &version) != 1 || version < 1u || version > 3u) {
+        OPL_ERROR_F("psxtrace", "schedule: .vblpos is of version %u, which openpete does not read", version);
+        free(buf);
+        return 0;
+    }
+    vblpos_places()->version = version;
     uint32_t cap = 0;
     s_vp = openpete_rows_reserve(NULL, &cap, 1u, sizeof(*s_vp), 4096u);
     if (!s_vp) return sidecar_oom(buf, NULL, ".vblpos", 0);
     for (char* line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
         if (line[0] == '#' || line[0] == 'p') continue;
-        unsigned idx, rec, vbl;
-        char via[16], epc[16], entry[16], insns[16], t[16], t_rec[16], k[16], tick[24] = "0", rt[16] = "-", rk[16] = "-", t_tick[24] = "-";
-        if (sscanf(line, "%u %u %u %15s %15s %15s %15s %15s %15s %15s %23s %15s %15s %23s", &idx, &rec, &vbl, via, epc,
-                   entry, insns, t, t_rec, k, tick, rt, rk, t_tick) < 10)
-            continue;
         sched_vblpos_t* grown = openpete_rows_reserve(s_vp, &cap, s_vp_n + 1ull, sizeof(*s_vp), 4096u);
         if (!grown) {
-            sidecar_oom(buf, s_vp, ".vblpos", s_vp_n);
-            s_vp = NULL; s_vp_n = 0; s_vp_read_rows = 0; memset(s_vp_read_bits, 0, sizeof(s_vp_read_bits));
+            sidecar_oom(buf, NULL, ".vblpos", s_vp_n);
+            vblpos_drop();
             return 0;
         }
         s_vp = grown;
         sched_vblpos_t* r = &s_vp[s_vp_n++];
-        r->rec = rec; r->vbl = vbl;
-        r->t = (uint32_t)strtoul(t, NULL, 16);
-        r->t_rec = (t_rec[0] == '-') ? rec : (uint32_t)strtoul(t_rec, NULL, 10);
-        r->k = (uint32_t)strtoul(k, NULL, 10);
-        r->insns = (uint32_t)strtoul(insns, NULL, 10);
-        r->tick = strtoull(tick, NULL, 10);
-        r->t_tick = strtoull(t_tick, NULL, 10);  /* 0 for `-` or no such column */
-        r->before_wait = r->missed = 0;
-        r->has_rt = (uint8_t)(rt[0] == '0');
-        r->rt = r->has_rt ? (uint32_t)strtoul(rt, NULL, 16) & 0x1FFFFCu : 0u;  /* offset in main RAM */
-        r->rk = r->has_rt ? (uint32_t)strtoul(rk, NULL, 10) : 0u;
-        if (r->has_rt) {
+        if (!vblpos_row(line, version, r)) {
+            OPL_ERROR_F("psxtrace", "schedule: .vblpos holds a line that is no row of its version %u: %s", version, line);
+            free(buf);
+            vblpos_drop();
+            return 0;
+        }
+        if (r->access) {
             const uint32_t w = r->rt >> 2;
-            s_vp_read_bits[w >> 3] |= (uint8_t)(1u << (w & 7u));
-            s_vp_read_rows++;
+            vblpos_words(r->access)->bits[w >> 3] |= (uint8_t)(1u << (w & 7u));
+            vblpos_words(r->access)->rows++;
         }
     }
     free(buf);
@@ -1650,7 +1704,7 @@ static void clock_open(const char* trace) {
     if (!load_spureg(trace))
         OPL_WARN_F("psxtrace", "clock replay: no .spureg rows; the SPU clock charges at libspu entries only");
     OPL_INFO_F("psxtrace", "clock replay: %u in-work VBLANK rows (%u at a load), %u libspu rows, %u SPU register rows (%u unlinked)",
-               s_vp_n, s_vp_read_rows, s_sq_n, s_sr_n, s_sr_unlinked);
+               s_vp_n, vblpos_words(VP_LOAD)->rows, s_sq_n, s_sr_n, s_sr_unlinked);
 }
 
 /** @brief Skip the rows of the records a load window's end jumps over and re-seed the SPU clock.
@@ -1661,14 +1715,14 @@ static void clock_skip_to(uint32_t rec) {
     while (s_sq && s_sq_next < s_sq_n && s_sq[s_sq_next].rec <= rec) s_sq_next++;
 }
 
-/** @brief Add target t (an entry, or a load when read is set) to the record's counted targets at 0, unless present or the table is full.
+/** @brief Add target t to the record's counted targets at 0, unless present or the table is full.
  * @param t The function's entry address, or the word's offset in main RAM.
- * @param read 1 for a load, 0 for an entry. */
-static void vblpos_add_target(uint32_t t, uint8_t read) {
+ * @param kind VP_ENTRY, VP_LOAD or VP_STORE. */
+static void vblpos_add_target(uint32_t t, uint8_t kind) {
     uint32_t j = 0;
-    while (j < s_vp_ntgt && (s_vp_tgt[j] != t || s_vp_tread[j] != read)) j++;
+    while (j < s_vp_ntgt && s_vp_tgt[j] != (t | kind)) j++;
     if (j < s_vp_ntgt || s_vp_ntgt == VBLPOS_TARGETS) return;
-    s_vp_tgt[j] = t; s_vp_tread[j] = read; s_vp_cnt[j] = 0; s_vp_ntgt++;
+    s_vp_tgt[j] = t | kind; s_vp_cnt[j] = 0; s_vp_ntgt++;
 }
 
 /** @brief Start counting the entries of rec's `.vblpos` targets: the distinct targets of its pending rows, each at 0.
@@ -1681,19 +1735,19 @@ static void vblpos_begin_record(uint32_t rec) {
     s_vp_ntgt = 0;
     while (s_vp_next < s_vp_n && s_vp[s_vp_next].t_rec < rec) { s_vp_next++; s_vp_skipped++; }
     for (uint32_t i = s_vp_next; i < s_vp_n && s_vp[i].t_rec == rec; i++) {
-        vblpos_add_target(s_vp[i].t, 0);
-        if (s_vp[i].has_rt) vblpos_add_target(s_vp[i].rt, 1);
+        vblpos_add_target(s_vp[i].t, VP_ENTRY);
+        if (s_vp[i].access) vblpos_add_target(s_vp[i].rt, s_vp[i].access);
     }
 }
 
-/** @brief Return 1 when `.vblpos` row r is due at the k-th hit of target t (an entry, or a load when read is set).
+/** @brief Return 1 when `.vblpos` row r is due at the k-th hit of target t.
  * @param r The row.
  * @param t The function's entry address, or the word's offset in main RAM.
- * @param read 1 for a load, 0 for an entry.
+ * @param kind VP_ENTRY, VP_LOAD or VP_STORE.
  * @param k The hit's ordinal in the record.
  * @return 1 when the row names that hit, else 0. */
-static int vblpos_row_at(const sched_vblpos_t* r, uint32_t t, uint8_t read, uint32_t k) {
-    return read ? (r->has_rt && r->rt == t && r->rk == k) : (r->t == t && r->k == k);
+static int vblpos_row_at(const sched_vblpos_t* r, uint32_t t, uint8_t kind, uint32_t k) {
+    return kind ? (r->access == kind && r->rt == t && r->rk == k) : (r->t == t && r->k == k);
 }
 
 /** @brief Return the index of the first `.vblpos` row at or after VBLANK vbl (rows are in interrupt order).
@@ -1744,20 +1798,21 @@ static uint32_t vblpos_spin_end(uint32_t issue_vbl, uint32_t done_vbl, uint32_t 
     return cap;
 }
 
-/** @brief Count one hit of target t (a function entry, or a load of a RAM word when read is set) and return the in-work VBLANK due at it.
+/** @brief Count one hit of target t (a function entry, or a load or a store of a RAM word) and return the in-work VBLANK due at it.
  * @param t The function's entry address, or the word's offset in main RAM.
- * @param read 1 for a load, 0 for an entry.
+ * @param kind VP_ENTRY, VP_LOAD or VP_STORE.
+ * @param ra The guest's return address there.
  * @param target_out The reference VBLANK to charge to.
  * @return 1 with target_out set when a VBLANK is due here, else 0. */
-static int vblpos_hit(uint32_t t, uint8_t read, uint32_t* target_out) {
+static int vblpos_hit(uint32_t t, uint8_t kind, uint32_t ra, uint32_t* target_out) {
     if (!s_clock || s_failed || s_in_load) return 0;
     const uint32_t rec = sched_cur_rec();
     if (rec != s_vp_rec) vblpos_begin_record(rec);
     uint32_t j = 0;
-    while (j < s_vp_ntgt && (s_vp_tgt[j] != t || s_vp_tread[j] != read)) j++;
+    while (j < s_vp_ntgt && s_vp_tgt[j] != (t | kind)) j++;
     if (j == s_vp_ntgt) return 0;
     const uint32_t k = ++s_vp_cnt[j];
-    s_vp_read_counted += read;
+    if (kind) vblpos_words(kind)->counted++;
     /* Rows the position already passed (a read's charge ran over a spin
      * whose entries openpete never made) are covered, and do not hold the
      * cursor from the rows after them. */
@@ -1766,35 +1821,38 @@ static int vblpos_hit(uint32_t t, uint8_t read, uint32_t* target_out) {
         s_vp_covered++;
     }
     uint32_t target = 0, n = 0;
-    while (s_vp_next < s_vp_n && s_vp[s_vp_next].t_rec == rec && vblpos_row_at(&s_vp[s_vp_next], t, read, k)) {
+    while (s_vp_next < s_vp_n && s_vp[s_vp_next].t_rec == rec && vblpos_row_at(&s_vp[s_vp_next], t, kind, k)) {
         target = s_vp[s_vp_next++].vbl;
         n++;
     }
     if (!n) return 0;
-    if (s_log) fprintf(s_log, "vblpos rec=%u t=0x%08X%s k=%u vbl=%u pos=%u rows=%u\n", rec, t, read ? " read" : "", k,
+    if (s_log) fprintf(s_log, "vblpos rec=%u t=0x%08X%s k=%u vbl=%u pos=%u rows=%u\n", rec, t, kind == VP_LOAD ? " read" : kind == VP_STORE ? " store" : "", k,
                        target, s_pos, n);
     if (target <= s_pos) { s_vp_covered += n; return 0; }
     s_vp_delivered += n;
-    if (read) s_vp_read_delivered += n;
+    sched_vp_words_t* const at = vblpos_words(kind);
+    at->delivered += n;
+    at->digest = ((((at->digest ^ target) * SCHED_FNV_PRIME ^ t) * SCHED_FNV_PRIME ^ k) * SCHED_FNV_PRIME ^ ra) * SCHED_FNV_PRIME;
     if (rec == s_lq_rec) s_lq_after += n;
     *target_out = target;
     return 1;
 }
 
-int openpete_sched_vblpos_gate(uint32_t addr, uint32_t* target_out) {
-    return vblpos_hit(addr, 0, target_out);
+int openpete_sched_vblpos_gate(uint32_t addr, uint32_t ra, uint32_t* target_out) {
+    return vblpos_hit(addr, VP_ENTRY, ra, target_out);
 }
 
-int openpete_sched_vblpos_read_words(void) {
-    return s_clock && s_vp_read_rows != 0;
+int openpete_sched_vblpos_words(int store) {
+    return s_clock && vblpos_words(store ? VP_STORE : VP_LOAD)->rows != 0;
 }
 
-int openpete_sched_vblpos_read_gate(uint32_t addr, uint32_t* target_out) {
+int openpete_sched_vblpos_word_gate(int store, uint32_t addr, uint32_t ra, uint32_t* target_out) {
     const uint32_t m = addr & 0x1FFFFFFFu;
     if (m >= 0x800000u) return 0;
     const uint32_t w = (m & 0x1FFFFFu) >> 2;
-    if (!(s_vp_read_bits[w >> 3] & (1u << (w & 7u)))) return 0;
-    return vblpos_hit(w << 2, 1, target_out);
+    const uint8_t kind = store ? VP_STORE : VP_LOAD;
+    if (!(vblpos_words(kind)->bits[w >> 3] & (1u << (w & 7u)))) return 0;
+    return vblpos_hit(w << 2, kind, ra, target_out);
 }
 
 /** @brief Report whether `.vblpos` row r is due at the anchor hit that opens record rec.
@@ -1958,7 +2016,15 @@ static void clock_summary(void) {
                "spureg charged=%u of %u; vblpos read rows=%u loads counted=%u delivered=%u",
                s_vp_delivered, s_vp_covered, s_vp_late, s_vp_skipped, s_vp_n - s_vp_next, s_vp_n,
                s_sq_charged, s_sq_unmatched, s_sq_unmade, s_sq_n, keyons_before, (unsigned long long)s_clock_seed_tick,
-               s_sr_charged, s_sr_n, s_vp_read_rows, s_vp_read_counted, s_vp_read_delivered);
+               s_sr_charged, s_sr_n, vblpos_words(VP_LOAD)->rows, vblpos_words(VP_LOAD)->counted, vblpos_words(VP_LOAD)->delivered);
+    /* The stored numbers of the recordings of the versions before have no such line. */
+    if (vblpos_places()->version >= 3u)
+        OPL_INFO_F("psxtrace", "clock: digest of the deliveries at entries 0x%016llx, at loads 0x%016llx, at stores 0x%016llx",
+                   (unsigned long long)vblpos_words(VP_ENTRY)->digest, (unsigned long long)vblpos_words(VP_LOAD)->digest,
+                   (unsigned long long)vblpos_words(VP_STORE)->digest);
+    const sched_vp_words_t* stores = vblpos_words(VP_STORE);
+    if (stores->rows)
+        OPL_INFO_F("psxtrace", "clock: vblpos store rows=%u stores counted=%u delivered=%u", stores->rows, stores->counted, stores->delivered);
     uint32_t clocked = 0, missed = 0;
     for (uint32_t i = 0; i < s_vp_n; i++) {
         clocked += s_vp[i].t_tick != 0u;

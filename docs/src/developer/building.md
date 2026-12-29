@@ -55,11 +55,11 @@ scripts/container.sh shell                   # interactive shell, set up for com
   `openpete-exit: reason=frame-limit`; the hang watchdog's exit 2 fails it.
   For Spyro 1 it also builds `linux-release-launcher` and boots it the same
   way, which compiles the first-boot recompiled module with the image's
-  `cc`. `--oracle` then runs `scripts/setup_reference.sh` and
-  `tests/harness/check_psx_oracle.sh --game <game> --recipe
-  games/<game>/reference-ares/oracle.conf` on the container binary; a game
-  without that recipe has no golden a fresh checkout can record, and the
-  option refuses.
+  `cc`. `--oracle` then runs `scripts/setup_reference.sh`, records the
+  golden of `games/<game>/reference-ares/oracle.conf` with
+  `scripts/capture_golden.sh` when the checkout has none (15 to 40 minutes),
+  and runs `tests/harness/check_psx_oracle.sh --game <game> --recipe` with that
+  recipe on the container binary.
 - `windows <game>` refuses, naming `game <game>`, until the game's
   recompiled C exists. It configures `windows-mingw` with
   `-DOPENPETE_GAMES=<game>` in the image's MinGW stage, and its check reads

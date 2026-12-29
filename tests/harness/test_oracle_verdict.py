@@ -76,7 +76,7 @@ class Verdicts(unittest.TestCase):
         for text in ("21 records compared, 1 differ", "0 records compared, 0 differ", "40 records compared, 0 differ"):
             spoiled = log.replace("21 records compared, 0 differ", text)
             self.assertNotEqual(spoiled, log)
-            self.assertEqual([f["check"] for f in ov.judge(want, spoiled)["findings"]], ["records"], text)
+            self.assertEqual([f["check"] for f in ov.judge(want, spoiled)["findings"]], ["level-memory"], text)
 
     def test_a_limit_past_the_end(self):
         """A run that was given a limit and reached the golden's end owes the numbers of a full run."""
@@ -112,7 +112,7 @@ class Verdicts(unittest.TestCase):
         signs = "".join(extra for _, extra in oracle_fake.ROWS.values()) + "native-feed: captures=40 fed=40 tris=1 headless=1\n"
         found = next(f["text"] for f in ov.judge(want, signs + log)["findings"] if f["check"] == "asked")
         self.assertEqual(set(found.split(": ")[1].split()), {
-            "gte", "tolerated", "clock", "load-windows", "schedule", "scan-watch", "native-feed", "terrain-cache", "sector-filled",
+            "gte", "tolerated", "clock", "load-windows", "schedule", "level-memory", "scan-watch", "native-feed", "terrain-cache", "sector-filled",
             "runahead", "ident-audit", "windowed", "re-extract", "ram-guard", "card"})
 
     def test_a_list_of_another_name(self):
@@ -398,7 +398,7 @@ class Verdicts(unittest.TestCase):
         want, log = oracle_fake.healthy()
         found = ov.judge(want, log.replace("8 of 8 returns", "0 of 8 returns").replace("13 of 13 queries", "900 of 900 queries"))["findings"]
         self.assertEqual([f["text"] for f in found], ["schedule: 0 of openpete's own wait returns were compared, the recording answered 8"])
-        self.assertEqual(ov.judge(want, log.replace("8 of 8 returns", "1 of 1 returns").replace("13 of 13 queries", "1 of 1 queries"))["findings"], [])
+        self.assertEqual(ov.judge(want, log.replace("13 of 13 queries", "1 of 1 queries"))["findings"], [])
         want["schedule"] = False
         self.assertNotIn("own-vsync", ov.judge(want, log)["owed"])
 

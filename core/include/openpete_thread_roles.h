@@ -240,6 +240,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:crash_demo_woah.c@F@woah_load_main", "arg:SDL_CreateThreadRuntime", "crashdemo") /* thread-roles: the woah_load_main thread entry binds crashdemo */ \
     ROW("c:disc_cache.c@F@loader_main", "arg:SDL_CreateThreadRuntime|direct:", "disc") /* thread-roles: the loader_main thread entry binds disc */ \
     ROW("c:dispatch.c@F@stall_monitor_main", "arg:SDL_CreateThreadRuntime", "stall") /* thread-roles: the stall_monitor_main thread entry binds stall */ \
+    ROW("c:dispatch.c@F@rg_stores", "direct:", "sim") /* thread-roles: called by the wrappers over the guest's stores, which run on the game fiber */ \
     ROW("c:host_bugreport.c@F@bundle_worker", "arg:SDL_CreateThreadRuntime|direct:", "bugreport") /* thread-roles: the bundle_worker thread entry binds bugreport */ \
     ROW("c:host_bugreport.c@F@fatal_worker", "arg:SDL_CreateThreadRuntime", "bugreport") /* thread-roles: the fatal_worker thread entry binds bugreport */ \
     ROW("c:launcher.cpp@aN@F@job_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the job_main thread entry binds launcher */ \

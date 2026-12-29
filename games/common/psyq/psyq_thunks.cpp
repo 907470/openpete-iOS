@@ -1211,27 +1211,29 @@ static void sched_charge_to(CPUState* cpu, uint32_t target, const char* what,
  * @param addr Guest address of the function entered. */
 extern "C" void psyq_sched_clock_gate(CPUState* cpu, uint32_t addr) OP_REQUIRES(sim) {
     uint32_t target = 0;
-    if (!openpete_sched_vblpos_gate(addr, &target)) return;
+    if (!openpete_sched_vblpos_gate(addr, cpu->ra, &target)) return;
     openpete_psxtrace_gate_host_enter();
     sched_charge_to(cpu, target, "in-work VBLANK");
     openpete_psxtrace_gate_host_leave();
 }
 
 
-/** @brief Deliver the in-work VBLANK the clock replay schedules before this guest load, if any.
+/** @brief Deliver the in-work VBLANK the clock replay schedules before this guest load or store, if any.
  *
- * Called by the read gate (dispatch.c) on every guest load outside a
- * host-initiated call while the replay holds `read` rows; loads the VBL
- * body itself makes (the pad buffer's save and restore) are not counted.
- * The VBLs run through the VBL body before the load reads memory, with
- * every register preserved (deliver_vbl), since a load sits mid-block.
+ * Called by the word gate (dispatch.c) on every guest load, or store,
+ * outside a host-initiated call while the replay holds rows that name one;
+ * accesses the VBL body itself makes (the pad buffer's save and restore) are
+ * not counted. The VBLs run through the VBL body before the access reaches
+ * memory, with every register preserved (deliver_vbl), since it sits
+ * mid-block.
  * @param cpu Guest CPU state.
- * @param addr Guest address of the load. */
-extern "C" void psyq_sched_clock_read_gate(CPUState* cpu, uint32_t addr) OP_REQUIRES(sim) {
+ * @param store 1 for a store, 0 for a load.
+ * @param addr Guest address of the access. */
+extern "C" void psyq_sched_clock_word_gate(CPUState* cpu, int store, uint32_t addr) OP_REQUIRES(sim) {
     uint32_t target = 0;
-    if (s_dlv_depth || !openpete_sched_vblpos_read_gate(addr, &target)) return;
+    if (s_dlv_depth || !openpete_sched_vblpos_word_gate(store, addr, cpu->ra, &target)) return;
     openpete_psxtrace_gate_host_enter();
-    sched_charge_to(cpu, target, "in-work VBLANK at a load");
+    sched_charge_to(cpu, target, store ? "in-work VBLANK at a store" : "in-work VBLANK at a load");
     openpete_psxtrace_gate_host_leave();
 }
 

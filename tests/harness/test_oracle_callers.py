@@ -115,12 +115,23 @@ class Gate(identity.GoldenIdentity):
                           + f'MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\nVBL_OFFSET=11\nREPLAY="{oracle_fake.replay_file()}"\n' + more)
         out = self.dir / "verdict.json"
         out.unlink(missing_ok=True)
-        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or re.match(r"OPENPETE_(SANDBOX|CARD_|BACKGROUND)", k)}
+        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or re.match(r"OPENPETE_(SANDBOX|CARD_|BACKGROUND|BIOS_SHA256)", k)}
         full.update({"OPENPETE_BIN": str(self.stub), "OPENPETE_BIOS": str(self.bios), "OPENPETE_ORACLE_RESULT": str(out), **(env or {})})
         short = [args[0]] if script != GATE else []
         run = subprocess.run([cwd / script, *short, "--game", game, "--recipe", recipe, *args[len(short):]], cwd=cwd, env=full, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return run.returncode, run.stdout, json.loads(out.read_text()) if out.exists() else None
+        result = json.loads(out.read_text()) if out.exists() else None
+        if result and result["owed"]:
+            result["with"].remove(self.image())   # every verdict names it
+        return run.returncode, self.without_image(run.stdout), result
+
+    def image(self):
+        """Return how a verdict names the console image of this test, which is not the goldens'."""
+        return f"OPENPETE_BIOS_SHA256={os.environ['OPENPETE_BIOS_SHA256']}"
+
+    def without_image(self, printed):
+        """Return PRINTED with that name taken out of the verdict line."""
+        return printed.replace(f"; with: {self.image()}\n", "\n").replace(f"{self.image()} ", "").replace(f" {self.image()}", "")
 
     def test_a_run_with_mods(self):
         """The gate tells the judge that a run was given mods, by a forwarded --mods-dir in either form, and only then."""
@@ -337,15 +348,25 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
 
     def clock_sidecars(self):
         """Give the golden the three sidecars a clock row needs, and its manifest with them."""
-        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100 - -"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
+        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
             self.side(side, "psxtrace-%s 1 build=%s\n%s\n# rows=1 records=40\n" % (side, self.id, row))
+        self.memory(True)
         self.manifest()
+
+    def memory(self, there):
+        """Give the golden the hashes of further RAM that the made-up clock rows compare, or take them away; its manifest is the caller's to write."""
+        side = Path(f"{self.golden}.mem")
+        side.unlink(missing_ok=True)
+        if there:
+            rows = "".join(f"{n} {n} {n + 1:016x}\n" for n in range(oracle_fake.RECORDS))
+            self.side("mem", f"psxtrace-mem 1 build={self.id} fold=fnv1a64-u32 80010000:80010060\n{rows}# rows={oracle_fake.RECORDS}\n")
 
     def test_each_kind_owes_its_checks(self):
         """Each kind of row owes exactly the checks written down for it, and is red without the evidence of any."""
         self.clock_sidecars()
         for kind, game, env, args, more, owed, passed in self.kinds():
             with self.subTest(kind=kind):
+                self.memory(kind in ("clock", "windows"))
                 self.golden_of(game)
                 log = self.healthy(kind if kind in oracle_fake.ROWS else "stock", 21 if kind == "short" else None)
                 code, printed, result = self.run_gate(log, *args, env=env, more=more, game=game)
@@ -384,12 +405,17 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         # With a manifest that agrees, the gate's own look at the files is what refuses.
         self.manifest(records=41)
         code, printed, _ = self.run_gate(self.healthy(), more="FRAMES=41\n")
+        self.manifest()
+        manifest = Path(f"{self.golden}.json")
+        whole = manifest.read_text()
         self.assertEqual((code, "holds 40 records, expected 41" in printed), (2, True), printed)
         for side, says in (("gte", "has no .gte sidecar"), ("vsync", f"are missing: {self.golden}.vsync")):
             path = Path(f"{self.golden}.{side}")
             text = path.read_text()
             path.unlink()
-            self.manifest()
+            held = json.loads(whole)
+            del held["files"][path.name]
+            manifest.write_text(json.dumps(held))
             code, printed, _ = self.run_gate(self.healthy())
             self.assertEqual((code, says in printed), (2, True), printed)
             path.write_text(text)
@@ -503,7 +529,7 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         self.golden.write_bytes(identity.trace(self.id))
         self.side("vsync", "psxtrace-vsync 3 build=%s\n0 0 0 5 6 100 200 1\n# calls=1 records=40\n" % self.id)
         self.side("gte", "# psxtrace-gte 1 build=%s\n" % self.id + "".join("%d 0 0 0 0 1\n" % n for n in range(identity.RECORDS)))
-        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100 - -"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
+        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
             self.side(side, "psxtrace-%s 1 build=%s\n%s\n# rows=1 records=40\n" % (side, self.id, row))
         card, movie = self.dir / "card.mcd", self.dir / "movie.bk2"
         card.write_bytes(bytes(131072))
@@ -562,9 +588,9 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         code, printed, _ = self.run_gate(self.healthy(), env={"OPENPETE_ORACLE_CLOCK": "1"})
         self.assertEqual((code, f"no {self.golden}.vblpos" in printed), (2, True), printed)
         tree, more, _ = self.frozen()
-        table = re.search(r"declare -A _SC_OF=\((.*?)\)\n", (ROOT / GATE).read_text(), re.S)[1]
-        sides = dict(re.findall(r"\[(--[\w-]+)\]=(\w+)", table))
-        self.assertEqual(set(sides.values()), {k.split()[0] for k in __import__("sidecar_check").FORMS})
+        import sidecar_check
+        sides = sidecar_check.RECORDS
+        self.assertEqual(set(sides.values()), {k.split()[0] for k in sidecar_check.FORMS} - {"movie"})
         for flag, side in sides.items():
             if Path(f"{self.golden}.{side}").exists():
                 continue
@@ -589,11 +615,11 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
             identity.RECIPE.format(reference="ares", golden=self.golden, disc=self.disc, args=" ".join(identity.ARGS), anchor="0x80010200")
             + f'MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\nREPLAY="{oracle_fake.replay_file()}"\n')
         self.log.write_text(log)
-        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_")}
+        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or k == "OPENPETE_BIOS_SHA256"}
         full.update({"OPENPETE_BIOS": str(self.bios), **(env or {})})
         run = subprocess.run([ROOT / "scripts/lib/oracle_plain.sh", game, self.stub, self.golden, str(code), self.log], cwd=tree, env=full, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return run.returncode, run.stdout
+        return run.returncode, self.without_image(run.stdout)
 
     def plain(self):
         """Return the log of a healthy run made without the gate's hooks."""

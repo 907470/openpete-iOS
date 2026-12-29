@@ -4,12 +4,15 @@ Hooks (cpu.cpp, interpreter.cpp, gpu.cpp): a function pointer called before
 the instruction at each listed address, one called before every instruction,
 one before VBLANK is raised, one before and after each GTE command, and one at
 each GTE register write, plus a running cycle count. For the devices
-(write-queue.cpp, disc/, dualshock.cpp, peripheral.cpp): one when a store to
-one chosen word of RAM lands, one at each store to the drive's command
-register, one at each interrupt the drive raises, one at each load from a drive
-register, and one at each command byte a pad takes. A queued store carries the
-address of its instruction for them. All are null unless a host sets them; they
-read state and change none.
+(write-queue.cpp, disc/, dualshock.cpp, memory-card.cpp, peripheral.cpp): one
+when a store to a marked word of RAM lands, one at each store to the drive's
+command register, one at each interrupt the drive raises, one at each load from
+a drive register, one at each command byte a pad takes, and one at each sector
+a memory card is asked for. A queued store carries the address of its
+instruction for them. All are null unless a host sets them; they read state and
+change none, but for the last: one called with the bytes a pad in analog mode
+is about to answer a poll with, which may replace them. A movie's bytes reach
+the game through it unchanged by the stick response computed before it.
 
 Configuration (dualshock.cpp, system.cpp): the pad starts in analog mode with
 each axis at 80h while its input is zero, and power-on memory is zero.
@@ -48,12 +51,16 @@ of 13 recordings are matched within 2 units from the first output on; the seven
 of them also run on unpatched ares were off by 2342 to 14280. The 13th,
 loop_t1, is off by 3476 with and without the change. The grid's phase from power-on is not known.
 
+Correction 3 (memory-card.cpp): a memory card's FLAG byte at power-on. ares
+sets bits 3 and 4 (18h), the second under the name "unknown". psx-spx
+("Controllers and Memory Cards", FLAG Byte) gives 08h for it, bit 3 alone, on
+Sony cards; the kernel's card driver keeps the byte in RAM. openpete has 08h.
 
 diff --git a/ares/ps1/cpu/cpu.cpp b/ares/ps1/cpu/cpu.cpp
-index a6f8819..a57a42e 100644
+index a6f8819..4365dbb 100644
 --- a/ares/ps1/cpu/cpu.cpp
 +++ b/ares/ps1/cpu/cpu.cpp
-@@ -5,6 +5,23 @@
+@@ -5,6 +5,25 @@
  namespace ares::PlayStation {
  
  CPU cpu;
@@ -66,18 +73,20 @@ index a6f8819..a57a42e 100644
 +void (*refVblankHook)() = nullptr;  //VBLANK is about to be raised
 +void (*refGTEHook)(u32 instruction, bool after) = nullptr;  //before and after each GTE command
 +void (*refGTEWriteHook)(bool control, u32 reg, u32 data) = nullptr;  //an MTC2, CTC2 or LWC2
-+u32 refStoreWord = ~0u;  //the physical address of one word of RAM: refStoreHook runs when a CPU store to it lands
-+void (*refStoreHook)() = nullptr;
++u8 refStoreBits[1 << 16];  //one bit per word of RAM: refStoreHook runs when a CPU store to a marked word lands
++void (*refStoreHook)(u32 address, u32 data, u32 size, u32 lanes) = nullptr;
 +u32 refStorePC = 0;  //the address of the instruction whose store is landing
 +void (*refDriveCommandHook)(u32 pc, u8 command, const u8* parameters, u32 count) = nullptr;  //a store to the drive's command register
 +void (*refDriveInterruptHook)(u32 kind, const u8* response, u32 count) = nullptr;  //the drive raises interrupt 1-5
 +void (*refDriveReadHook)(u32 pc, u32 offset, u8 value) = nullptr;  //a load from a drive register
 +void (*refPadHook)(u32 port, u8 command) = nullptr;  //a pad takes the byte after its address
++void (*refPadAnswerHook)(u32 port, u8* bytes, u32 count) = nullptr;  //a pad answers a poll: buttons, then the stick bytes, which the hook may set
++void (*refCardHook)(u32 port, u8 command, u32 sector) = nullptr;  //a memory card takes the sector number of a read or write command
 +
  #include "delay-slots.cpp"
  #include "write-queue.cpp"
  #include "memory.cpp"
-@@ -35,6 +52,11 @@ auto CPU::unload() -> void {
+@@ -35,6 +54,11 @@ auto CPU::unload() -> void {
  }
  
  alwaysinline auto CPU::instructionPrologue(u32 instruction) -> void {
@@ -89,7 +98,7 @@ index a6f8819..a57a42e 100644
    pipeline.address = ipu.pc;
    pipeline.instruction = instruction;
    u32 opcode = instruction >> 26;
-@@ -91,6 +113,7 @@ alwaysinline auto CPU::fetchAhead(u32 address, PrefetchedInstruction& slot) -> v
+@@ -91,6 +115,7 @@ alwaysinline auto CPU::fetchAhead(u32 address, PrefetchedInstruction& slot) -> v
  }
  
  auto CPU::queueGTEWrite(bool control, u8 reg, u32 data) -> void {
@@ -97,7 +106,7 @@ index a6f8819..a57a42e 100644
    gte.latchWrite(control, reg, data);
    if(!gte.remaining && !gtePending.count) {
      if(control) gte.setControlRegister(reg, data);
-@@ -239,6 +262,7 @@ auto CPU::synchronize() -> void {
+@@ -239,6 +264,7 @@ auto CPU::synchronize() -> void {
    if(u32 clocks = peripheral.nextEvent()) setNextEvent(clocks);
    if(unlikely(expansion.connected())) expansion.step(accruedCycles);
    Thread::step(accruedCycles);
@@ -154,7 +163,7 @@ index 1cd7689..6ada6d3 100644
  
  auto CPU::executeGTE() -> void {
 diff --git a/ares/ps1/cpu/write-queue.cpp b/ares/ps1/cpu/write-queue.cpp
-index 095fa57..e8f8b77 100644
+index 095fa57..224f8de 100644
 --- a/ares/ps1/cpu/write-queue.cpp
 +++ b/ares/ps1/cpu/write-queue.cpp
 @@ -30,6 +30,7 @@ auto CPU::writeQueueWindow(u32 clocks) -> u32 {
@@ -186,7 +195,7 @@ index 095fa57..e8f8b77 100644
      }
    };
    if(likely(address <= memory.ramLimit)) {
-+    if(unlikely((address & ~3u) == refStoreWord) && refStoreHook) refStoreHook();
++    if(unlikely(refStoreBits[address >> 5 & 0xffff] >> (address >> 2 & 7) & 1) && refStoreHook) refStoreHook(address, data, size, lanes);
      return writeMemory(ram);
    }
    if(address <= 0x007f'ffff) return;
@@ -309,7 +318,7 @@ index f13c1d6..c2a041c 100644
      scanout.queue();
    }
 diff --git a/ares/ps1/peripheral/dualshock/dualshock.cpp b/ares/ps1/peripheral/dualshock/dualshock.cpp
-index 45e4432..93d09f4 100644
+index 45e4432..ec53fc0 100644
 --- a/ares/ps1/peripheral/dualshock/dualshock.cpp
 +++ b/ares/ps1/peripheral/dualshock/dualshock.cpp
 @@ -32,7 +32,7 @@ DualShock::DualShock(Node::Port parent) {
@@ -353,7 +362,7 @@ index 45e4432..93d09f4 100644
  
    platform->input(lx);
    platform->input(ly);
-@@ -388,8 +395,8 @@ auto DualShock::readPad() -> std::vector<u8> {
+@@ -388,9 +395,10 @@ auto DualShock::readPad() -> std::vector<u8> {
    alx = axis->counteractPrecisionError(alx);
    aly = axis->counteractPrecisionError(aly);
  
@@ -362,17 +371,50 @@ index 45e4432..93d09f4 100644
 +  result.push_back(axisByte(lx->value(), alx));
 +  result.push_back(axisByte(ly->value(), aly));
  
++  if(refPadAnswerHook) refPadAnswerHook(peripheral.io.slotNumber, result.data(), result.size());
    return result;
  }
+ 
+diff --git a/ares/ps1/peripheral/memory-card/memory-card.cpp b/ares/ps1/peripheral/memory-card/memory-card.cpp
+index bfeaf3f..851a724 100644
+--- a/ares/ps1/peripheral/memory-card/memory-card.cpp
++++ b/ares/ps1/peripheral/memory-card/memory-card.cpp
+@@ -14,7 +14,7 @@ MemoryCard::MemoryCard(Node::Port parent) {
+   flag.value = 0x00;
+   flag.error = 0;
+   flag.fresh = 1;
+-  flag.unknown = 1;
++  flag.unknown = 0;  //psx-spx: the FLAG byte is 08h at power-on
+ }
+ 
+ MemoryCard::~MemoryCard() {
+@@ -102,6 +102,7 @@ auto MemoryCard::read(u8 data) -> u8 {
+   case   4: address = address & 0x00ff | input << 8; return 0;
+   case   5:
+     address = address & 0xff00 | input << 0;
++    if(refCardHook) refCardHook(peripheral.io.slotNumber, 'R', address);
+     if(address >= 1024) address = 0xffff;
+     return 0;
+   case   6: return 0x5c;  //ACK lower
+@@ -136,6 +137,7 @@ auto MemoryCard::write(u8 data) -> u8 {
+   case   5:
+     address = address & 0xff00 | input << 0;
+     checksum ^= address >> 0;
++    if(refCardHook) refCardHook(peripheral.io.slotNumber, 'W', address);
+     response = 'G';
+     if(address >= 1024) {
+       flag.error = 1;
 diff --git a/ares/ps1/peripheral/peripheral.cpp b/ares/ps1/peripheral/peripheral.cpp
-index 3ca0d76..325fb7b 100644
+index 3ca0d76..94a2949 100644
 --- a/ares/ps1/peripheral/peripheral.cpp
 +++ b/ares/ps1/peripheral/peripheral.cpp
-@@ -2,6 +2,8 @@
+@@ -2,6 +2,10 @@
  
  namespace ares::PlayStation {
  
 +extern void (*refPadHook)(u32 port, u8 command);
++extern void (*refPadAnswerHook)(u32 port, u8* bytes, u32 count);
++extern void (*refCardHook)(u32 port, u8 command, u32 sector);
 +
  Peripheral peripheral;
  #include "io.cpp"

@@ -71,9 +71,10 @@ cmd_inputs() {
         echo "games/$g/manifest/globals.toml"
         echo "games/$g/manifest/symbols.toml"
         echo "games/$g/$g/build"
-        # A golden of the reference this checkout builds sits one level down,
-        # in the folder of its reference.
-        for f in "$ROOT"/tests/golden/"$g"/psxtrace-* "$ROOT"/tests/golden/"$g"/*/psxtrace-* "$ROOT"/tests/golden/"$g"/card-*.mcd; do
+        # A golden of the reference this checkout builds sits two levels down,
+        # in the folder of its reference and of the recorder's id; every id is
+        # linked, since a worktree can stand on another base.
+        for f in "$ROOT"/tests/golden/"$g"/psxtrace-* "$ROOT"/tests/golden/"$g"/*/psxtrace-* "$ROOT"/tests/golden/"$g"/*/*/psxtrace-* "$ROOT"/tests/golden/"$g"/card-*.mcd; do
             [[ -e "$f" ]] || continue
             echo "${f#"$ROOT"/}"
         done

@@ -17,7 +17,10 @@
  * A synchronous read's charge stops before the first in-work VBLANK after
  * its completion that the reference took outside the read's spin
  * (sync-spin), and a `.vblpos` row the position already covers does not
- * hold back a later row's gate (vblpos-covered). Of the rows delivered late,
+ * hold back a later row's gate (vblpos-covered); a row due at a store waits
+ * for that store, and one of a recording that names loads alone for the load
+ * (vblpos-store, vblpos-store-old); a `.vblpos` file whose rows are not of
+ * its version is not loaded (vblpos-columns-1 to -8). Of the rows delivered late,
  * those whose target the reference entered before its next wait, or in an
  * earlier record than the anchor's, are counted (vblpos-missed).
  * A read the game polled CdSync beside is not charged inside the call
@@ -31,7 +34,7 @@
  * The schedule keeps its state in file statics, so each case runs in its
  * own process (argv[1]: past-end, inside, bounds, bounds-ok, sync-sample,
  * sync-sample-boot, vblpos-anchor, sync-spin, vblpos-covered,
- * vblpos-missed, cdsync-owed, cdsync-own, cdsync-own-other, read-polled,
+ * vblpos-columns-0 to -8, vblpos-missed, cdsync-owed, cdsync-own, cdsync-own-other, read-polled,
  * read-slip-explained, read-slip-behind, read-slip-ahead, read-slip-boot,
  * spu-transfer,
  * spu-transfer-outlasts or spu-transfer-run).
@@ -280,8 +283,8 @@ static int run_vblpos_anchor(void) {
     const uint32_t late = openpete_sched_vblpos_late(0u);
     if (late != 14) printf("late VBLANK %u at the anchor, expected 14\n", late);
     check(late == 14, "the row whose first entry is the anchor is due at the anchor");
-    check(openpete_sched_vblpos_gate(0x80055400u, &target) == 0, "the anchor's entry gate finds no row left");
-    check(openpete_sched_vblpos_gate(0x80001000u, &target) == 1 && target == 15,
+    check(openpete_sched_vblpos_gate(0x80055400u, 0x80001234u, &target) == 0, "the anchor's entry gate finds no row left");
+    check(openpete_sched_vblpos_gate(0x80001000u, 0x80001234u, &target) == 1 && target == 15,
           "the other function's row stays for its entry gate");
     cleanup(trace);
     printf("vblpos-anchor: %s\n", g_fail ? "FAIL" : "PASS");
@@ -293,13 +296,14 @@ static int run_vblpos_anchor(void) {
  * Records are stamped at VBLANK 10 and 20. The read is synchronous; the
  * position is advanced to its charge, as the CdRead thunk's charge does.
  * @param trace Trace path the sidecars sit beside.
+ * @param version The `.vblpos` file's version.
  * @param vblpos The `.vblpos` rows, after the header.
  * @param sample_vbl The query row's VBLANK.
  * @return The VBLANK the read is charged to. */
-static uint32_t open_clock_read(const char* trace, const char* vblpos, uint32_t sample_vbl) {
+static uint32_t open_clock_read(const char* trace, int version, const char* vblpos, uint32_t sample_vbl) {
     static const uint32_t stamps[2] = { 10, 20 };
     char vp[1024], vs[256];
-    snprintf(vp, sizeof(vp), "psxtrace-vblpos 2\n%s", vblpos);
+    snprintf(vp, sizeof(vp), "psxtrace-vblpos %d\n%s", version, vblpos);
     snprintf(vs, sizeof(vs), "psxtrace-vsync v3\n0 1 -1 %u %u 1600 1605 6 1 8001E89C\n", sample_vbl, sample_vbl);
     check(write_file(trace, ".loads", "psxtrace-loads v1\n0 1 12 1200 0 4 80010000 80 1 14 1400\n"), "write .loads");
     check(write_file(trace, ".vsync", vs), "write .vsync");
@@ -330,7 +334,7 @@ static uint32_t open_clock_read(const char* trace, const char* vblpos, uint32_t 
 static int run_sync_spin(void) {
     const char* trace = "psxtrace_schedule_test.sync-spin";
     cleanup(trace);
-    const uint32_t done = open_clock_read(trace,
+    const uint32_t done = open_clock_read(trace, 2,
         "0 1 13 irq 0x80000000 0x80000000 1 0x80001000 1 40 1300 - -\n"
         "1 1 14 irq 0x80000000 0x80000000 1 0x80001000 1 80 1390 - -\n"
         "2 1 15 irq 0x80000000 0x80000000 1 0x80001000 1 90 1500 - -\n"
@@ -338,7 +342,7 @@ static int run_sync_spin(void) {
     if (done != 15) printf("done VBLANK %u, expected 15\n", done);
     check(done == 15, "the charge ends at the last VBLANK inside the spin");
     uint32_t target = 0;
-    check(openpete_sched_vblpos_gate(0x80002000u, &target) == 1 && target == 16,
+    check(openpete_sched_vblpos_gate(0x80002000u, 0x80001234u, &target) == 1 && target == 16,
           "the VBLANK after the spin is due at its function's entry gate");
     check(!openpete_sched_failed(NULL), "the schedule stays live");
     cleanup(trace);
@@ -665,6 +669,73 @@ static int run_spu_transfer_case(const char* name) {
     return 64;
 }
 
+/** @brief Run the vblpos-store case and return its exit status.
+ *
+ * One row due at the second store of a word, or at its call target. With the
+ * column that says so, the first store and any load pass it by and the second
+ * store delivers it. A recording without that column means a load: no gate
+ * over the stores is asked for, a store passes, the second load delivers.
+ * @param old 1 for the recording without the column.
+ * @return 0 when every check passed, else 1. */
+static int run_vblpos_store(int old) {
+    const char* trace = old ? "psxtrace_schedule_test.vblpos-store-old" : "psxtrace_schedule_test.vblpos-store";
+    cleanup(trace);
+    open_clock_read(trace, old ? 2 : 3, old ? "0 1 15 irq 0x80000000 - 0 0x80002000 1 1 1500 0x8006E484 2 1600\n"
+                               : "0 1 15 irq 0x80000000 - 0 0x80002000 1 1 1500 0x8006E484 2 1600 store\n", 14);
+    check(openpete_sched_vblpos_words(1) == !old && openpete_sched_vblpos_words(0) == old, "the gate is asked for over the row's kind of access alone");
+    uint32_t target = 0;
+    check(openpete_sched_vblpos_word_gate(!old, 0x8006E484u, 0x80001234u, &target) == 0, "the first access finds no row due");
+    check(openpete_sched_vblpos_word_gate(old, 0x8006E484u, 0x80001234u, &target) == 0 && openpete_sched_vblpos_word_gate(old, 0x8006E484u, 0x80001234u, &target) == 0,
+          "the other kind of access is not counted");
+    check(openpete_sched_vblpos_word_gate(!old, 0x8006E488u, 0x80001234u, &target) == 0, "another word is not counted");
+    check(openpete_sched_vblpos_word_gate(!old, 0x0006E486u, 0x80001234u, &target) == 1 && target == 15, "the second access, of a byte of the word, delivers the row");
+    check(openpete_sched_vblpos_gate(0x80002000u, 0x80001234u, &target) == 0, "its call target finds it delivered");
+    openpete_sched_summary();   /* the digest of the one delivery, which the test's expression holds */
+    cleanup(trace);
+    printf("vblpos-store%s: %s\n", old ? "-old" : "", g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
+/** @brief Run one of the vblpos-columns cases and return its exit status.
+ *
+ * The first `.vblpos` file is sound and turns the replay on. Each of the
+ * others holds a row that is none of its version, or is of a version openpete
+ * does not know: the replay stays off, as it does without the file.
+ * @param i The case's number.
+ * @return 0 when the file was taken or refused as it should be, else 1. */
+static int run_vblpos_columns(size_t i) {
+    static const struct { const char* what; const char* text; } files[] = {
+        { "a sound row of each kind", "psxtrace-vblpos 3\n0 1 15 irq 0x1 - 0 0x2 1 1 1500 0x8006E484 2 1600 store\n"
+                                      "1 1 16 irq 0x1 - 0 0x2 1 1 1510 0x8006E484 2 1600 load\n2 1 17 irq 0x1 - 0 0x2 1 1 1520 - - 1600 -\n" },
+        { "a store without its version", "psxtrace-vblpos 2\n0 1 15 irq 0x1 - 0 0x2 1 1 1500 0x8006E484 2 1600 store\n" },
+        { "no access column", "psxtrace-vblpos 3\n0 1 15 irq 0x1 - 0 0x2 1 1 1500 0x8006E484 2 1600\n" },
+        { "a column more", "psxtrace-vblpos 3\n0 1 15 irq 0x1 - 0 0x2 1 1 1500 0x8006E484 2 1600 store 1\n" },
+        { "another access", "psxtrace-vblpos 3\n0 1 15 irq 0x1 - 0 0x2 1 1 1500 0x8006E484 2 1600 swap\n" },
+        { "an access without a word", "psxtrace-vblpos 3\n0 1 15 irq 0x1 - 0 0x2 1 1 1500 - - 1600 store\n" },
+        { "a word without its ordinal", "psxtrace-vblpos 3\n0 1 15 irq 0x1 - 0 0x2 1 1 1500 0x8006E484 - 1600 load\n" },
+        { "a cut row", "psxtrace-vblpos 2\n0 1 15 irq 0x1 - 0 0x2 1\n" },
+        { "a version to come", "psxtrace-vblpos 4\n0 1 15 irq 0x1 - 0 0x2 1 1 1500 - - 1600 -\n" },
+    };
+    char trace[64];
+    static const uint32_t stamps[2] = { 10, 20 };
+    check(i < sizeof(files) / sizeof(files[0]), "the case is there");
+    if (g_fail) return 1;
+    snprintf(trace, sizeof(trace), "psxtrace_schedule_test.vblpos-columns-%zu", i);
+    cleanup(trace);
+    check(write_file(trace, ".vsync", "psxtrace-vsync v3\n0 1 -1 14 14 1600 1605 6 1 8001E89C\n"), "write .vsync");
+    check(write_file(trace, ".vblpos", files[i].text), "write .vblpos");
+    check(write_file(trace, ".spuq", "psxtrace-spuq 1\n0 1 10 allkeys 80000000 80000000 1000 0 0\n"), "write .spuq");
+    static char clock_env[] = "OPENPETE_PSXTRACE_CLOCK_REPLAY=1";
+    putenv(clock_env);
+    openpete_sched_set_stamps(stamps, 2);
+    openpete_sched_open(trace);
+    const int sound = i == 0;
+    check(openpete_sched_clock_replay() == sound && openpete_sched_vblpos_words(0) == sound && openpete_sched_vblpos_words(1) == sound, files[i].what);
+    cleanup(trace);
+    printf("vblpos-columns-%zu: %s\n", i, g_fail ? "FAIL" : "PASS");
+    return g_fail;
+}
+
 /** @brief Run the vblpos-covered case and return its exit status.
  *
  * Under the clock replay the read's in-work VBLANK 13 is due at the 40th
@@ -676,13 +747,13 @@ static int run_spu_transfer_case(const char* name) {
 static int run_vblpos_covered(void) {
     const char* trace = "psxtrace_schedule_test.vblpos-covered";
     cleanup(trace);
-    const uint32_t done = open_clock_read(trace,
+    const uint32_t done = open_clock_read(trace, 2,
         "0 1 13 irq 0x80000000 0x80000000 1 0x80001000 1 40 1300 - -\n"
         "1 1 15 irq 0x80000000 0x80000000 1 0x80002000 1 1 1500 - -\n", 14);
     check(done == 14, "the charge ends at the sample");
     uint32_t target = 0;
-    check(openpete_sched_vblpos_gate(0x80001000u, &target) == 0, "the spin's first entry finds no row due");
-    const int hit = openpete_sched_vblpos_gate(0x80002000u, &target);
+    check(openpete_sched_vblpos_gate(0x80001000u, 0x80001234u, &target) == 0, "the spin's first entry finds no row due");
+    const int hit = openpete_sched_vblpos_gate(0x80002000u, 0x80001234u, &target);
     if (!hit || target != 15) printf("gate hit=%d target %u, expected 1 and 15\n", hit, target);
     check(hit == 1 && target == 15, "a row behind a covered row is delivered at its gate");
     cleanup(trace);
@@ -756,6 +827,8 @@ int main(int argc, char** argv) {
     if (strncmp(argv[1], "read-slip-", 10) == 0) return run_read_slip(argv[1]);
     if (strncmp(argv[1], "spu-transfer", 12) == 0) return run_spu_transfer_case(argv[1]);
     if (strcmp(argv[1], "vblpos-covered") == 0) return run_vblpos_covered();
+    if (strncmp(argv[1], "vblpos-columns-", 15) == 0) return run_vblpos_columns((size_t)strtoul(argv[1] + 15, NULL, 10));
+    if (strncmp(argv[1], "vblpos-store", 12) == 0) return run_vblpos_store(argv[1][12] != 0);
     if (strcmp(argv[1], "vblpos-missed") == 0) return run_vblpos_missed();
     fprintf(stderr, "psxtrace_schedule_test: unknown case %s\n", argv[1]);
     return 64;

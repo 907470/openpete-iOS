@@ -2,6 +2,8 @@
 """Whether the sidecars of a golden can be what a capture writes.
 
   sidecar_check.py GOLDEN      exit 0 when every sidecar is sound, else 2
+  sidecar_check.py --missing GOLDEN -- CAPTURE_ARGS
+                               name the sidecars those options record that are not there
 
 A golden is held to the bytes it was accepted with, so a capture that went
 wrong must not be accepted: golden_manifest.py runs this before it writes a
@@ -10,8 +12,10 @@ kind and ends in a whole line; its rows have the columns of their kind, are
 numbered without a gap, name a record and a tick not below the row before and
 no tick of 0, and are as many as its last line says. The trace's records are
 numbered without a gap, and its .gte holds one row for each. A .cdirq numbers
-its commands (C), interrupts (I) and reads (R) each for itself. The .cdctl
-dump is left out: openpete does not read it.
+its commands (C), interrupts (I) and reads (R) each for itself; the rows of a
+.cardwin are commands. A card image is 128 KB, and a .wav is as long as its
+header says and not silent. The .cdctl dump is left out: openpete does not
+read it.
 """
 import re
 import sys
@@ -51,7 +55,7 @@ FORMS = {
     "srand": ("dddx", 0, None, True, "calls"),
     "cdsync": ("ddddddxd", 0, 7, False, "calls"),
     "spuxfer": ("ddddddxd", 0, 7, False, "calls"),
-    "vblpos": ("dddwxXdXDDdXDD", 3, 10, True, "rows"),
+    "vblpos": ("dddwxXdXDDdXDDW", 4, 10, True, "rows"),
     "spuq": ("dddwxxd*", 0, 6, True, "rows"),
     "spureg": ("ddddwxxXd", 0, 8, True, "rows"),
     "padcmd": ("ddddx", 0, None, True, "commands"),
@@ -60,11 +64,31 @@ FORMS = {
     "card": ("dddd*", 0, None, True, "starts"),
     "mem": ("ddh", 0, None, True, "rows"),
     "evcb": ("ddxx", 0, None, True, "words"),
+    "movie": ("ddd", 0, None, True, "counts"),
     "watch": ("dddxxxd", 1, None, True, "writes"),
     "cdirq C": ("dddxxd*", 0, None, True, "commands"),
     "cdirq I": ("ddddd*", 0, None, True, "interrupts"),
     "cdirq R": ("dddxdx", 0, None, True, "reads"),
+    "cardwin C": ("ddddddd", 0, 6, True, "commands"),
 }
+# The kinds whose rows begin with a letter that names their form.
+LETTERED = {"cdirq": "CIR", "cardwin": "C"}
+
+
+# The file beside the golden that each option of a recipe's CAPTURE_ARGS makes.
+RECORDS = {"--cd-read-pc": "loads", "--vsync-pc": "vsync", "--srand-pc": "srand", "--watch-word": "watch", "--cd-irq": "cdirq", "--pad-cmds": "padcmd",
+           "--cdsync-pc": "cdsync", "--spuxfer-pc": "spuxfer", "--sio0-word": "sio0", "--card-active": "card", "--card-window": "cardwin",
+           "--event-table": "evcb", "--memory": "mem", "--rcnt2-pc": "rcnt2", "--vblpos": "vblpos", "--spuq": "spuq", "--spureg": "spureg"}
+# Those the recordings of the earlier reference lack though their recipes have the option: a new capture owes them, and its manifest
+# holds them from then on.
+RECORDS_NOW = {**RECORDS, "--bk2": "movie", "--card-export-end": "card1-end.mcd", "--spu-dump": "wav"}
+
+
+def missing(golden, capture_args, records=None):
+    """Return the paths of the files a capture of GOLDEN with CAPTURE_ARGS makes, by RECORDS or the table given, that are not there."""
+    records = RECORDS if records is None else records
+    owed = [f"{golden}.{kind}" for kind in ["gte", *dict.fromkeys(records[a] for a in capture_args if a in records)]]
+    return [path for path in owed if not Path(path).is_file()]
 
 
 def trace_problem(path):
@@ -94,8 +118,10 @@ def pattern(kind):
     return re.compile(" ".join(fixed) + tail + (r"(?: \S+)*" if more else ""))
 
 
-# How many fields a libspu call of each kind has, as the loader reads them.
-SPUQ_FIELDS = {"setkey": (9,), "keystatus": (8,), "allkeys": (8,), "voiceattr": (9, 22), "spuwrite": (10, 11)}
+# How many fields a libspu call of each kind has, as the loader reads them; a spuwrite names the voices that sound, of which there are 24.
+SPUQ_FIELDS = {"setkey": (9,), "keystatus": (8,), "allkeys": (8,), "voiceattr": (9, 22), "spuwrite": range(10, 10 + 24 + 1)}
+# How many fields a .vblpos row has, by the file's version (load_vblpos).
+VBLPOS_FIELDS = {"1": (10, 11), "2": (13, 14), "3": (15,)}
 CARD_STEPS = 65536   # SCHED_CARD_STEPS_MAX
 UNREAD = {
     "loads": lambda row, last: (row[8] == "-") != (row[-1] in ("pending", "reissued")) or row[8] == "-" and row[8:12] != ["-"] * 4,
@@ -105,6 +131,21 @@ UNREAD = {
     "spuq": lambda row, last: len(row) not in SPUQ_FIELDS.get(row[3], ()),
     "vsync": lambda row, last: int(row[5]) <= 0,
 }
+
+
+def positions_problem(lines, version, trailer):
+    """Return what is wrong with the .vblpos rows LINES as rows of VERSION, or None: their columns, and how many wait for a load or a store."""
+    accesses = {"load": 0, "store": 0, "-": 0}
+    for row in map(str.split, lines):
+        named, access = [x != "-" for x in row[11:13]], row[14] if version == "3" and len(row) == 15 else None
+        if len(row) not in VBLPOS_FIELDS.get(version, ()) or named and named[0] != named[1] or access is not None and (access not in accesses or named[0] != (access != "-")):
+            return f"row {' '.join(row)[:80]!r} is not one of version {version}"
+        accesses[access or ("load" if named and named[0] else "-")] += 1
+    for word, access in (("read_resolved", "load"), ("store_resolved", "store")):
+        said = re.search(rf"\b{word}=(\d+)", trailer)
+        if (said or accesses[access]) and (not said or int(said[1]) != accesses[access]):
+            return f"has {accesses[access]} rows at a {access}, its last line says {word}={said[1] if said else 'nothing'}"
+    return None
 
 
 def rows_problem(kind, lines, trailer):
@@ -150,11 +191,21 @@ def problem(path):
     rows = [line for line in lines if line and line[0] != "#"]
     if not rows:
         return "holds no row"
-    if kind != "cdirq":
-        return rows_problem(kind, rows, trailer)
-    if any(line[:2] not in ("C ", "I ", "R ") for line in rows):
-        return "holds a row that is no command, interrupt or read"
-    return next(filter(None, (rows_problem(f"cdirq {part}", [line[2:] for line in rows if line[0] == part], trailer) for part in "CIR")), None)
+    if kind not in LETTERED:
+        return rows_problem(kind, rows, trailer) or (kind == "vblpos" and positions_problem(rows, text.split(None, 2)[1], trailer)) or None
+    if any(line[0] not in LETTERED[kind] or line[1:2] != " " for line in rows):
+        return "holds a row of no form it has"
+    return next(filter(None, (rows_problem(f"{kind} {part}", [line[2:] for line in rows if line[0] == part], trailer) for part in LETTERED[kind])), None)
+
+
+def image_problem(path):
+    """Return what is wrong with the card image or the sound file at PATH, or None."""
+    data = path.read_bytes()
+    if path.suffix == ".mcd":
+        return None if len(data) == 128 * 1024 else f"is {len(data)} bytes long, a card holds {128 * 1024}"
+    if data[:4] != b"RIFF" or data[36:40] != b"data" or int.from_bytes(data[40:44], "little") != len(data) - 44:
+        return "is not as long as its header says"
+    return None if any(data[44:]) else "is silent"
 
 
 def problems(golden):
@@ -162,11 +213,16 @@ def problems(golden):
     golden = Path(golden)
     paths = [Path(f"{golden}.{kind}") for kind in dict.fromkeys(k.split()[0] for k in FORMS)]
     found = [(golden.name, trace_problem(golden))] + [(p.name, problem(p)) for p in paths if p.exists()]
+    images = [Path(f"{golden}{end}") for end in (".card1-end.mcd", ".wav")]
+    found += [(p.name, image_problem(p)) for p in images if p.exists()]
     return [f"{name}: {what}" for name, what in found if what]
 
 
 def main():
-    """Check the golden named on the command line and return the exit code."""
+    """Check the golden named on the command line, or name what it lacks, and return the exit code."""
+    if len(sys.argv) > 3 and sys.argv[1] == "--missing" and sys.argv[3] == "--":
+        print("\n".join(missing(sys.argv[2], sys.argv[4:])))
+        return 0
     if len(sys.argv) != 2 or not Path(sys.argv[1]).is_file():
         print("usage: sidecar_check.py GOLDEN", file=sys.stderr)
         return 2

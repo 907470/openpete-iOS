@@ -13,7 +13,7 @@
 # calibrate: the drive rate from the fitted seek-latency VBL) must pass on
 # the same golden; a failing control fails the row as an instrument fault.
 # Engagement: answers compared, nonzero. The golden is generated, never
-# committed (check_psx_oracle.sh captures it).
+# committed (scripts/capture_golden.sh makes it).
 #
 # Row xa/spyro-2: one headless boot run to --frame-limit 3973 under
 # OPENPETE_XA_LOG (the decoder's next LBA once per VBL) and no audio dump:

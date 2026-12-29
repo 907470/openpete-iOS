@@ -24,11 +24,12 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "tools")]
 import hostenv  # noqa: E402
+import oracle_goldens  # noqa: E402
 
 RECIPE = "games/spyro-1/reference-ares/oracle.conf"
-GOLDEN = ROOT / "tests/golden/spyro-1/ares/psxtrace-demo-20k.bin"
+GOLDEN = oracle_goldens.own_set("spyro-1", "psxtrace-demo-20k.bin")
 REGIONS = ("g_CDMaxReadTime", "g_CDReadTime", "g_CdMusic_head", "g_CdMusic_tail", "g_CdState", "g_DynMobys_pool",
            "g_Environment_g_Buffers", "g_LevelMobys_pool", "g_LoadStage", "g_NewCyclorama", "g_Sparx_moby", "g_Spu",
            "g_TitlescreenState", "level_tables", "libcd_CdLastCom")

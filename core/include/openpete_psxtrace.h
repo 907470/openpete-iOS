@@ -824,24 +824,30 @@ int  openpete_sched_clock_replay(void);
  * next row's target, every row sharing that point is consumed; a row whose
  * VBLANK the position has already reached is counted as covered.
  * @param addr Guest address of the function entered.
+ * @param ra The guest's return address there, for the digest of the deliveries.
  * @param target_out The reference VBLANK to charge to.
  * @return 1 with target_out set when a VBLANK is due here, else 0. */
-int  openpete_sched_vblpos_gate(uint32_t addr, uint32_t* target_out);
-/** @brief Report whether the clock replay holds `.vblpos` rows that end at a game load of a RAM word.
+int  openpete_sched_vblpos_gate(uint32_t addr, uint32_t ra, uint32_t* target_out);
+/** @brief Report whether the clock replay holds `.vblpos` rows that end at a game load, or a game store, of a RAM word.
  *
- * Latched at openpete_sched_open(); the read gate is installed only then.
+ * Latched at openpete_sched_open(); the word gate is installed over the
+ * loads or the stores only then. A golden recorded before stores were named
+ * has none of the second.
+ * @param store 1 to ask for stores, 0 for loads.
  * @return 1 when the replay is on and has such rows, else 0. */
-int  openpete_sched_vblpos_read_words(void);
-/** @brief Count one guest load at addr and return the in-work VBLANK due before it.
+int  openpete_sched_vblpos_words(int store);
+/** @brief Count one guest load or store at addr and return the in-work VBLANK due before it.
  *
- * A load of a RAM word no `read` row of the golden names returns 0 at
- * once. Otherwise the loads of the word since the record's anchor are
- * counted, and at the k-th load the current record's next `read` row for
- * that word is due; rows sharing the point are consumed together.
- * @param addr Guest address of the load.
+ * An access to a RAM word no such row of the golden names returns 0 at
+ * once. Otherwise the loads, or the stores, of the word since the record's
+ * anchor are counted, and at the k-th the current record's next row for
+ * that word and kind is due; rows sharing the point are consumed together.
+ * @param store 1 for a store, 0 for a load.
+ * @param addr Guest address of the access.
+ * @param ra The guest's return address there, for the digest of the deliveries.
  * @param target_out The reference VBLANK to charge to.
  * @return 1 with target_out set when a VBLANK is due here, else 0. */
-int  openpete_sched_vblpos_read_gate(uint32_t addr, uint32_t* target_out);
+int  openpete_sched_vblpos_word_gate(int store, uint32_t addr, uint32_t ra, uint32_t* target_out);
 /** @brief Consume the `.vblpos` rows whose entry openpete did not reach before an anchor or a wait.
  *
  * At an anchor (bound 0) the rows of every record before the current one

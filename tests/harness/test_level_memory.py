@@ -28,8 +28,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "tools")]
 import hostenv  # noqa: E402
+import oracle_goldens  # noqa: E402
 
 NAME = "psxtrace-demo-20k.bin"
 RECORD = 100
@@ -77,7 +78,7 @@ def main():
     binary = os.environ.get("OPENPETE_BIN", "build/linux-release/openpete")
     failed = 0
     red = re.compile(rf"FAIL verifier: .*: memory at frame={RECORD} ")
-    goldens = {game: ROOT / f"tests/golden/{game}/ares/{NAME}" for game in sys.argv[1:] or ("spyro-1", "spyro-2", "spyro-3")}
+    goldens = {game: oracle_goldens.own_set(game, NAME) for game in sys.argv[1:] or ("spyro-1", "spyro-2", "spyro-3")}
     # Before the first case: a skip never stands for a case that ran.
     for need in [ROOT / binary, *(Path(f"{golden}{side}") for golden in goldens.values() for side in ("", ".mem"))]:
         if not need.is_file():

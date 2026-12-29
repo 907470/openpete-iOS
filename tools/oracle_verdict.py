@@ -62,6 +62,8 @@ FIELDS = {
     "clock": (bool, "the clock row"),
     "load_windows": (bool, "regions may differ only inside the golden's load windows"),
     "schedule": (bool, "the golden carries the reference's schedule"),
+    "boot_waits": (int, "the waits its .vsync holds in record 0, whose counter owes no comparison"),
+    "memory": (bool, "the golden carries a hash of further RAM for each record"),
     "replay": (str, "FILE:ROW, the stored numbers of how this golden is replayed"),
     "windowed": (bool, "the windowed row"),
     "mods": (bool, "the caller gave the run mods: a forwarded --mods-dir"),
@@ -248,9 +250,7 @@ def check_exit(run):
 
 
 def check_records(run):
-    """Every record the run consumed was compared, none was passed over, and a full run consumed them all.
-
-    Where the golden has a hash of further RAM for each record, all of those were compared too and none differed."""
+    """Every record the run consumed was compared, none was passed over, and a full run consumed them all."""
     want = run.want["records"]
     if run.records < 0:
         return [fail("no summary line: the verifier did not report")]
@@ -276,11 +276,19 @@ def check_records(run):
         out.append(vacuous("no record was compared"))
     elif run.compared != run.records or run.left_out != [0, 0]:
         out.append(fail(f"of {run.records} records {run.compared} were compared, {run.left_out[0]} not compared and {run.left_out[1]} passed over"))
-    if re.search(r"psxtrace: schedule: memory: \d+ hashes", run.log):
-        row = run.last(r"psxtrace: schedule: memory: (\d+ records compared, \d+ differ)")
-        run.note(f"level memory: {row or 'no end line'}")
-        if row != f"{run.records} records compared, 0 differ":
-            out.append(fail(f"level memory: of {run.records} records {row or 'none is said to be compared'}"))
+    return out
+
+
+def check_level_memory(run):
+    """The golden's hash of further RAM was loaded for every record it holds, compared at every record the run consumed, and none differed."""
+    loaded = run.last(r"psxtrace: schedule: memory: (\d+) hashes over \d+ pieces of RAM, \d+ bytes")
+    row = run.last(r"psxtrace: schedule: memory: (\d+ records compared, \d+ differ)")
+    run.note(f"level memory: {row or 'no end line'}")
+    out = []
+    if loaded != str(run.want["records"]):
+        out.append(fail(f"level memory: the golden holds {run.want['records']} hashes, the run loaded {loaded or 'none'}"))
+    if row != f"{run.records} records compared, 0 differ":
+        out.append(fail(f"level memory: of {run.records} records {row or 'none is said to be compared'}"))
     return out
 
 
@@ -317,6 +325,9 @@ def check_gte(run):
         out.append(fail(f"gte: {rows} rows and {skipped} skipped do not make the {run.records - 1} intervals of the run"))
     if skipped:
         out.append(fail(f"gte: {skipped} intervals have no row in the golden's sidecar"))
+    # Both sides count the commands of the compared intervals: apart without a row that says where, a count is wrong.
+    if not mismatches and ops != ref_ops:
+        out.append(fail(f"gte: {ops} commands hashed, the golden has {ref_ops}, and no record differs"))
     if mismatches != len(re.findall(r"psxtrace: gte row: ", run.log)):
         out.append(fail(f"gte: {mismatches} mismatching record(s) and another number of rows"))
     return out
@@ -444,7 +455,8 @@ OWN_VSYNC = re.compile(r"schedule: own VSync: (\d+) of (\d+) waits compared, (\d
 def check_own_vsync(run):
     """openpete's own VSync, which the recorded waits and counts stand in for, would have waited as long and counted alike, wherever the recording answered.
 
-    What is owed a comparison is counted apart from what was compared, for each kind by itself.
+    What is owed a comparison is counted apart from what was compared, for each kind by itself, and the
+    returns owed are no fewer than the recording's waits that were answered from record 1 on.
     A run ends where it yields to the host, which can be while the VBLANKs up to an answer are charged:
     that one answer never reached the game. A run that came to the golden's end did not end there."""
     row = run.last(r"psxtrace: (schedule: own VSync: .*)")
@@ -453,6 +465,8 @@ def check_own_vsync(run):
         return [fail(f"schedule: no whole line compares openpete's own waits and counter: {row or 'there is none'}")]
     waits, answered, longer, returns, returned, queries, queried, off, flying = map(int, m.groups())
     out = []
+    if returned < answered - run.want["boot_waits"]:
+        out.append(fail(f"schedule: {returned} wait returns are owed a comparison; {answered} waits were answered, {run.want['boot_waits']} of them in record 0"))
     if flying:
         if flying > 1 or run.reason == "psxtrace-eof" or sorted((returned - returns, queried - queries)) != [0, 1]:
             out.append(fail(f"schedule: {flying} answer(s) of the recording in flight at the end of a run that ended for {run.reason or 'no reason'}"))
@@ -804,6 +818,8 @@ def check_delivery(run):
 def check_staging(run):
     """The pad the game was shown was the one the log has for it, on every tick checked."""
     row = run.last(r"input-log: (slot-0 staging: \d+ check\(s\), \d+ mismatch\(es\), .*)")
+    if re.match(r"slot-0 staging: 0 check", row):
+        return [vacuous(row)]
     return [] if re.match(r"slot-0 staging: \d+ check\(s\), 0 mismatch", row) else [fail(row or "no line says how the pad was staged")]
 
 
@@ -834,6 +850,7 @@ def check_sums(run):
 ENGAGED = {
     "schedule": r"psxtrace: schedule: \d+ waited VSync rows and",
     "scan-watch": r"\[s3-scan\] watch: ",
+    "level-memory": r"psxtrace: schedule: memory: \d+ hashes",
     "gte": r"psxtrace: gte: records=",
     "tolerated": r"ratchet: key=.+ armed=1",
     "clock": r"clock: vblpos delivered=[1-9]",
@@ -875,6 +892,7 @@ CHECKS = (
     ("load-windows", lambda want, complete: want["load_windows"], check_load_windows),
     ("schedule", lambda want, complete: want["schedule"] and complete, check_schedule),
     ("own-vsync", lambda want, complete: want["schedule"], check_own_vsync),
+    ("level-memory", lambda want, complete: want["memory"], check_level_memory),
     ("regions", lambda want, complete: complete, check_regions),
     ("music", lambda want, complete: True, check_music),
     ("antipiracy", lambda want, complete: True, check_antipiracy),

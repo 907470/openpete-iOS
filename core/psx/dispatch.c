@@ -647,11 +647,12 @@ int  openpete_psxtrace_gate_host_active(void) { return s_gate_depth > 0; }
  * psyq_sched_clock_gate.
  * @param cpu Guest CPU state.
  * @param addr Guest address of the function entered. */
-/* The clock replay's read gate: while the golden holds `.vblpos` rows that
+/* The clock replay's word gate: while the golden holds `.vblpos` rows that
  * end at a game load of a RAM word, the guest's loads run through these
- * wrappers, which pass each load outside a host-initiated call to
- * psyq_sched_clock_read_gate before the load reads memory. Installed once,
- * at the first counted gate hit; never installed off the clock replay. */
+ * wrappers, and while it holds rows that end at a store, the guest's stores
+ * do; each access outside a host-initiated call goes to
+ * psyq_sched_clock_word_gate before it reaches memory. Installed once, at
+ * the first counted gate hit; never installed off the clock replay. */
 static CPUState* s_rg_cpu = NULL;
 static int       s_rg_state = 0;   /* 0 undecided, 1 installed, -1 not needed */
 static uint32_t (*s_rg_read_word)(uint32_t);
@@ -659,14 +660,33 @@ static uint16_t (*s_rg_read_half)(uint32_t);
 static uint8_t  (*s_rg_read_byte)(uint32_t);
 static uint32_t (*s_rg_lwl)(uint32_t, uint32_t);
 static uint32_t (*s_rg_lwr)(uint32_t, uint32_t);
+/* The stores the wrappers go over. */
+typedef struct {
+    void (*write_word)(uint32_t, uint32_t);
+    void (*write_half)(uint32_t, uint16_t);
+    void (*write_byte)(uint32_t, uint8_t);
+    void (*swl)(uint32_t, uint32_t);
+    void (*swr)(uint32_t, uint32_t);
+} rg_stores_t;
+static rg_stores_t s_rg_stores OP_GUARDED_BY(sim);
 
-/** @brief Pass one guest load to the clock replay's read gate unless it is inside a host-initiated call.
- * @param addr Guest address of the load. */
-static void read_gate(uint32_t addr) {
-    if (s_gate_depth) return;
-    extern void psyq_sched_clock_read_gate(CPUState* cpu, uint32_t addr) __attribute__((weak));
-    if (psyq_sched_clock_read_gate) psyq_sched_clock_read_gate(s_rg_cpu, addr);
+/** @brief Return the stores the word gate's wrappers go over; the guest's stores run on the sim thread alone, which is checked here.
+ * @return They. */
+static rg_stores_t* rg_stores(void) {
+    OP_ROLE_ASSERT(sim);
+    return &s_rg_stores;
 }
+
+/** @brief Pass one guest access to the clock replay's word gate unless it is inside a host-initiated call.
+ * @param store 1 for a store, 0 for a load.
+ * @param addr Guest address of the access. */
+static void word_gate(int store, uint32_t addr) {
+    if (s_gate_depth) return;
+    extern void psyq_sched_clock_word_gate(CPUState* cpu, int store, uint32_t addr) __attribute__((weak));
+    if (psyq_sched_clock_word_gate) psyq_sched_clock_word_gate(s_rg_cpu, store, addr);
+}
+/** @brief Pass one guest load to the word gate. @param addr Guest address of the load. */
+static void read_gate(uint32_t addr) { word_gate(0, addr); }
 /** @brief Read gate, then the word load it wraps. @param addr Guest address. @return The word. */
 static uint32_t rg_read_word(uint32_t addr) { read_gate(addr); return s_rg_read_word(addr); }
 /** @brief Read gate, then the halfword load it wraps. @param addr Guest address. @return The halfword. */
@@ -678,12 +698,41 @@ static uint32_t rg_lwl(uint32_t addr, uint32_t rt) { read_gate(addr); return s_r
 /** @brief Read gate, then the `lwr` it wraps. @param addr Guest address. @param rt Register value. @return The merged value. */
 static uint32_t rg_lwr(uint32_t addr, uint32_t rt) { read_gate(addr); return s_rg_lwr(addr, rt); }
 
-/** @brief Install the read gate's wrappers over cpu's load functions when the clock replay has `read` rows; decided once.
+/** @brief Word gate, then the word store it wraps. @param addr Guest address. @param value The word. */
+static void rg_write_word(uint32_t addr, uint32_t value) { word_gate(1, addr); rg_stores()->write_word(addr, value); }
+/** @brief Word gate, then the halfword store it wraps. @param addr Guest address. @param value The halfword. */
+static void rg_write_half(uint32_t addr, uint16_t value) { word_gate(1, addr); rg_stores()->write_half(addr, value); }
+/** @brief Word gate, then the byte store it wraps. @param addr Guest address. @param value The byte. */
+static void rg_write_byte(uint32_t addr, uint8_t value) { word_gate(1, addr); rg_stores()->write_byte(addr, value); }
+/** @brief Word gate, then the `swl` it wraps. @param addr Guest address. @param rt Register value. */
+static void rg_swl(uint32_t addr, uint32_t rt) { word_gate(1, addr); rg_stores()->swl(addr, rt); }
+/** @brief Word gate, then the `swr` it wraps. @param addr Guest address. @param rt Register value. */
+static void rg_swr(uint32_t addr, uint32_t rt) { word_gate(1, addr); rg_stores()->swr(addr, rt); }
+
+/** @brief Install the word gate's wrappers over cpu's store functions.
  * @param cpu Guest CPU state. */
-static void read_gate_install(CPUState* cpu) {
-    if (!openpete_sched_vblpos_read_words()) { s_rg_state = -1; return; }
-    s_rg_state = 1;
+static void store_gate_install(CPUState* cpu) {
+    rg_stores_t* const under = rg_stores();
+    under->write_word = cpu->write_word;
+    cpu->write_word = rg_write_word;
+    under->write_half = cpu->write_half;
+    cpu->write_half = rg_write_half;
+    under->write_byte = cpu->write_byte;
+    cpu->write_byte = rg_write_byte;
+    under->swl = cpu->swl;
+    cpu->swl = rg_swl;
+    under->swr = cpu->swr;
+    cpu->swr = rg_swr;
+}
+
+/** @brief Install the word gate's wrappers over cpu's loads, its stores or both, as the clock replay has rows that name them; decided once.
+ * @param cpu Guest CPU state. */
+static void word_gate_install(CPUState* cpu) {
+    const int loads = openpete_sched_vblpos_words(0), stores = openpete_sched_vblpos_words(1);
+    s_rg_state = loads || stores ? 1 : -1;
     s_rg_cpu = cpu;
+    if (stores) store_gate_install(cpu);
+    if (!loads) return;
     s_rg_read_word = cpu->read_word; cpu->read_word = rg_read_word;
     s_rg_read_half = cpu->read_half; cpu->read_half = rg_read_half;
     s_rg_read_byte = cpu->read_byte; cpu->read_byte = rg_read_byte;
@@ -695,13 +744,13 @@ static void read_gate_install(CPUState* cpu) {
  *
  * Skipped for the re-entry a re-dispatch makes, inside a nested gate, and
  * off clock replay. The first counted entry installs the guest load
- * wrappers that let a delivery land at a read target instead of an entry.
+ * and store wrappers that let a delivery land at a word instead of an entry.
  * @param cpu Guest CPU state.
  * @param addr Guest address of the function entered. */
 static void gate_clock(CPUState* cpu, uint32_t addr) {
     if (addr == s_gate_redispatch) { s_gate_redispatch = 0; return; }
     if (s_gate_depth || !openpete_sched_clock_replay()) return;
-    if (!s_rg_state) read_gate_install(cpu);
+    if (!s_rg_state) word_gate_install(cpu);
     extern void psyq_sched_clock_gate(CPUState* cpu, uint32_t addr) __attribute__((weak));
     if (psyq_sched_clock_gate) psyq_sched_clock_gate(cpu, addr);
 }

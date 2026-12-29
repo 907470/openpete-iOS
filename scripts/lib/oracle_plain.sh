@@ -38,6 +38,8 @@ _constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$
     python3 -c 'import json, sys; print(json.dumps(dict(l.rstrip("\n").split("\t", 1) for l in sys.stdin)))')"
 _lines() { python3 -c 'import json, sys; print(json.dumps([l for l in sys.stdin.read().split("\n") if l]))'; }
 _schedule=0; [[ -f "$_golden.vsync" ]] && _schedule=1
+_boot_waits=0; [[ ! -f "$_golden.vsync" ]] || _boot_waits="$(awk '$1 ~ /^[0-9]+$/ && $2 == 0 && $3 >= 0 { n++ } END { print n + 0 }' "$_golden.vsync")"
+_memory=0; [[ -f "$_golden.mem" ]] && _memory=1
 _replay="$(python3 tools/oracle_goldens.py name "$_game" "$_golden")"
 _dir="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-plain.XXXXXX")"
 trap 'rm -rf "${_dir:?}"' EXIT
@@ -45,7 +47,7 @@ python3 tools/oracle_verdict.py expect "$_dir/expect.json" \
     game="$_game" golden="$_golden" opened="$(op_program_path "$_program" "$_golden")" golden_build="$(python3 -m tools.psxtrace_format info "$_golden" | sed -n 's/^scm_hash=//p')" \
     reference="$REFERENCE" reference_id="$REF_ID" records="${FRAMES:-20000}" truncate=0 reach=0 exit_code="$_code" \
     binary="$(sha256sum < "$_program" | cut -c1-64)" module="$MODULE" module_ran="$MODULE_RAN" disc="$(python3 tools/oracle_goldens.py disc "$DISC")" \
-    gte=0 tolerated=- clock=0 replay="${REPLAY:-games/$_game/manifest/replay.txt}:${_replay#"$_game"/} stock" load_windows=0 schedule="$_schedule" \
+    gte=0 tolerated=- clock=0 replay="${REPLAY:-games/$_game/manifest/replay.txt}:${_replay#"$_game"/} stock" load_windows=0 schedule="$_schedule" boot_waits="$_boot_waits" memory="$_memory" \
     windowed=0 mods=0 ram_guard=0 reextract=0 native_feed=0 terrain_cache=0 sector_filled=- runahead=0 scan_watch=0 ident_audit=0 card_left=- card_reference=- \
     music_rt_cleared_min="${MODE_RT_CLEARED_MIN:--1}" music_rt_clear_max="${READS_RT_CLEAR_MAX:--1}" \
     constant_regions="$_constants" constant_reason="${CONSTANT_REGIONS_REASON:--}" \

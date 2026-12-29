@@ -358,9 +358,12 @@ form_game() {
         say "setup_reference: $((SECONDS - t0)) s"
         t0=$SECONDS
         CTR_ENV+=(-e "OPENPETE_BIN=$exe" -e "OPENPETE_DISC=$CUE")
-        # A fresh checkout can record only the goldens of the reference it builds.
-        local recipe="games/$game/reference-ares/oracle.conf"
-        # Nothing may be absent here: the reference was built above.
+        # A fresh checkout has no golden, and can record only those of the reference it builds.
+        local recipe="games/$game/reference-ares/oracle.conf" golden
+        # shellcheck disable=SC1090
+        golden="$(source "$recipe" && echo "$GOLDEN")"
+        [[ -f "$golden" ]] || in_image "$DEV_IMAGE" none "scripts/capture_golden.sh --game $game --recipe $recipe" || fail "capture $game"
+        # Nothing may be absent here: the reference and its golden were made above.
         CTR_ENV+=(-e OPENPETE_ORACLE_REQUIRE=1)
         local gate="tests/harness/check_psx_oracle.sh" said=PASS
         [[ -n "$truncate" ]] && gate="scripts/lib/oracle_call.sh $truncate" said="TRUNCATED at $truncate VBLs, no difference"
