@@ -286,7 +286,8 @@ int openpete_memcard_spec_pending(void);
  * owed: the next write that changes a save stores it first, or is refused.
  * An in-memory restore (runahead, rewind) is not such a load: a rolled back
  * tick writes no card, and rewind keeps no point older than the last
- * committed card write. */
+ * committed card write. Frames lost at an adoption before the load refuse
+ * nothing after it. */
 void openpete_memcard_state_loaded(void);
 
 /** @brief Store a slot's card as openpete_memcard_state_loaded does, before a state is loaded over it.
@@ -351,7 +352,12 @@ int openpete_memcard_image_restore(int slot, const uint8_t* src, size_t n);
 /** @brief Runahead rolled back its led ticks: restore each slot a speculative flush marked from its persisted image and discard the speculative save-record queue. */
 void openpete_memcard_spec_rollback(void);
 
-/** @brief Runahead adopted its led ticks: flush each marked slot and commit the speculative save-record queue, dropped when a flush fails. */
+/** @brief Runahead adopted its led ticks: flush each marked slot and commit the speculative save-record queue, dropped when a flush fails.
+ *
+ * The game has been told that these writes landed. When a flush fails, a
+ * notification tells the player that the save is lost, the next frame of that
+ * save is refused, and after a lost directory frame every record frame, until
+ * the game has written that directory frame or read it from the card. */
 void openpete_memcard_spec_adopt(void);
 struct CPUState;
 /** @brief Run one vblank interrupt of the BIOS card driver.

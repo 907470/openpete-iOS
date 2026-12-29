@@ -27,6 +27,7 @@
 #include "openpete_paths.h"
 #include "openpete_mods.h" /* openpete_mods_modset_tag - save safety */
 #include "openpete_modsave.h"
+#include "openpete_osd.h"
 
 extern int openpete_speculative; /* openpete_fiber.h - runahead lookahead */
 extern unsigned openpete_frame;  /* openpete_fiber.h - the VBL frame counter */
@@ -84,11 +85,10 @@ extern unsigned openpete_frame;  /* openpete_fiber.h - the VBL frame counter */
 static uint8_t s_card[2][MC_CARD_SIZE];
 static uint8_t s_disk[2][MC_CARD_SIZE];        /* the image as last persisted */
 /* Writes to the slot are refused: its file is a headered image loaded
- * read-only (s_readonly), no card path resolved (s_mem_only), or a write
- * to its file failed earlier in the session (s_write_failed). */
+ * read-only (s_readonly), or no card path resolved (s_mem_only). */
 static int     s_readonly[2];
 static int     s_mem_only[2];
-static int     s_write_failed[2];
+static int     s_write_failed[2];              /* the last write to the file failed, and that is logged */
 static int     s_refuse_warned[2];
 static int     s_present[2]      = { 1, 1 };   /* both cards inserted by default */
 static int     s_loaded[2]       = { 0, 0 };
@@ -345,7 +345,7 @@ static void mc_modset_on_write(int slot) {
  * @return 1 when the slot's image is read-only or memory-only, else 0. */
 static int mc_write_refused(int slot)
 {
-    if (!s_readonly[slot] && !s_mem_only[slot] && !s_write_failed[slot]) return 0;
+    if (!s_readonly[slot] && !s_mem_only[slot]) return 0;
     if (!s_refuse_warned[slot]) {
         s_refuse_warned[slot] = 1;
         OPL_ERROR_F("memcard", "card %d: save refused - %s %s", slot,
@@ -357,18 +357,17 @@ static int mc_write_refused(int slot)
     return 1;
 }
 
-/** @brief Mark the slot as failing writes after a write to its file failed, logging it once.
+/** @brief Log that a write to the slot's file failed, once until a write succeeds.
  *
- * Every later write is refused without touching the file and reports a
- * card error to the game, as a card that fails its writes does, so a game
- * that retries the write does not repeat the file I/O and its log lines.
+ * The next write goes to the file again: a full disk is freed, a file
+ * another program held is let go.
  * @param slot Card slot, 0 or 1. */
 static void mc_mark_write_failed(int slot)
 {
+    if (s_write_failed[slot]) return;
     s_write_failed[slot] = 1;
-    s_refuse_warned[slot] = 1;
     OPL_ERROR_F("memcard", "card %d: writing %s failed; the card reports a write "
-                "error to the game for the rest of the session %s", slot, s_path[slot],
+                "error to the game, and the next save tries again %s", slot, s_path[slot],
                 openpete_error_ref(OP_E_CARD_WRITE));
 }
 
@@ -414,7 +413,17 @@ static struct {
     int      spec_end[2];                 /* MC_SPEC_END_*: a boundary on the speculative ticks */
     uint8_t  spec_card[2][MC_CARD_SIZE];  /* the image at the latest of them */
     int      unreadable;                  /* the last re-read found a file it could not read */
+    unsigned hole[2];                     /* MC_HOLE_*: frames the game was told had landed, and did not */
+    unsigned hole_kept[2];                /* hole as the last committed tick left it, for a rollback */
 } s_mg;
+
+/* Bits 0 to 15 of a slot's hole: the header and directory frames that were
+ * lost, until the game writes the frame or reads it from the card again. The
+ * bit above them: frames of the running save were lost. */
+#define MC_HOLE_DIR_FRAMES 16
+#define MC_HOLE_SAVE       (1u << MC_HOLE_DIR_FRAMES)
+/* How long the notice of a lost save stands, in milliseconds. */
+#define MC_LOST_NOTICE_MS 10000u
 
 /* What the running save's backups came to: a shared one was made, which is
  * the only one of the save, however often another program's writes fall
@@ -701,8 +710,7 @@ static int mc_flush_speculative(int slot, int frame)
 
 /** @brief Replace the slot's file with its card image atomically, the card lock already held.
  *
- * On a failed write the slot is marked failing and s_card is restored from
- * s_disk.
+ * On a failed write s_card is restored from s_disk.
  * @param slot Card slot, 0 or 1.
  * @return 0 when the image is on disk, -1 when the write failed. */
 static int mc_write_image(int slot)
@@ -713,6 +721,7 @@ static int mc_write_image(int slot)
         return -1;
     }
     memcpy(s_disk[slot], s_card[slot], MC_CARD_SIZE);
+    s_write_failed[slot] = 0;
     s_commit_epoch++;
     mc_modset_on_write(slot);
     return 0;
@@ -779,9 +788,50 @@ static int mc_write_frame(int slot, int frame)
     if (op_file_write_at(s_path[slot], (long)at, s_card[slot] + at, MC_SECTOR_SIZE) != 0)
         return mc_write_image(slot);
     memcpy(s_disk[slot] + at, s_card[slot] + at, MC_SECTOR_SIZE);
+    s_write_failed[slot] = 0;
     s_commit_epoch++;
     mc_modset_on_write(slot);
     return 0;
+}
+
+/** @brief Set a slot's hole, for good on a committed tick and until the rollback or the adoption on a speculative one.
+ * @param slot Card slot, 0 or 1.
+ * @param hole MC_HOLE_* bits. */
+static void mc_hole_set(int slot, unsigned hole)
+{
+    s_mg.hole[slot] = hole;
+    if (!openpete_speculative) s_mg.hole_kept[slot] = hole;
+}
+
+/** @brief Note that the game's copy of a frame equals the card's: it wrote the frame, or read it.
+ *
+ * A failed adoption has put the persisted frames back into s_card, so a read
+ * after it gives the game the entry the card really holds.
+ * @param slot Card slot, 0 or 1.
+ * @param frame Frame number, 0 to 1023. */
+static void mc_hole_frame_known(int slot, int frame)
+{
+    if (frame < MC_HOLE_DIR_FRAMES) mc_hole_set(slot, s_mg.hole[slot] & ~(1u << frame));
+}
+
+/** @brief Report whether a frame has to be refused because frames before it were lost.
+ *
+ * The game was told that frames written on speculative ticks had landed. When
+ * their adoption fails, the frames after them would complete a save with a
+ * hole. One refused frame makes the game write the whole record again. A lost
+ * directory frame outlasts the save: the kernel finds the file in its cached
+ * directory, and a record written to it would lie in blocks the card holds as
+ * free. Every record frame is refused until the two directories agree.
+ * @param slot Card slot, 0 or 1.
+ * @param frame Frame number, 0 to 1023.
+ * @return 1 when the frame is refused, else 0. */
+static int mc_after_hole(int slot, int frame)
+{
+    const unsigned hole = s_mg.hole[slot];
+    if (!hole || frame == MC_TEST_FRAME) return 0;
+    if (!(hole & MC_HOLE_SAVE)) return frame >= MC_BLOCK_SIZE / MC_SECTOR_SIZE;
+    mc_hole_set(slot, hole & ~MC_HOLE_SAVE);
+    return 1;
 }
 
 /** @brief Write one 128-byte frame of the slot's card image in place under the card lock and apply the modset tag rule for a write.
@@ -805,7 +855,7 @@ static int mc_flush_frame(int slot, int frame)
     intptr_t lk = 0;
     int locked = 0;
     int rc = -1;
-    if (mc_write_refused(slot)) {
+    if (mc_write_refused(slot) || mc_after_hole(slot, frame)) {
         /* rc stays -1 */
     } else if (openpete_speculative) {
         rc = mc_flush_speculative(slot, frame);
@@ -816,6 +866,7 @@ static int mc_flush_frame(int slot, int frame)
         if (locked) openpete_paths_unlock(lk);
     }
     if (rc != 0) memcpy(s_card[slot] + at, s_disk[slot] + at, MC_SECTOR_SIZE);
+    else mc_hole_frame_known(slot, frame);
     return rc;
 }
 
@@ -1442,6 +1493,7 @@ int openpete_memcard_read_frame(int chan, int frame, void* dst_host)
     mc_fault_edit(slot);
     memcpy(dst_host, s_card[slot] + (size_t)frame * MC_SECTOR_SIZE,
            MC_SECTOR_SIZE);
+    mc_hole_frame_known(slot, frame);
     return 0;
 }
 
@@ -1497,7 +1549,10 @@ void openpete_memcard_spec_rollback(void)
         if (s_spec_dirty[slot]) memcpy(s_card[slot], s_disk[slot], MC_CARD_SIZE);
         s_spec_dirty[slot] = 0;
         s_mg.spec_end[slot] = MC_SPEC_END_NONE;
-        if (s_spec_provisioned[slot] && mc_flush(slot) == 0) s_spec_provisioned[slot] = 0;
+        s_mg.hole[slot] = s_mg.hole_kept[slot];
+        /* A file that cannot be made now is made by the game's first save. */
+        if (s_spec_provisioned[slot]) (void)mc_flush(slot);
+        s_spec_provisioned[slot] = 0;
     }
     openpete_modsave_spec_discard();
 }
@@ -1519,20 +1574,50 @@ static void mc_spec_boundary_adopt(int slot, int landed)
         openpete_card_backup_save_begin(&s_mg.save[slot], s_path[slot], s_mg.spec_card[slot]);
 }
 
+/** @brief Name the frames of adopted speculative ticks that the file does not hold yet.
+ *
+ * The test frame is left out: the card check writes it, and no save needs it.
+ * @param slot Card slot, 0 or 1.
+ * @return MC_HOLE_* bits, 0 when the ticks changed nothing. */
+static unsigned mc_spec_changed(int slot)
+{
+    unsigned hole = 0;
+    for (int f = 0; f < MC_CARD_SIZE / MC_SECTOR_SIZE; f++) {
+        const size_t at = (size_t)f * MC_SECTOR_SIZE;
+        if (f == MC_TEST_FRAME || memcmp(s_card[slot] + at, s_disk[slot] + at, MC_SECTOR_SIZE) == 0) continue;
+        hole |= MC_HOLE_SAVE | (f < MC_HOLE_DIR_FRAMES ? 1u << f : 0u);
+    }
+    return hole;
+}
+
+/** @brief Tell the player that a save the game took for written is not on the card.
+ * @param slot Card slot, 0 or 1. */
+static void mc_notify_lost(int slot)
+{
+    char key[24];
+    snprintf(key, sizeof key, "memcard.lost.%d", slot);
+    openpete_osd_notify("host", key, MC_LOST_NOTICE_MS, "CARD %d: SAVE LOST, SAVE AGAIN", slot + 1);
+}
+
 void openpete_memcard_spec_adopt(void)
 {
     int landed[2] = { 1, 1 };
     /* OPENPETE_MEMCARD_FAULT_ADOPT_FLUSH=1 fails every adoption flush. */
     const char* fault = op_envrow_get("OPENPETE_MEMCARD_FAULT_ADOPT_FLUSH");
     for (int slot = 0; slot < 2; slot++) {
+        const int frames = s_spec_dirty[slot] & MC_SPEC_FRAME;
+        const unsigned changed = s_spec_dirty[slot] ? mc_spec_changed(slot) : 0u;
         if (s_spec_dirty[slot] && fault && *fault == '1') {
             memcpy(s_card[slot], s_disk[slot], MC_CARD_SIZE);
             landed[slot] = 0;
         } else if (s_spec_dirty[slot] || s_spec_provisioned[slot]) {
-            if (s_spec_dirty[slot] & MC_SPEC_FRAME)
+            if (frames)
                 openpete_card_backup_save_begin(&s_mg.save[slot], s_path[slot], s_disk[slot]);
             landed[slot] = mc_flush(slot) == 0;
         }
+        const unsigned lost = landed[slot] ? 0u : changed;
+        mc_hole_set(slot, s_mg.hole[slot] | (frames ? lost : 0u));
+        if (lost) mc_notify_lost(slot);
         s_spec_dirty[slot] = 0;
         s_spec_provisioned[slot] = 0;
     }
@@ -1560,6 +1645,7 @@ static int mc_load_stores(int slot)
 void openpete_memcard_state_loaded(void)
 {
     for (int slot = 0; slot < 2; slot++) {
+        mc_hole_set(slot, 0u);
         if (!mc_load_stores(slot)) continue;
         s_mg.load_owed[slot] = 1;
         (void)mc_backup_file(slot, MC_ALL_BLOCKS);
@@ -1596,6 +1682,7 @@ void openpete_memcard_save_boundary(int chan)
 {
     const int slot = mc_chan_slot(chan);
     if (!s_loaded[slot]) return;
+    mc_hole_set(slot, s_mg.hole[slot] & ~MC_HOLE_SAVE);
     if (!openpete_speculative) {
         (void)mc_save_over(slot);
         return;
@@ -1628,6 +1715,7 @@ int openpete_memcard_image_restore(int slot, const uint8_t* src, size_t n)
     s_mg.foreign[slot] = 0;
     s_mg.save_notes[slot] = 0;
     s_mg.spec_end[slot] = MC_SPEC_END_NONE;
+    mc_hole_set(slot, 0u);
     openpete_card_backup_save_end(&s_mg.save[slot]);
     OPL_INFO_F("memcard", "card %d: image restored to %s%s", slot, s_path[slot],
                s_loaded[slot] ? "" : " (loaded on first access)");
