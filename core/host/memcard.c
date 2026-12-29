@@ -1389,11 +1389,12 @@ int openpete_memcard_create(int chan, const char* name, int blocks)
     if (blocks < 1) blocks = 1;
     if (mc_find_file(slot, name) >= 0) return MC_ERR_ALREADY_EXIST;
 
-    /* Gather `blocks` free blocks. */
+    /* Gather `blocks` free blocks: never used (0xA0), or of a deleted file
+     * (0xA1 to 0xA3), which the kernel's file creation takes as well. */
     int chain[15], n = 0;
     for (int blk = 1; blk <= 15 && n < blocks; blk++) {
         uint32_t st = mc_frame_state(mc_dir_frame(slot, blk));
-        if (st == 0xA0 || st == 0x00) chain[n++] = blk;
+        if ((st & 0xF0u) == 0xA0 || st == 0x00) chain[n++] = blk;
     }
     if (n < blocks) return MC_ERR_BLOCK_FULL;
     openpete_memcard_save_boundary(chan);

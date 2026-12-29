@@ -26,6 +26,8 @@
  *           renamed to <name>.bad-1 with their bytes intact and a fresh
  *           card is provisioned; the .vmp is loaded read-only, never
  *           rewritten, and a save to it is refused with McErrCardInvalid.
+ *   deleted a card whose free blocks all held deleted files takes a new
+ *           file; a card full of files refuses it as full.
  *   frames  64 BIOS frame writes (one 8 KiB block); the card file must
  *           keep its inode (written in place) and hold the new frames.
  *           Run alone (`memcard_test DIR frames`) under strace to count
@@ -429,6 +431,26 @@ static int put_dir_frame(int blk, int state) {
     de[8] = 0xFF; de[9] = 0xFF;
     for (int i = 0; i < 127; i++) de[127] ^= de[i];
     return openpete_memcard_write_frame(0, blk, de);
+}
+
+/** @brief A new file goes into blocks of deleted files and never into a block in use.
+ * @return 0 when both hold. */
+static int case_deleted(void) {
+    char dir[600];
+    fresh_dir(dir, sizeof dir);
+    if (seed_card() != 0) return fail("deleted: seeding the card failed");
+    /* Block 1 holds TESTFILE, 2 to 14 deleted files of each kind of block, 15 a file in use. */
+    for (int blk = 2; blk <= 15; blk++)
+        if (put_dir_frame(blk, blk == 15 ? 0x51 : 0xA1 + blk % 3) != 0) return fail("deleted: a frame was refused");
+    const int full = openpete_memcard_create(0x00, "TOOLARGE", 14);
+    const int made = openpete_memcard_create(0x00, "NEWFILE", 13);
+    const int wrote = save_fill("NEWFILE", 0x44);
+    unsigned char used[128];
+    openpete_memcard_read_frame(0, 15, used);
+    const int again = openpete_memcard_create(0x00, "ONEMORE", 1);
+    printf("deleted: 14 blocks=%d, 13 blocks=%d write=%d, one more=%d, block in use=0x%02x\n", full, made, wrote, again, used[0]);
+    return full == 7 && made == 0 && wrote == 0 && again == 7 && used[0] == 0x51 && first_byte("TESTFILE") == 0x11 &&
+           first_byte("NEWFILE") == 0x44 ? 0 : fail("deleted: the blocks of deleted files do not count as free, or a file was overwritten");
 }
 
 /** @brief Two instances on one card: different files and frames merge, the same file or frame refuses then retries, a held lock refuses without poisoning.
@@ -1748,6 +1770,7 @@ int main(int argc, char** argv) {
     rc |= run_case(bad_unknown);
     rc |= run_case(bad_vmp);
     rc |= run_case(bad_dexdrive);
+    rc |= run_case(case_deleted);
     rc |= run_case(case_frames);
     rc |= run_case(case_folder);
     rc |= run_case(case_folder_as_card);
