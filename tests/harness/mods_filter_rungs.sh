@@ -405,7 +405,7 @@ mod:ft-plain $FT_ON"
 ft_press "Right on the row steps past it" Right "
 nearest"
 ft_press "Enter on the row below does not let it draw" "Down Return" ""
-if grep -q 'menu: cursor: \[DITHER\]' "$WORK/ft-mark.log"; then ok "the cursor was on DITHER"; else bad "the cursor never came to DITHER"; fi
+if grep -q 'menu: cursor: \[SHADOWS\]' "$WORK/ft-mark.log"; then ok "the cursor was on SHADOWS"; else bad "the cursor never came to SHADOWS"; fi
 printf '[keys.host]\nmenu_right = "Right,Return"\n' > "$WORK/ft-keys.toml"
 FT_ARGS=(--config "$WORK/ft-keys.toml" --renderer vk)
 ft_press "a key that is both, as Cross is, lets it draw and does not step" Return "
