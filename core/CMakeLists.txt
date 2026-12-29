@@ -105,6 +105,7 @@ add_library(openpete_core STATIC
     renderer/subtick_view.c
     renderer/screenshot.c
     runtime/run.c
+    runtime/state_hash.c
     runtime/host_state_ops.c
     runtime/state_op_queue.c
     runtime/runahead.c

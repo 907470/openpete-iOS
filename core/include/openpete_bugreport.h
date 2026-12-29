@@ -46,8 +46,10 @@ extern "C" {
 #endif
 
 /* manifest.json's schema version. 2 adds redaction.dropped and
- * redaction.flagged with their totals; a reader accepts 1 and 2. */
-#define OPENPETE_BUGREPORT_SCHEMA 2
+ * redaction.flagged with their totals. 3: hashes.csv holds XXH3-64 hashes
+ * under the column xxh3_64 where 1 and 2 hold FNV-1a-64 under fnv1a64. A
+ * reader accepts 1 to 3. */
+#define OPENPETE_BUGREPORT_SCHEMA 3
 
 /** @brief Read the harness variables and register the fatal-exit bundle.
  *

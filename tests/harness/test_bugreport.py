@@ -110,8 +110,8 @@ _spec.loader.exec_module(br)
 REGIONS = ["player", "mobys", "camera"]
 
 
-def hash_csv(rows=range(100, 110), alter=None):
-    out = ["frame,vbl,fnv1a64," + ",".join(REGIONS)]
+def hash_csv(rows=range(100, 110), alter=None, algorithm="fnv1a64"):
+    out = [f"frame,vbl,{algorithm}," + ",".join(REGIONS)]
     for f in rows:
         vals = [f"{(f * 7 + i) & 0xFFFFFFFF:016x}" for i in range(len(REGIONS))]
         total = f"{f * 13:016x}"
@@ -550,6 +550,20 @@ class DiffHashes(Base):
         self.assertIn("DIVERGED tick=108", out)
         self.assertIn("regions=camera", out)
         self.assertIn("common 7, only A 3, only B 10", out)
+
+    def test_algorithms(self):
+        # XXH3 rows compare with each other; against FNV rows the pair is refused, not DIVERGED.
+        a, b = self.d / "a.csv", self.d / "b.csv"
+        a.write_bytes(hash_csv(algorithm="xxh3_64"))
+        b.write_bytes(hash_csv(algorithm="xxh3_64", alter=(105, "mobys")))
+        self.assertEqual(run("diff-hashes", a, a)[0], 0)
+        self.assertEqual(run("diff-hashes", a, b)[0], 2)
+        b.write_bytes(hash_csv())
+        rc, out, err = run("diff-hashes", a, b)
+        self.assertEqual(rc, 64)
+        self.assertNotIn("DIVERGED", out)
+        self.assertIn("they do not compare", err)
+        self.assertNotIn("Traceback", err)
 
     def test_vacuous(self):
         a, b = self.d / "a.csv", self.d / "b.csv"

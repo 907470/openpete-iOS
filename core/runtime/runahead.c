@@ -22,6 +22,7 @@
 #include "game_extras.h"
 #include "../rhi/rhi_gpu_audit.h"
 #include "openpete_fnv1a64.h"
+#include "openpete_state_hash.h"
 #include "openpete_discontinuity.h"
 #include "openpete_game_runtime.h"
 #include "openpete_host_trace.h"
@@ -240,9 +241,6 @@ static int ra_wait_moved(const openpete_park_site_t* site) OP_REQUIRES(sim) {
     return openpete_yield_final && !openpete_park_site_matches(site) &&
            (s_ra_wait.repeat || !s_ra_wait.known);
 }
-
-/* Implemented in core/runtime/run.c. */
-extern uint64_t gameplay_hash_compute_ex(uint64_t* out_per_region);
 
 /* The gameplay hash rows of the states a speculation ran from, kept until
  * it ends: a speculation that stays the timeline (adopted, or its rollback

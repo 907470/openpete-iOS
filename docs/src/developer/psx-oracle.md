@@ -142,7 +142,7 @@ beside an upstream source form, outside its allow-list rows.
 The capture module sets an execute breakpoint at the anchor PC. Each hit
 reads main RAM for every region - including the indirect-pointer
 dereference and per-element masking that openpete's
-`gameplay_hash_compute_ex()` (`core/runtime/run.c:529`) performs - hashes
+`gameplay_hash_compute_ex()` (`core/runtime/state_hash.c`) performs - hashes
 it with FNV-1a-64, and appends one `FRMR` record to the v2
 `.psxtrace` file. There is no scripting layer. While a breakpoint is armed
 the CPU runs on the interpreter for the whole capture, which the GTE hash

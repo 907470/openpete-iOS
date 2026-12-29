@@ -48,6 +48,42 @@ target_include_directories(fnv1a64_test PRIVATE
 set_target_properties(fnv1a64_test PROPERTIES C_STANDARD 99)
 add_test(NAME fnv1a64_test COMMAND fnv1a64_test)
 
+# state_hash_test - the gameplay-state region hashes. Pins the FNV-1a-64 and
+# XXH3-64 values on a table of every region kind, then flips bytes of every
+# region of each game's table. The tables are generated here from the
+# manifests, so the test needs no game to be configured.
+set(_state_hash_tables)
+foreach(_g spyro-1 spyro-2 spyro-3)
+    set(_h ${CMAKE_CURRENT_BINARY_DIR}/state_hash/${_g}/gameplay_state_regions.gen.h)
+    set(_m ${CMAKE_SOURCE_DIR}/games/${_g}/manifest/gameplay_state_regions.toml)
+    add_custom_command(
+        OUTPUT  ${_h}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/state_hash/${_g}
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/gen_state_regions.py --manifest ${_m} --out ${_h}
+        DEPENDS ${_m} ${CMAKE_SOURCE_DIR}/tools/gen_state_regions.py
+        COMMENT "Generating ${_g}'s region table for state_hash_test")
+    list(APPEND _state_hash_tables ${_h})
+endforeach()
+# A dependency scan of the test (the ratchets) reads the tables before any
+# target that compiles it is built.
+add_custom_target(state_hash_test_tables DEPENDS ${_state_hash_tables})
+add_dependencies(openpete_generated_headers state_hash_test_tables)
+add_executable(state_hash_test
+    state_hash_test.c
+    ${_state_hash_tables}
+    ${CMAKE_SOURCE_DIR}/core/runtime/state_hash.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(state_hash_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}/state_hash
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/third_party/xxhash)
+target_link_libraries(state_hash_test PRIVATE SDL3::SDL3-static)
+set_target_properties(state_hash_test PROPERTIES C_STANDARD 11)
+add_dependencies(state_hash_test state_hash_test_tables)
+add_test(NAME state_hash_test COMMAND state_hash_test)
+
 # op_appendf_test - header-only. op_appendf keeps its length at the bytes
 # the buffer holds when the text overflows it.
 add_executable(op_appendf_test op_appendf_test.c)

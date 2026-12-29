@@ -215,6 +215,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:music_stream_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the music unit test stands in for the sim thread */ \
     ROW("c:state_stores_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the state store unit test stands in for the sim thread */ \
     ROW("c:fb_snapshot_state_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the framebuffer picture unit test stands in for the sim thread */ \
+    ROW("c:state_hash_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the state hash unit test stands in for the sim thread */ \
     ROW("c:harness.c@F@scenario_main", "field:sched_config.scenario", "sim") /* thread-roles: the present-thread harness's scheduled thread 0 stands in for the sim thread */ \
     ROW("c:reextract.c@F@game_reextract_body", "arg:game_reextract_view_install", "sim") /* thread-roles: each game's sub-tick re-extract, run by the host loop */ \
     ROW("c:reextract_spyro23.c@F@game_reextract_body", "arg:game_reextract_view_install", "sim") /* thread-roles: the Spyro 2/3 sub-tick re-extract, run by the host loop */ \

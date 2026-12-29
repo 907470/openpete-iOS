@@ -66,8 +66,9 @@ Subcommands:
       naming why.
   diff-hashes A B
       First divergent tick and the regions that differ between two
-      region-hash CSVs (`frame,vbl,fnv1a64,<region>...`). A or B may be a
-      bundle, whose hashes.csv is read.
+      region-hash CSVs (`frame,vbl,<algorithm>,<region>...`). A or B may
+      be a bundle, whose hashes.csv is read. Two files of different
+      algorithms (fnv1a64, xxh3_64) are refused.
 
 A bundle written at a fatal exit (manifest `trigger` other than `press`: the
 hang watchdog's `hang`, the CdSync spin guard's `cdsync-spin`) holds no
@@ -105,7 +106,10 @@ import hostenv  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SCHEMA = 2
+SCHEMA = 3
+# hashes.csv's third column names the algorithm: FNV-1a-64 in schemas 1 and 2
+# and in --gameplay-hash-log, XXH3-64 from schema 3.
+HASH_ALGORITHMS = ("fnv1a64", "xxh3_64")
 MANIFEST = "manifest.json"
 MANIFEST_MAX = 16 << 20       # manifest.json byte bound
 MEMBER_MAX = 1 << 30          # one member's uncompressed bound
@@ -1095,8 +1099,9 @@ def read_hash_csv(source):
         header = next(rd)
     except StopIteration:
         raise BundleError("hash CSV is empty")
-    if header[:3] != ["frame", "vbl", "fnv1a64"]:
-        raise BundleError(f"hash CSV header starts {header[:3]}, expected frame,vbl,fnv1a64")
+    if header[:2] != ["frame", "vbl"] or header[2:3] not in [[a] for a in HASH_ALGORITHMS]:
+        raise BundleError(f"hash CSV header starts {header[:3]}, expected frame,vbl and one of "
+                          f"{', '.join(HASH_ALGORITHMS)}")
     rows, order = {}, []
     for ln, r in enumerate(rd, 2):
         if not r:
@@ -1136,6 +1141,9 @@ def diff_hashes(a, b):
     @return (exit code, lines)."""
     ha, ra, oa = a
     hb, rb, ob = b
+    if ha[2] != hb[2]:
+        raise BundleError(f"A holds {ha[2]} hashes and B {hb[2]}: they do not compare "
+                          f"(--bug-report-replay hashes in the bundle's algorithm)")
     lines = []
     cols_a, cols_b = ha[3:], hb[3:]
     common = [c for c in cols_a if c in cols_b]
@@ -1366,7 +1374,7 @@ def cmd_info(args):
     o = []
     w = o.append
     w(f"bundle {b.path.name}: schema {b.schema}"
-      + ("" if b.schema in (1, SCHEMA) else f" (this reader knows schemas 1-{SCHEMA}; fields may be missing)"))
+      + ("" if b.schema in range(1, SCHEMA + 1) else f" (this reader knows schemas 1-{SCHEMA}; fields may be missing)"))
     trig = m.get("trigger") or "press"
     if trig != "press":
         w(f"trigger {trig}: written at a fatal exit on the {m.get('exit_thread') or '?'} thread; "

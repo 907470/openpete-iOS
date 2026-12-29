@@ -6,6 +6,7 @@
 #include "openpete_log.h"
 #include "openpete_memcard.h"
 #include "openpete_psx.h"
+#include "openpete_state_hash.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -15,11 +16,6 @@
 #include <SDL3/SDL.h>
 extern SDL_AtomicInt openpete_vbl;
 extern SDL_AtomicInt openpete_vbl_device;
-
-/* Provided by run.c (gameplay_hash_compute_ex). Mirrors the Lua dumper's
- * scripts/openpete_state_hash.lua so the value-equality check is
- * meaningful. */
-extern uint64_t gameplay_hash_compute_ex(uint64_t* out_per_region);
 
 #define PSXTRACE_VERSION        2u
 #define PSXTRACE_FRMR_MAGIC     0x524D5246u  /* 'FRMR' */

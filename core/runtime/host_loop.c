@@ -10,6 +10,7 @@
 #include "host_loop_internal.h"
 #include "host_pacer.h"
 #include "run_internal.h"
+#include "openpete_state_hash.h"
 #include "runahead.h"
 #include "eager.h"
 #include "host_hotkeys.h"
@@ -669,9 +670,10 @@ static void host_iter_begin(host_session_t* S, host_iter_t* it) OP_REQUIRES(sim)
  *
  * Runs after the runahead settle, so every row describes the committed
  * timeline. Every ticked iteration after fast boot hashes the gameplay
- * state once into the bug-report recorder's ring, and the hash log writes
- * that row. The log rows and the input commit fire only on an iteration
- * that advanced openpete_frame, and the logs only after fast boot (the
+ * state once into the bug-report recorder's ring (XXH3-64); an open hash
+ * log hashes the same state again in its own format, FNV-1a-64. The log
+ * rows and the input commit fire only on an iteration that advanced
+ * openpete_frame, and the logs only after fast boot (the
  * player position holds garbage before BSS init); openpete_frame and the
  * yield-driven openpete_vbl are deterministic across runs by construction.
  * The input commit is sampled after the yield because PsyCross folds the
@@ -692,12 +694,12 @@ static void host_tick_outputs(const host_session_t* S, const host_iter_t* it) OP
         const int vbl = SDL_GetAtomicInt(&openpete_vbl);
         const uint64_t* per = NULL;
         const uint64_t total = openpete_bugrec_hash_tick(openpete_frame, vbl, &per);
-        openpete_bugreport_replay_tick(openpete_frame, vbl, total, per);
-        openpete_bugknobs_poll(S->opts);
         if (S->out.hash_log) {
             (void)runahead_kept_rows_emit(S->out.hash_log);
-            gameplay_hash_log_emit(S->out.hash_log, openpete_frame, vbl, total, per);
+            gameplay_hash_log_tick(S->out.hash_log, openpete_frame, vbl);
         }
+        openpete_bugreport_replay_tick(openpete_frame, vbl, total, per);
+        openpete_bugknobs_poll(S->opts);
     }
     if (it->ticked)
         host_input_commit(it);

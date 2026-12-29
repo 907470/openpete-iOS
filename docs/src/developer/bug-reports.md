@@ -11,7 +11,7 @@ from a harness.
 
 ## Bundle members
 
-`manifest.json` (schema 2; readers accept 1 and 2) lists every member with its size and SHA-256,
+`manifest.json` (schema 3; readers accept 1 to 3) lists every member with its size and SHA-256,
 and the identity fields: build version and commit, exe SHA-256, module
 SHA-256 and march, codegen and ROM stamps, disc name and SHA-256, game,
 argv, the anchor and press records (frame, VBL, feed key, park site), the
@@ -29,7 +29,7 @@ these records existed; the reader still reads its pace ring.
 | `anchor.state`, `card<N>.mcd`, `card<N>.mcd.card.modsave` | the recorder's anchor: a savestate image 30 to 60 s before the press, with the card images and mod save records it held |
 | `press.state`, `press-card<N>.mcd`, `press-card<N>.mcd.card.modsave` | the state at the press; absent in a fatal-exit bundle |
 | `segment.bk2` | the input-log rows from the anchor's consume point to the press |
-| `hashes.csv` | one `frame,vbl,fnv1a64,<region>...` row per tick from the anchor, the `--gameplay-hash-log` row |
+| `hashes.csv` | one `frame,vbl,xxh3_64,<region>...` row per tick from the anchor: the XXH3-64 of each gameplay-state region and of the row of region hashes. Schemas 1 and 2 hold the `--gameplay-hash-log` row, FNV-1a-64 under the column `fnv1a64`; a replay hashes in the algorithm the column names |
 | `host-trace.bin`, `pace.oppl`, `input-events.csv`, `hang/rings.bin` | the host-loop trace, the pace ring (last 30 s), the raw host input ring, the hang watchdog's dispatch rings |
 | `screen.png`, `thumbs/NNN.png` | the presented image at the press; the thumbnail ring, oldest first |
 | `pace-coarse.bin` | the coarse session ring: one row per second since the pace ring was armed (rows merge pairwise and the span doubles when 8192 rows fill), folded from every pace record: VBLs and the not-live ones, presents, repeats, sheds, slips, the longest present interval, the TICK_SPLIT sums, the EAGER_PLAN slots, scenes, cuts and highest level, the GPU_FRAME sum and maximum (layout in `core/include/openpete_pace_log.h`, `OP_PACE_CR_*`) |
@@ -391,7 +391,8 @@ python3 -I tools/bugreport.py diff-hashes A B
   repository.
 - `diff-hashes` names the first divergent tick and the regions that
   differ between two region-hash CSVs; A or B may be a bundle, whose
-  `hashes.csv` is read.
+  `hashes.csv` is read. A pair of different algorithms (a schema 3 bundle
+  and a `--gameplay-hash-log` file) is refused.
 
 | Exit | `bugreport.py` |
 | --- | --- |
