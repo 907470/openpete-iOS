@@ -1381,6 +1381,22 @@ target_include_directories(codegen_stamp_test PRIVATE ${CMAKE_SOURCE_DIR}/games/
 set_target_properties(codegen_stamp_test PROPERTIES CXX_STANDARD 17)
 add_test(NAME codegen_stamp_test COMMAND codegen_stamp_test)
 
+# state_card_test - a savestate's card against the ordinary card of an install
+# in another folder (core/record/state_card.c): the admitted case, and each
+# condition of the rule alone false.
+add_executable(state_card_test
+    state_card_test.c
+    ${CMAKE_SOURCE_DIR}/core/record/state_card.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(state_card_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/record)
+set_target_properties(state_card_test PROPERTIES C_STANDARD 11)
+add_test(NAME state_card_test COMMAND state_card_test ${CMAKE_CURRENT_BINARY_DIR}/state_card_test.d)
+set_tests_properties(state_card_test PROPERTIES LABELS "savestate")
+
 # state_ident_test - the identity in a state file's header
 # (core/record/state_ident.c): a module of the same disc with another codegen
 # stamp reads the same states; another disc, layout number or register file is

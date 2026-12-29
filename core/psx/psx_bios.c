@@ -208,8 +208,8 @@ static void* guest_ptr(uint32_t addr, uint32_t len) {
  * half, name), filled by _bu_init and _card_load (OpenBIOS
  * card/backupunit.h struct BuDirectoryEntry; the SCPH-1001 address is the
  * one its _card_load fills). */
-#define K_BU_DIR       0xBA88u
-#define K_BU_DIR_PORT  0x1E0u
+#define K_BU_DIR       OPENPETE_PSX_BIOS_CARD_DIR
+#define K_BU_DIR_PORT  OPENPETE_PSX_BIOS_CARD_DIR_PORT
 #define BU_DIR_ENTRY   0x20u
 #define BU_DIR_FIRST   0x51u   /* a file's first block */
 #define PSXF_CREAT     0x0200u

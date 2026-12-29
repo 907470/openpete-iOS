@@ -1,5 +1,11 @@
 /* paths.c - portable-vs-user data layout. See openpete_paths.h. */
 
+/* CompareStringOrdinal is declared from Windows Vista on; MinGW-w64 pins the
+ * version on the first include of any of its headers. */
+#if defined(_WIN32) && !defined(_WIN32_WINNT)
+#  define _WIN32_WINNT 0x0600
+#endif
+
 #include "openpete_paths.h"
 #include "openpete_env_rows.h"
 #include "openpete_log.h"
@@ -779,6 +785,28 @@ int openpete_paths_within(const char* path, const char* dir) {
     if (strncmp(cp, cd, n) != 0) return 0;
 #endif
     return cp[n] == '\0' || is_sep(cp[n]) || (n == 1 && is_sep(cd[0]));
+}
+
+#ifdef _WIN32
+/** @brief Convert a path to UTF-16 with every separator a backslash.
+ *
+ * @param p The path.
+ * @param w Receives OPP_PATH_MAX characters at most, the terminator included.
+ * @return 1 on success, 0 when it does not convert or fit. */
+static int wide_path(const char* p, wchar_t* w) {
+    if (!MultiByteToWideChar(CP_ACP, 0, p, -1, w, OPP_PATH_MAX)) return 0;
+    for (; *w; w++) if (*w == L'/') *w = L'\\';
+    return 1;
+}
+#endif
+
+int openpete_paths_same_text(const char* a, const char* b) {
+#ifdef _WIN32
+    wchar_t wa[OPP_PATH_MAX], wb[OPP_PATH_MAX];
+    return wide_path(a, wa) && wide_path(b, wb) && CompareStringOrdinal(wa, -1, wb, -1, TRUE) == CSTR_EQUAL;
+#else
+    return strcmp(a, b) == 0;
+#endif
 }
 
 /* ------------------------------------------------------------------ */

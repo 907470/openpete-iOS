@@ -278,6 +278,15 @@ int openpete_paths_canonical(const char* path, char* out, size_t cap);
  * @return 1 inside, 0 outside. */
 int openpete_paths_within(const char* path, const char* dir);
 
+/** @brief Report whether two paths have the same text as the file system compares names; neither is resolved.
+ *
+ * Windows: letters compare without case, outside ASCII too, and the two
+ * separators are equal. Elsewhere the bytes compare.
+ * @param a A path.
+ * @param b A path.
+ * @return 1 when they are the same, else 0. */
+int openpete_paths_same_text(const char* a, const char* b);
+
 /** @brief Resolve one game's directory inside a state leaf: <state dir>/<leaf>/<game>.
  *
  * The leaf resolves as openpete_paths_state_dir does; the game's directory

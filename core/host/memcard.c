@@ -462,6 +462,15 @@ static int mc_reread_file(int slot)
     return ok;
 }
 
+/** @brief Report whether nothing lies at the slot's image path.
+ * @param slot Card slot, 0 or 1.
+ * @return 1 when nothing does, else 0. */
+static int mc_file_gone(int slot)
+{
+    struct stat st;
+    return stat(s_path[slot], &st) != 0 && errno == ENOENT;
+}
+
 /** @brief Fold the frames another process wrote to the slot's file into s_card and s_disk.
  *
  * A frame is touched by the pending write when it lies in [lo, hi) or
@@ -1535,19 +1544,52 @@ void openpete_memcard_spec_adopt(void)
     for (int slot = 0; slot < 2; slot++) mc_spec_boundary_adopt(slot, landed[slot]);
 }
 
+/** @brief Report whether a slot holds a card a state load has to store.
+ *
+ * Of a card no game has read yet, one with no file, or with a file that is
+ * no raw card, has nothing to store; one that cannot be read now has.
+ * @param slot Card slot, 0 or 1.
+ * @return 1 when it does, else 0. */
+static int mc_load_stores(int slot)
+{
+    if (!s_present[slot] || s_readonly[slot] || s_mem_only[slot]) return 0;
+    if (s_loaded[slot]) return 1;
+    return mc_resolve_path(slot) == 0 && (mc_reread_file(slot) || s_mg.unreadable);
+}
+
 void openpete_memcard_state_loaded(void)
 {
     for (int slot = 0; slot < 2; slot++) {
-        if (!s_present[slot] || s_readonly[slot] || s_mem_only[slot]) continue;
-        /* A card no game has read yet: with no file, or one that is no raw
-         * card, there is nothing to store; one that cannot be read now stays
-         * owed. */
-        if (!s_loaded[slot] &&
-            (mc_resolve_path(slot) != 0 || (!mc_reread_file(slot) && !s_mg.unreadable)))
-            continue;
+        if (!mc_load_stores(slot)) continue;
         s_mg.load_owed[slot] = 1;
         (void)mc_backup_file(slot, MC_ALL_BLOCKS);
     }
+}
+
+int openpete_memcard_backup_before_load(int slot)
+{
+    if (!mc_load_stores(slot)) return 0;
+    const int owed = s_mg.load_owed[slot];
+    s_mg.load_owed[slot] = 1;
+    const int rc = mc_backup_file(slot, MC_ALL_BLOCKS);
+    if (rc != 0) s_mg.load_owed[slot] = owed;
+    return rc == 0 ? 1 : -1;
+}
+
+openpete_card_file_t openpete_memcard_card_file(int slot, const uint8_t** image)
+{
+    *image = NULL;
+    if (!s_present[slot] || s_mem_only[slot] || (!s_loaded[slot] && mc_resolve_path(slot) != 0))
+        return OPENPETE_CARD_UNREADABLE;
+    if (mc_reread_file(slot)) *image = s_mg.file;
+    else if (s_mg.unreadable || !mc_file_gone(slot)) return OPENPETE_CARD_UNREADABLE;
+    else if (s_loaded[slot]) *image = s_disk[slot];
+    return *image ? OPENPETE_CARD_IMAGE : OPENPETE_CARD_NO_FILE;
+}
+
+int openpete_memcard_is_ordinary(int slot)
+{
+    return s_present[slot] && !s_path_override[slot][0];
 }
 
 void openpete_memcard_save_boundary(int chan)

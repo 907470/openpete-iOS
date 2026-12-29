@@ -1192,6 +1192,32 @@ static int bk_file_at_load(void) {
     return unlocked == 0 && bk_with(2) == 1 ? 0 : fail("file at the load: the file's own bytes were not stored under the lock");
 }
 
+/** @brief The copy before a load that must not happen without one, and what the module tells of the slot's card.
+ * @return 0 when a failed copy is reported and leaves nothing owed, a stored one is on disk, and the answers hold. */
+static int bk_before_load(void) {
+    char base[720];
+    const uint8_t* image = NULL;
+    if (bk_start() != 0) return 1;
+    snprintf(base, sizeof base, "%.*s", (int)(strlen(s_bk_dir) - strlen("/card1.mcr")), s_bk_dir);
+    bk_text(base, "a file in the folder's place");
+    const int failed = openpete_memcard_backup_before_load(0), saved = rec_save(2);
+    remove(base);
+    const int kept = openpete_memcard_backup_before_load(0), copies = bk_with(2);
+    const int none = openpete_memcard_backup_before_load(1);
+    const int named = openpete_memcard_card_file(0, &image) == OPENPETE_CARD_IMAGE && rec_on(image, 2) &&
+                      !openpete_memcard_is_ordinary(0);
+    openpete_memcard_set_paths(NULL, NULL);
+    const int found = openpete_memcard_card_file(0, &image), theirs = image && rec_on(image, 2) && openpete_memcard_is_ordinary(0);
+    const int empty = openpete_memcard_card_file(1, &image) == OPENPETE_CARD_UNREADABLE && !openpete_memcard_is_ordinary(1);
+    openpete_memcard_set_presence(1, 1);
+    const int no_file = openpete_memcard_card_file(1, &image) == OPENPETE_CARD_NO_FILE && openpete_memcard_is_ordinary(1);
+    printf("backup: before a load: failed=%d then a save=%d, kept=%d copies=%d, no card=%d; ordinary card %d (its save %d), "
+           "empty slot %d, no file %d, named %d\n", failed, saved, kept, copies, none, found, theirs, empty, no_file, named);
+    const int copy_ok = failed == -1 && saved == 0 && kept == 1 && copies == 1 && none == 0;
+    const int card_ok = found == OPENPETE_CARD_IMAGE && theirs && empty && no_file && named;
+    return copy_ok && card_ok ? 0 : fail("before a load: a copy or the ordinary card was told wrong");
+}
+
 /** @brief A backup whose card file cannot be written counts as failed, and replacing the card's image owes nothing more.
  * @return 0 when both hold. */
 static int bk_write_fails(void) {
@@ -1367,6 +1393,7 @@ int main(int argc, char** argv) {
     rc |= run_case(bk_ports);
     rc |= run_case(bk_unread);
     rc |= run_case(bk_file_at_load);
+    rc |= run_case(bk_before_load);
     rc |= run_case(bk_write_fails);
     rc |= run_case(bk_pairs);
     rc |= run_case(bk_put_back);

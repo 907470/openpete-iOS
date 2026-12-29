@@ -50,7 +50,10 @@ the card you named with `--card1` or `--card2`. Each copy is a folder named
 after the date, the time and a count, such as
 `backups/card1.mcr/2026-12-26-184512-42`. It holds the card, and
 `card1.modsave` when mods keep save records for it. A higher count is a
-later copy. The log names each copy; no message appears in the game.
+later copy. The log names each copy. A notification appears only when the
+savestate [comes from another folder](#a-savestate-from-another-folder) or
+the card holds other save files than the savestate knows, as after you
+create or delete one, or swap the card's file.
 
 - A card that equals a recent copy is not copied again.
 - When you load a state while the game is saving, two copies are made: the
@@ -64,8 +67,8 @@ later copy. The log names each copy; no message appears in the game.
 - Of the other copies OpenPete keeps the newest 64 of each card (8 MiB),
   and the first copy of each day for the latest 14 days that have one. It
   deletes the rest. It never deletes a copy whose folder you rename.
-- When a copy cannot be written at the load, the state still loads, and the
-  next save tries again. When that fails too, the save is refused before it
+- When a copy cannot be written at the load, the state still loads, unless it
+  comes from another folder, and the next save tries again. When that fails too, the save is refused before it
   changes the card
   ([OP-E-CARD-BACKUP](../help/troubleshooting.md#op-e-card-backup)). Spyro 1
   and Spyro 2 then say **Save Error**; Spyro 2 says that the card is full
@@ -168,9 +171,10 @@ A load is refused, and the running game left untouched, when:
   enable the same mods and versions, in the same `enabled.txt` order, and
   enable or reload the same mods during the session);
 - a memory card inserted when the state was saved is not inserted now. A card
-  is matched by the full path of its file, so moving a portable install to
-  another folder, changing the layout or naming another card with `--card1`
-  has this effect; the log names the card;
+  is matched by the full path of its file, or by the rule for
+  [a savestate from another folder](#a-savestate-from-another-folder); naming
+  another card with `--card1` has this effect. A second notification says
+  what is the matter with the card, and the log names its file;
 - the game does not return to the wait point where the state was saved
   within 1800 of its waits (at least 30 seconds), for example because a
   pause menu or a level transition is running; the load waits that long,
@@ -184,6 +188,27 @@ A load is refused, and the running game left untouched, when:
     A savestate restores the whole machine, memory card data excepted: a
     game save made after the savestate stays on the card when you load the
     state. Loading a state makes a [backup of the card](#card-backups).
+
+### A savestate from another folder
+
+After you move OpenPete, or unpack a new version into a new folder, the
+memory cards have other paths than the savestates remember. Such a state
+loads when all of these hold:
+
+- both cards are ordinary ones: `card1.mcr` or `card2.mcr` in a folder named
+  `cards`, in the same slot, with no `--card1` or `--card2` now;
+- the card in the old folder is gone, or is the same as the one in the new
+  folder. When the two differ, the load is refused and the log names both.
+  When the new one holds no saves, as after you copy `states` alone, close
+  OpenPete and copy the old card over it. Otherwise keep the one you want in
+  the new folder and move the other away;
+- the card could be copied to the [backups folder](#card-backups).
+
+A notification then says that the savestate comes from another folder and
+where the copy lies. It adds that the card may be another when the card's
+save files are not those the savestate knows. Spyro 2 and Spyro 3 keep a list
+of the files on a card they have read; Spyro 1 keeps none, so its savestates
+from another folder always come with that sentence.
 
 ## Rewind
 

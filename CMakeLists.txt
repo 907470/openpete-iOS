@@ -3927,6 +3927,20 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # A savestate from an install in another folder: loaded with the card it
+    # was made with, moved or copied, and with doubt over another one; refused
+    # with two different cards, an empty one beside the old, a card --card1
+    # names, or no place for the card's copy.
+    add_test(NAME state_moved
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_state_moved.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(state_moved PROPERTIES
+        LABELS "slow;savestate;card"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 2400
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # Spyro 2's story-step autosave on leaving Glimmer for Summer Forest:
     # s2-create-save.bk2 (New Game on the blank card) with --skip-to-cutscene
     # summer_forest_story. The loading loop's autosave waits on a flag only a

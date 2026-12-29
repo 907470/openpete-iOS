@@ -107,6 +107,8 @@
 #include "game_extras.h"
 #include "../host/texture_pack.h" /* the texture-pack registry section */
 #include "openpete_modsave.h"
+#include "openpete_osd.h"
+#include "state_card.h"
 #include "state_ident.h"
 
 #include "PsyX/PsyX_public.h"
@@ -293,8 +295,15 @@ static void state_cd_apply(const state_cd_t* cd) {
  * port's FLAG byte, which the card answers to every command, and the card
  * each port held at the save, by its resolved image path. The card image
  * is not carried; a load is refused while no port holds a card the state
- * held, since the state's kernel RAM caches that card's directory. */
+ * held, since the state's kernel RAM caches that card's directory. The
+ * ordinary card of an install in another folder counts as held where
+ * state_card.h's rule lets it stand in. */
 #define STATE_CARD_PATH_LEN 1280
+#ifdef _WIN32
+#define STATE_CARD_WINDOWS_PATHS 1
+#else
+#define STATE_CARD_WINDOWS_PATHS 0
+#endif
 typedef struct {
     uint8_t flag[2];
     uint8_t held[2];
@@ -357,31 +366,155 @@ static void state_card_capture(state_card_t* c) {
         c->held[p] = (uint8_t)openpete_memcard_held_path(p, c->path[p], sizeof c->path[p]);
 }
 
+/* The cards a state's load goes by: for each port the state held a card in,
+ * the path the running session holds that card at, whether it may be another
+ * card (state_card.h), and for the ordinary card of an install in another
+ * folder whether the backups folder holds a copy. */
+typedef struct {
+    char                 path[2][STATE_CARD_PATH_LEN];
+    int                  moved[2];
+    int                  doubt[2];
+    int                  copied[2];
+} state_card_bind_t;
+
+/** @brief Find the port that holds a card by its path.
+ *
+ * @param want The card's path in the state.
+ * @param have Receives the path as the session spells it, when a port holds the card.
+ * @return The port that does, else -1. */
+static int state_card_held(const char* want, char have[STATE_CARD_PATH_LEN]) {
+    for (int q = 0; q < 2; q++)
+        if (openpete_memcard_held_path(q, have, STATE_CARD_PATH_LEN) &&
+            state_card_path_same(have, want, STATE_CARD_WINDOWS_PATHS)) return q;
+    return -1;
+}
+
+/** @brief Tell the player why a card has a state refused, beside the slot's own notification.
+ *
+ * @param port The port, 0 or 1.
+ * @param why What is the matter with the card, following its name. */
+static void state_card_refuse_tell(int port, const char* why) {
+    openpete_osd_notify("host", "state.card", 15000, "Savestate refused: memory card %d %s. The log names the files.",
+                        port + 1, why);
+}
+
+/** @brief Log and tell why the card a state held in a port does not count as one the session holds.
+ *
+ * @param path The state file.
+ * @param want The card's path in the state.
+ * @param have The path of the card the slot holds.
+ * @param port The port, 0 or 1.
+ * @param v The verdict that refused it. */
+static void state_card_refuse(const char* path, const char* want, const char* have, int port,
+                              state_card_verdict_t v) {
+    static const struct { const char *log, *screen; } k_why[] = {
+        [STATE_CARD_ELSEWHERE]   = { "", "is not the one the savestate was made with" },
+        [STATE_CARD_NO_READ]     = { "cannot be read or is no raw card", "cannot be read" },
+        [STATE_CARD_OLD_NO_READ] = { "may be another card: the state's cannot be read",
+                                     "may be another one: the savestate's own cannot be read" },
+        [STATE_CARD_TWO]         = { "is another card, and both exist: keep the one you want here, move the other away",
+                                     "differs from the one in the savestate's folder. Keep the one you want here and "
+                                     "move the other away" },
+        [STATE_CARD_BLANK]       = { "", "holds no saves in this folder. Copy the one in the savestate's folder here" },
+    };
+    state_card_refuse_tell(port, k_why[v].screen);
+    if (v == STATE_CARD_BLANK)
+        OPL_ERROR_F("savestate", "%s: the state holds the card %s in slot %d; the slot's card holds no saves: "
+                    "copy %s to %s; load refused - running state untouched", path, want, port + 1, want, have);
+    else if (v == STATE_CARD_ELSEWHERE)
+        OPL_ERROR_F("savestate", "%s: the state holds the card %s in slot %d, which no slot "
+                    "holds; load refused - running state untouched", path,
+                    want[0] ? want : "(in-memory card, no file)", port + 1);
+    else
+        OPL_ERROR_F("savestate", "%s: the state holds the card %s in slot %d; the slot's card %s %s; "
+                    "load refused - running state untouched", path, want, port + 1, have, k_why[v].log);
+}
+
 /** @brief Refuse a state holding a card that no port of the running session holds.
  *
- * A card is matched by its resolved image path, in either port. The
- * refusal is logged naming the card's path.
+ * A card is matched by its resolved image path, in either port; else by
+ * state_card.h's rule against the slot of the same number. A refusal is
+ * logged naming the cards.
  * @param path The state file, for the log line.
  * @param c The state's card section.
+ * @param dirs The state's card directories, one port's after the other's.
+ * @param b Receives where the session holds the cards.
  * @return 0 when every card the state held is held now, -1 otherwise. */
-static int state_card_check(const char* path, const state_card_t* c) {
+static int state_card_check(const char* path, const state_card_t* c,
+                            const uint8_t dirs[2 * STATE_CARD_DIR_BYTES], state_card_bind_t* b) {
+    memset(b, 0, sizeof *b);
     for (int p = 0; p < 2; p++) {
         if (!c->held[p]) continue;
         char want[STATE_CARD_PATH_LEN];
         memcpy(want, c->path[p], sizeof want);
         want[sizeof want - 1] = '\0';
-        int found = 0;
-        for (int q = 0; q < 2 && !found; q++) {
-            char have[STATE_CARD_PATH_LEN];
-            found = openpete_memcard_held_path(q, have, sizeof have) && !strcmp(have, want);
+        const int at = state_card_held(want, b->path[p]);
+        state_card_case_t k = { .old_path = want, .slot = p, .windows = STATE_CARD_WINDOWS_PATHS,
+                                .ordinary = openpete_memcard_is_ordinary(p), .dir = dirs + p * STATE_CARD_DIR_BYTES };
+        k.live = openpete_memcard_card_file(at < 0 ? p : at, &k.image);
+        if (at >= 0) {
+            b->doubt[p] = k.live != OPENPETE_CARD_UNREADABLE && state_card_dir_differs(k.dir, k.image);
+            continue;
         }
-        if (found) continue;
-        OPL_ERROR_F("savestate", "%s: the state holds the card %s in slot %d, which no slot "
-                    "holds; load refused - running state untouched", path,
-                    want[0] ? want : "(in-memory card, no file)", p + 1);
+        const state_card_verdict_t v = state_card_judge(&k);
+        b->moved[p] = 1;
+        b->doubt[p] = v == STATE_CARD_MAYBE_OTHER;
+        (void)openpete_memcard_held_path(p, b->path[p], sizeof b->path[p]);
+        if (v == STATE_CARD_SAME || v == STATE_CARD_MAYBE_OTHER) continue;
+        state_card_refuse(path, want, b->path[p], p, v);
         return -1;
     }
     return 0;
+}
+
+/** @brief Copy the cards that a state from another folder is loaded over into their backups folder.
+ *
+ * @param path The state file, for the log line.
+ * @param b Where the session holds the state's cards; receives which were copied.
+ * @return 0 when every copy is kept, -1 when one is not and the load is refused (logged). */
+static int state_card_moved_backup(const char* path, state_card_bind_t* b) {
+    for (int p = 0; p < 2; p++) {
+        if (b->moved[p]) b->copied[p] = openpete_memcard_backup_before_load(p);
+        if (b->copied[p] >= 0) continue;
+        OPL_ERROR_F("savestate", "%s: the state comes from another folder and the card %s could not be copied "
+                    "first", path, b->path[p]);
+        state_card_refuse_tell(p, "could not be copied to the backups folder first");
+        return -1;
+    }
+    return 0;
+}
+
+/** @brief Tell the player which cards of a loaded state may be others, whether it came from another folder, and where the copies lie.
+ *
+ * The log names each card's paths. Nothing is told of a state whose cards
+ * were all found by their paths and hold the save files it knows.
+ * @param path The state file, for the log lines.
+ * @param c The state's card section as read, naming the old paths.
+ * @param b Where the session holds the state's cards. */
+static void state_card_moved_tell(const char* path, const state_card_t* c, const state_card_bind_t* b) {
+    const char* copy = NULL;
+    const int moved = b->moved[0] || b->moved[1], doubt = b->doubt[0] | b->doubt[1] << 1;
+    for (int p = 0; p < 2; p++) {
+        if (b->copied[p] && !copy) copy = b->path[p];
+        if (b->moved[p])
+            OPL_INFO_F("savestate", "%s: the state comes from another folder; its card %s of slot %d is taken for %s%s",
+                       path, c->path[p], p + 1, b->path[p],
+                       b->doubt[p] ? ", which may be another card: the state knows other save files or none" : "");
+        else if (b->doubt[p])
+            OPL_INFO_F("savestate", "%s: the card %s of slot %d may be another card: the state knows other save files",
+                       path, b->path[p], p + 1);
+    }
+    if (!moved && !doubt) return;
+    static const char* const k_doubt[] = { "", " Card 1 may be another card.", " Card 2 may be another card.",
+                                           " Cards 1 and 2 may be other cards." };
+    /* The path up to its last separator, which the ordinary card's has. */
+    int folder = copy ? (int)strlen(copy) : 0;
+    while (folder > 0 && copy[folder - 1] != '/' && !(STATE_CARD_WINDOWS_PATHS && copy[folder - 1] == '\\')) folder--;
+    openpete_osd_notify("host", "state.moved", 15000, "%s%s%s%.*s%s",
+                        moved ? "This savestate comes from another folder."
+                              : "The save files on the memory card have changed since this savestate.",
+                        k_doubt[doubt], copy ? " Your memory cards were copied to " : "", folder,
+                        copy ? copy : "", copy ? "backups" : "");
 }
 
 /* Chunked fwrite/fread. Some Windows stdio configurations short-write
@@ -1203,6 +1336,23 @@ static int state_card_read(FILE* fp, const char* path, long body,
     return read_section(fp, path, "card", c, sizeof *c);
 }
 
+/** @brief Read the card directories a state's kernel RAM caches, both ports' in a row.
+ *
+ * @param fp The state file.
+ * @param path Its path, for the log lines.
+ * @param body Offset of the first section (the end of the header).
+ * @param hdr The header, already checked against the file's length.
+ * @param dirs Receives them.
+ * @return 0 when they were read, -1 otherwise (logged). */
+static int state_card_dirs_read(FILE* fp, const char* path, long body, const openpete_state_header_t* hdr,
+                                uint8_t dirs[2 * STATE_CARD_DIR_BYTES]) {
+    if (fseek(fp, body + (long)hdr->cpu_bytes + (long)OPENPETE_PSX_BIOS_CARD_DIR, SEEK_SET) != 0) {
+        OPL_ERROR_F("savestate", "%s: cannot seek to the card directories", path);
+        return -1;
+    }
+    return read_section(fp, path, "ram", dirs, 2 * STATE_CARD_DIR_BYTES);
+}
+
 /** @brief Read a state file's card section and refuse the state when no slot holds a card it held.
  *
  * @param fp The state file.
@@ -1210,12 +1360,15 @@ static int state_card_read(FILE* fp, const char* path, long body,
  * @param body Offset of the first section (the end of the header).
  * @param hdr The header, already checked against the file's length.
  * @param c Receives the section.
- * @return 0 when the state may load, -1 when the section cannot be read or the card is not held (logged). */
+ * @param b Receives where the session holds the cards.
+ * @return 0 when the state may load, -1 when a section cannot be read or the card is not held (logged). */
 static int state_card_admit(FILE* fp, const char* path, long body,
-                            const openpete_state_header_t* hdr, state_card_t* c) {
-    if (state_card_read(fp, path, body, hdr, c) != 0) return -1;
+                            const openpete_state_header_t* hdr, state_card_t* c, state_card_bind_t* b) {
+    uint8_t dirs[2 * STATE_CARD_DIR_BYTES];
+    if (state_card_read(fp, path, body, hdr, c) != 0 ||
+        state_card_dirs_read(fp, path, body, hdr, dirs) != 0) return -1;
     state_card_remap_apply(c, 0);
-    return state_card_check(path, c);
+    return state_card_check(path, c, dirs, b);
 }
 
 /** @brief Refuse a state saved under another modset, naming whether the mods or only their order differ.
@@ -1365,8 +1518,9 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
         return -1;
     }
     state_card_t card;
+    state_card_bind_t cards;
     int hrc = state_mod_verdict(path, arena_buf, hdr.arena_bytes, tag_buf);
-    if (hrc == 0) hrc = state_card_admit(fp, path, body, &hdr, &card);
+    if (hrc == 0) hrc = state_card_admit(fp, path, body, &hdr, &card, &cards);
     if (hrc == 0) hrc = state_site_check(path, &hdr);
     if (hrc == 0 && fseek(fp, body, SEEK_SET) != 0) {
         OPL_ERROR_F("savestate", "%s: cannot seek to the cpu section", path);
@@ -1413,8 +1567,9 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
     fclose(fp);
     if (rc == 0) rc = state_sections_admit(path, &cd, spu_buf, hdr.spu_state_bytes, &card, extra_buf,
                                            hdr.game_extra_bytes);
+    if (rc == 0) rc = state_card_moved_backup(path, &cards);
     /* The section was read again with the rest; the modsave rebind below
-     * reads the remapped paths the admission checked. */
+     * reads the paths the admission found the cards at. */
     if (rc == 0) {
         state_card_remap_apply(&card, 1);
         state_modset_note(path, tag_buf);
@@ -1466,7 +1621,7 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
         openpete_modsave_block_absent();
     free(extra_buf);
     {
-        const char* held[2] = { card.held[0] ? card.path[0] : "", card.held[1] ? card.path[1] : "" };
+        const char* held[2] = { cards.path[0], cards.path[1] };
         openpete_modsave_rebind(held);
     }
     openpete_memcard_state_loaded();
@@ -1499,6 +1654,7 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
 
     if (out_frame) *out_frame = hdr.frame;
     openpete_mods_bus_note_state("load");
+    state_card_moved_tell(path, &card, &cards);
     OPL_INFO_F("savestate", "%s: file version %u, admitted by %s", path, hdr.version, ident_origin(hdr.ident));
     OPL_INFO_F("savestate", "loaded %s (frame=%u) cards held %u/%u flags 0x%02X/0x%02X "
                "-> 0x%02X/0x%02X", path, hdr.frame, card.held[0], card.held[1],

@@ -152,6 +152,7 @@ add_library(openpete_core STATIC
     record/bugreport_thumbs.c
     ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c
     record/savestate.c
+    record/state_card.c
     record/state_ident.c
     record/rewind.c
     record/rewind_pages.c

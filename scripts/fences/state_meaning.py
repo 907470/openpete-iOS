@@ -78,6 +78,8 @@ ITEMS = [
     ("define", MMIO, "OPENPETE_CDROM_MMIO_QUEUE"),
     ("defines", BIOS, r"(?:K|FCB|DCB|EVCB|EV_STATUS|MC_HANDLER|MC_NODE|SIO0_NODE|MC_STATUS|MC_FLAG|BU_OP|BU_DIR)_\w+"),
     ("define", BIOS, "EV_HANDLE_BASE"),
+    ("define", "core/include/openpete_memcard.h", "OPENPETE_PSX_BIOS_CARD_DIR"),
+    ("define", "core/include/openpete_memcard.h", "OPENPETE_PSX_BIOS_CARD_DIR_PORT"),
     ("struct", "core/include/psxrt/psx_runtime.h", "CPUState"),
     ("struct", LIBSPU, "SpuVolume"),
     ("struct", LIBSPU, "SpuVoiceAttr"),
