@@ -19,10 +19,11 @@ enum { MAX_FACE = 48 };
 static const double H = 400.0;
 static const double CAM[3] = { 70000.0, 30000.0, 9000.0 };   /* the camera's world place; it looks along x */
 static struct { double w[4][3]; int kind; } s_face[MAX_FACE];
-static int s_face_n, s_on_ground, s_other_fan, s_fed, s_walked, s_failed;
+static int s_face_n, s_on_ground, s_other_fan, s_fed, s_failed;
 static float s_near;          /* the least view-Z fed */
 static int s_undrawn = -1;    /* the face the build's camera drops */
-static int s_walk_all;        /* the capture returns faces that are not listed */
+static int s_cells = 1;       /* the cells along a side the build draws every face in */
+static double s_middle;       /* how near a fed corner comes to the point (2000, 0) at up -487.5 */
 static float s_reach;         /* how far below the fan the shadow stage takes the ground */
 static float s_floor;         /* the least height it takes opaque ground at */
 static unsigned s_epoch = 1, s_terrain_epoch;
@@ -39,7 +40,12 @@ void openpete_native_shadow_footprint_on_ground(int fan, float reach, float floo
 void openpete_native_scene_add_tri(const openpete_scene_tri* t, int category, int carry) OP_REQUIRES(sim) {
     (void)carry;
     s_fed += category == OPENPETE_SCENE_SHADOW_GROUND && t->blend == 3 && t->koff == 0.0f;
-    for (int k = 0; k < 3; k++) s_near = fminf(s_near, t->v[k].pvz);
+    for (int k = 0; k < 3; k++) {
+        const double z = (double)t->v[k].pvz / (1.0 - 1.0 / 1024.0);
+        const double at[3] = { z, -t->v[k].sx * z / H, -t->v[k].sy * z / H };   /* camera-relative */
+        s_near = fminf(s_near, t->v[k].pvz);
+        s_middle = fmin(s_middle, fabs(at[0] - 2000.0) + fabs(at[1]) + fabs(at[2] + 487.5));
+    }
 }
 int terrain_snap_ready(void) OP_REQUIRES_SHARED(sim) { return s_terrain_epoch == s_epoch; }
 unsigned openpete_guest_generation(void) { return s_guest; }
@@ -48,9 +54,9 @@ int terrain_snap_visible(uint64_t vis[16]) OP_REQUIRES_SHARED(sim) {
     vis[0] = s_vis;
     return 1;
 }
-int terrain_snap_face_verdict(int sec, int pass, int face) OP_REQUIRES_SHARED(sim) {
+int terrain_snap_face_cells(int sec, int pass, int face) OP_REQUIRES_SHARED(sim) {
     (void)sec; (void)pass;
-    return face == s_undrawn ? TERRAIN_FACE_DROPPED : TERRAIN_FACE_FLAT;
+    return face == s_undrawn ? 0 : s_cells;
 }
 void terrain_snap_view(float* h, float* ofx, float* ofy) { *h = (float)H; *ofx = 0.0f; *ofy = 0.0f; }
 int terrain_snap_camera(double L[3][3], double P[3]) {
@@ -91,28 +97,6 @@ int terrain_snap_face_corners(const terrain_snap_face* f, double w[4][3], int* k
     *kind = s_face[f->face].kind;
     return 4;
 }
-/* The faces as the walk draws them: two triangles each, projected; the listed ones, or every see-through one under s_walk_all. */
-int terrain_snap_capture_clear(const terrain_snap_box* b, const terrain_snap_fkey* fk, int nfk, const terrain_snap_tri** out) OP_REQUIRES(sim) {
-    static terrain_snap_tri t[2 * MAX_FACE];
-    static const int k[2][3] = { { 0, 1, 3 }, { 1, 2, 3 } };
-    int f[MAX_FACE], n = 0;
-    (void)b; *out = t;
-    for (int i = 0; i < (s_walk_all ? s_face_n : nfk); i++) {
-        const int q = s_walk_all ? i : fk[i].face;
-        if (s_face[q].kind == TERRAIN_GROUND_CLEAR) f[n++] = q;
-    }
-    s_walked += n;
-    memset(t, 0, sizeof t);
-    for (int i = 0; i < 2 * n; i++)
-        for (int c = 0; c < 3; c++) {
-            const double* w = s_face[f[i / 2]].w[k[i % 2][c]];
-            const double z = w[0] - CAM[0];
-            t[i].vz[c] = (float)z;
-            t[i].sx[c] = (float)(-(w[1] - CAM[1]) * H / z);
-            t[i].sy[c] = (float)(-(w[2] - CAM[2]) * H / z);
-        }
-    return 2 * n;
-}
 unsigned openpete_feed_key_now(void) { return 0; }
 int openpete_subtick_view_active(void) { return 0; }
 
@@ -141,7 +125,6 @@ static void floor_at(int kind, double x0, double x1, double y0, double y1, doubl
  * @param fan Its index in the scene.
  * @param drop How much lower the points with y > 100 stand. */
 static void queue(int fan, double drop) OP_REQUIRES(sim) {
-    static const double inv[3][3] = { { 4096, 0, 0 }, { 0, 4096, 0 }, { 0, 0, 4096 } };
     static const float ring[8][2] = { { 1, 0 }, { .7f, .7f }, { 0, 1 }, { -.7f, .7f }, { -1, 0 }, { -.7f, -.7f }, { 0, -1 }, { .7f, -.7f } };
     openpete_shadow_footprint fp;
     memset(&fp, 0, sizeof fp);
@@ -153,7 +136,7 @@ static void queue(int fan, double drop) OP_REQUIRES(sim) {
     fp.foot_box[0] = 1700.0f + (float)s_walked_by; fp.foot_box[1] = -300.0f; fp.foot_box[2] = 2300.0f + (float)s_walked_by; fp.foot_box[3] = 300.0f;
     fp.foot_low[0] = -500.0f - (float)drop - 64.0f;
     fp.caster_up = -400.0f;
-    shadow_ground_queue(fan, &fp, inv, 1700.0f, 2300.0f, fp.foot_low[0] + 32.0f);
+    shadow_ground_queue(fan, &fp, fp.foot_low[0] + 32.0f);
 }
 
 /** @brief Feed the scene's terrain. */
@@ -163,7 +146,7 @@ static void terrain_fed(void) OP_REQUIRES(sim) {
 }
 
 /** @brief Start a scene. */
-static void scene(void) { s_epoch++; s_guest++; s_on_ground = s_other_fan = s_fed = s_walked = 0; s_near = 1e30f; s_reach = s_floor = 0.0f; }
+static void scene(void) { s_epoch++; s_guest++; s_on_ground = s_other_fan = s_fed = 0; s_middle = 1e30; s_near = 1e30f; s_reach = s_floor = 0.0f; }
 
 /** @brief Check a condition and print it.
  * @param what The case.
@@ -212,7 +195,7 @@ static void scenes(void) OP_REQUIRES(sim) {
     s_face_n = 0;
     floor_at(1, -1000, 3000, -900, 900, -500);
     scene(); terrain_fed(); queue(0, 0);
-    check("a flat face reaching behind the camera is cut before it", s_fed == 2 && s_walked == 0 && s_near > 30.0f && s_near < 33.0f);
+    check("a flat face reaching behind the camera is cut before it", s_fed == 2 && s_near > 30.0f && s_near < 33.0f);
     s_face_n = 0;
     for (int i = 0; i < 40; i++) floor_at(1, 1000, 3000, -320 + 16 * i, -304 + 16 * i, -500);
     scene(); terrain_fed(); queue(0, 0);
@@ -222,18 +205,23 @@ static void scenes(void) OP_REQUIRES(sim) {
         const double bent[4][3] = { { 1000, -900, -500 }, { 3000, -900, -500 }, { 3000, 900, -450 }, { 1000, 900, -500 } };
         face(TERRAIN_GROUND_CLEAR, bent);
         scene(); terrain_fed(); queue(0, 0);
-        check("a bent face comes from the walk", s_on_ground == 1 && s_walked == 1 && s_fed > 0);
+        check("a bent face drawn whole: two triangles, none through its middle", s_on_ground == 1 && s_fed == 2 && s_middle > 1.0);
+        s_cells = 2;
+        scene(); terrain_fed(); queue(0, 0);
+        check("drawn in two by two cells: eight, through the mean of its corners", s_on_ground == 1 && s_fed == 8 && s_middle < 0.01);
+        s_cells = 4;
+        scene(); terrain_fed(); queue(0, 0);
+        check("in four by four: 32", s_on_ground == 1 && s_fed == 32 && s_middle < 0.01);
+        s_cells = 1;
     }
-    for (s_walk_all = 0; s_walk_all < 2; s_walk_all++) {
+    {
         const double flat[4][3] = { { 1000, -900, -500 }, { 1900, -900, -500 }, { 1900, 900, -500 }, { 1000, 900, -500 } };
         const double bent[4][3] = { { 1900, -900, -500 }, { 3000, -900, -500 }, { 3000, 900, -490 }, { 1900, 900, -500 } };
         s_face_n = 0;
         face(TERRAIN_GROUND_CLEAR, flat); face(TERRAIN_GROUND_CLEAR, bent);
         scene(); terrain_fed(); queue(0, 0);
-        check(s_walk_all ? "a flat face beside a bent one, in a sector the build walked" :
-                           "a flat face beside a bent one, in a sector the cache owns", s_on_ground == 1 && s_fed == 4);
+        check("a flat face beside a bent one", s_on_ground == 1 && s_fed == 4);
     }
-    s_walk_all = 0;
     s_face_n = 0;
 }
 
@@ -262,7 +250,7 @@ static void steep(void) OP_REQUIRES(sim) {
     const double half[4][3] = { { 1000, -900, -500 }, { 3000, -900, -500 }, { 2000, 0, 3000 }, { 1000, 900, -500 } };
     face(TERRAIN_GROUND_CLEAR, half);
     scene(); terrain_fed(); queue(0, 0);
-    check("a bent face with one steep half: the level half carries it", s_on_ground == 1 && s_walked == 1 && s_fed == 1);
+    check("a bent face with one steep half: the level half carries it", s_on_ground == 1 && s_fed == 1);
     s_face_n = 0;
 }
 

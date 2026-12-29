@@ -68,9 +68,9 @@
 
 /* A see-through face under a fan. */
 typedef struct {
-    terrain_snap_fkey key;
     int    nc;                   /* its corners, 3 or 4 */
     int    flat;                 /* they lie in one plane */
+    int    cells;                /* the cells along a side the terrain draws it in */
     double w[4][3];              /* camera-relative world x, y, up */
 } ground_face;
 
@@ -78,10 +78,8 @@ typedef struct {
 typedef struct {
     int    fan;                  /* its index in the scene */
     float  floor;                /* its floor when it lies on see-through ground, camera-relative */
-    double inv[3][3];            /* camera space to the GTE's input axes, 4096ths */
     double at[GROUND_POINTS][3]; /* the anchor and the ring, camera-relative world x, y, up */
     double lo[3], hi[3];         /* the box its ground is searched in, camera-relative */
-    terrain_snap_box box;        /* where that ground stands on the screen */
 } ground_fan;
 
 /* The faces near a fan, drawn or not, the see-through ones first. */
@@ -98,15 +96,13 @@ static ground_fan s_wait[OPENPETE_SHADOW_FANS] OP_GUARDED_BY(sim);
 static int        s_wait_n OP_GUARDED_BY(sim);
 static unsigned   s_wait_epoch OP_GUARDED_BY(sim);
 
-void shadow_ground_queue(int fan, const openpete_shadow_footprint* fp, const double inv[3][3],
-                         float z0, float z1, float floor) OP_REQUIRES(sim) {
+void shadow_ground_queue(int fan, const openpete_shadow_footprint* fp, float floor) OP_REQUIRES(sim) {
     const unsigned epoch = openpete_native_scene_epoch();
     if (epoch != s_wait_epoch) { s_wait_epoch = epoch; s_wait_n = 0; }
     if (fan < 0 || s_wait_n >= OPENPETE_SHADOW_FANS) return;
     ground_fan* g = &s_wait[s_wait_n++];
     g->fan = fan;
     g->floor = floor;
-    memcpy(g->inv, inv, sizeof g->inv);
     for (int i = 0; i < GROUND_POINTS; i++)
         for (int c = 0; c < 3; c++) g->at[i][c] = (double)fp->wrel[i][c];
     for (int c = 0; c < 2; c++) { g->lo[c] = (double)fp->foot_box[c]; g->hi[c] = (double)fp->foot_box[c + 2]; }
@@ -115,32 +111,7 @@ void shadow_ground_queue(int fan, const openpete_shadow_footprint* fp, const dou
         g->lo[2] = fmin(g->lo[2], g->at[i][2] - SHADOW_GROUND_REACH);
         g->hi[2] = fmax(g->hi[2], g->at[i][2] + SHADOW_GROUND_REACH);
     }
-    /* the ground lies within REACH of the ring's own surface, so the ring's
-     * screen box holds it but for that parallax */
-    const float grow = 32.0f;
-    g->box = (terrain_snap_box){ 1e30f, 1e30f, -1e30f, -1e30f, z0 - 128.0f, z1 + 128.0f };
-    for (int i = 0; i < GROUND_POINTS; i++) {
-        g->box.x0 = fminf(g->box.x0, fp->scr[i][0] - grow); g->box.x1 = fmaxf(g->box.x1, fp->scr[i][0] + grow);
-        g->box.y0 = fminf(g->box.y0, fp->scr[i][1] - grow); g->box.y1 = fmaxf(g->box.y1, fp->scr[i][1] + grow);
-    }
     if (terrain_snap_ready()) shadow_ground_terrain_fed();
-}
-
-/** @brief The camera-relative world corners of a drawn triangle.
- * @param g The fan; supplies the camera.
- * @param t The triangle.
- * @param view The projection distance and the optical axis' screen point.
- * @param w Receives the corners as x, y, up. */
-static void ground_corners(const ground_fan* g, const terrain_snap_tri* t, const float view[3], double w[3][3]) {
-    for (int k = 0; k < 3; k++) {
-        const double z = (double)t->vz[k];
-        const double m[3] = { (double)(t->sx[k] - view[1]) * z / (double)view[0],
-                              (double)(t->sy[k] - view[2]) * z / (double)view[0], z };
-        double v[3];
-        for (int j = 0; j < 3; j++)
-            v[j] = (g->inv[j][0] * m[0] + g->inv[j][1] * m[1] + g->inv[j][2] * m[2]) / 4096.0;
-        w[k][0] = v[2]; w[k][1] = -v[0]; w[k][2] = -v[1];
-    }
 }
 
 /** @brief A triangle's normal.
@@ -273,16 +244,17 @@ static const ground_list* ground_near(int fan, const float wb[6]) OP_REQUIRES(si
  * @param f The face.
  * @param wb The search box.
  * @param P The camera's world place.
- * @param q Receives its corners, camera-relative.
+ * @param q Receives its corners, camera-relative, and the cells the terrain draws it in.
  * @param kind Receives its TERRAIN_GROUND_*.
  * @return Its corner count, or 0 when it is not drawn or its corners' box misses the search box. */
 static int ground_face_now(const terrain_snap_fkey* f, const float wb[6], const double P[3], ground_face* q, int* kind) OP_REQUIRES(sim) {
     float b[6];
-    q->key = *f;
     q->nc = terrain_snap_face_corners(&(terrain_snap_face){ .sec = f->sec, .pass = f->pass, .face = f->face }, q->w, kind);
     if (!q->nc) return 0;
     ground_corner_box(q, b);
-    if (!ground_boxes_meet(b, wb) || !terrain_snap_face_verdict(f->sec, f->pass, f->face)) return 0;
+    if (!ground_boxes_meet(b, wb)) return 0;
+    q->cells = terrain_snap_face_cells(f->sec, f->pass, f->face);
+    if (!q->cells) return 0;
     for (int k = 0; k < q->nc; k++)
         for (int c = 0; c < 3; c++) q->w[k][c] -= P[c];
     return q->nc;
@@ -338,18 +310,19 @@ static void ground_feed_tri(int fan, const float v[3][3]) OP_REQUIRES(sim) {
  * It covers what the walk draws of the face: the walk's own triangles and
  * their subdivision lie in the same plane within the same outline.
  * @param fan The fan's index in the scene.
- * @param q The face.
+ * @param w Its corners in order around it, camera-relative.
+ * @param nc Their count, 3 or 4.
  * @param L The camera's linear part (terrain_snap_camera).
  * @param view The projection distance and the optical axis' screen point. */
-static void ground_feed_face(int fan, const ground_face* q, double L[3][3], const float view[3]) OP_REQUIRES(sim) {
+static void ground_feed_flat(int fan, const double w[][3], int nc, double L[3][3], const float view[3]) OP_REQUIRES(sim) {
     double c[4][3];
     float v[5][3];
     int n = 0;
-    for (int k = 0; k < q->nc; k++)
-        for (int r = 0; r < 3; r++) c[k][r] = L[r][0] * q->w[k][0] + L[r][1] * q->w[k][1] + L[r][2] * q->w[k][2];
-    for (int k = 0; k < q->nc; k++) {
+    for (int k = 0; k < nc; k++)
+        for (int r = 0; r < 3; r++) c[k][r] = L[r][0] * w[k][0] + L[r][1] * w[k][1] + L[r][2] * w[k][2];
+    for (int k = 0; k < nc; k++) {
         const double* a = c[k];
-        const double* b = c[(k + 1) % q->nc];
+        const double* b = c[(k + 1) % nc];
         const double ends[2] = { 0.0, (GROUND_NEAR - a[2]) / (b[2] - a[2]) };
         const int take[2] = { a[2] >= GROUND_NEAR, (a[2] >= GROUND_NEAR) != (b[2] >= GROUND_NEAR) };
         for (int e = 0; e < 2; e++) {
@@ -367,22 +340,33 @@ static void ground_feed_face(int fan, const ground_face* q, double L[3][3], cons
     }
 }
 
-/** @brief Feed the captured triangles of bent faces that meet the fan's box and are not steep to carry its shadow.
- * @param g The fan.
- * @param t The see-through triangles.
- * @param n Their count.
- * @param view The projection (ground_corners). */
-static void ground_feed(const ground_fan* g, const terrain_snap_tri* t, int n, const float view[3]) OP_REQUIRES(sim) {
-    for (int i = 0; i < n; i++) {
-        double w[3][3], normal[3];
-        ground_corners(g, &t[i], view, w);
-        int out = !ground_normal(w[0], w[1], w[2], normal);
+/** @brief The point of a quad's surface at a share of the way along its sides, as the terrain divides it: the mean of the corners in the middle.
+ * @param q The quad.
+ * @param u The way from corner 0 to 1.
+ * @param v The way from corner 0 to 3.
+ * @param p Receives the point, camera-relative. */
+static void ground_quad_at(const ground_face* q, double u, double v, double p[3]) {
+    for (int c = 0; c < 3; c++)
+        p[c] = (1.0 - v) * ((1.0 - u) * q->w[0][c] + u * q->w[1][c]) + v * ((1.0 - u) * q->w[3][c] + u * q->w[2][c]);
+}
+
+/** @brief Feed a face to carry a fan's shadow.
+ *
+ * A bent quad goes as the terrain draws it, whole or in its cells, each cell as two
+ * triangles across corners 1 and 3, without the steep ones.
+ * @param fan The fan's index in the scene.
+ * @param q The face.
+ * @param L The camera's linear part (terrain_snap_camera).
+ * @param view The projection distance and the optical axis' screen point. */
+static void ground_feed_face(int fan, const ground_face* q, double L[3][3], const float view[3]) OP_REQUIRES(sim) {
+    if (q->flat) { ground_feed_flat(fan, (const double (*)[3])q->w, q->nc, L, view); return; }
+    static const int k[2][3][2] = { { { 0, 0 }, { 1, 0 }, { 0, 1 } }, { { 1, 0 }, { 1, 1 }, { 0, 1 } } };
+    const int n = q->cells;
+    for (int i = 0; i < 2 * n * n; i++) {
+        double t[3][3], normal[3];
         for (int c = 0; c < 3; c++)
-            out |= fmax(w[0][c], fmax(w[1][c], w[2][c])) < g->lo[c] || fmin(w[0][c], fmin(w[1][c], w[2][c])) > g->hi[c];
-        if (out) continue;
-        float v[3][3];
-        for (int k = 0; k < 3; k++) { v[k][0] = t[i].sx[k]; v[k][1] = t[i].sy[k]; v[k][2] = t[i].vz[k]; }
-        ground_feed_tri(g->fan, (const float (*)[3])v);
+            ground_quad_at(q, (double)(i / 2 % n + k[i % 2][c][0]) / n, (double)(i / 2 / n + k[i % 2][c][1]) / n, t[c]);
+        if (ground_normal(t[0], t[1], t[2], normal)) ground_feed_flat(fan, (const double (*)[3])t, 3, L, view);
     }
 }
 
@@ -414,19 +398,7 @@ static void ground_serve(const ground_fan* g) OP_REQUIRES(sim) {
     float view[3];
     terrain_snap_view(&view[0], &view[1], &view[2]);
     openpete_native_shadow_footprint_on_ground(g->fan, (float)SHADOW_GROUND_REACH, g->floor);
-    int bent = 0;
-    for (int i = 0; i < n; i++) bent += !face[i].flat;
-    if (!bent) {
-        for (int i = 0; i < n; i++) ground_feed_face(g->fan, &face[i], L, view);
-        return;
-    }
-    /* A bent face comes from the capture, which can return the triangles of others
-     * too, listed or not. Then all of them do, so that none is fed twice. */
-    terrain_snap_fkey key[GROUND_FACES];
-    for (int i = 0; i < n; i++) key[i] = face[i].key;
-    const terrain_snap_tri* t;
-    const int nt = terrain_snap_capture_clear(&g->box, key, n, &t);
-    ground_feed(g, t, nt, view);
+    for (int i = 0; i < n; i++) ground_feed_face(g->fan, &face[i], L, view);
 }
 
 void shadow_ground_terrain_fed(void) OP_REQUIRES(sim) {

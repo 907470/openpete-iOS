@@ -256,14 +256,6 @@ typedef struct { int16_t sec; uint8_t pass; uint16_t face; } terrain_snap_fkey;
 int  terrain_snap_capture_listed(const terrain_snap_box* b, int nb, const uint64_t walk[2],
                                  const terrain_snap_fkey* fk, int nfk, const terrain_snap_tri** out,
                                  terrain_snap_census* cen) OP_REQUIRES_SHARED(sim);
-/** @brief terrain_snap_capture_listed for the drawn see-through triangles instead of the opaque ones, with no box that takes the full walk.
- * @param b The box.
- * @param fk The listed faces.
- * @param nfk Their count.
- * @param out Receives the triangles, valid until the next capture. Sectors the last build walked add those of faces that are not listed.
- * @return The triangle count, or -1 when terrain_snap_ready does not hold. */
-int  terrain_snap_capture_clear(const terrain_snap_box* b, const terrain_snap_fkey* fk, int nfk,
-                                const terrain_snap_tri** out) OP_REQUIRES(sim);
 
 /* A walk verdict of one terrain face: dropped (a gate or the back-face cull
  * removed it, or its pass or sector did not run), drawn flat, or drawn on
@@ -333,6 +325,15 @@ int  terrain_snap_face_corners(const terrain_snap_face* f, double w[4][3], int* 
  * @param face The face index within the pass.
  * @return TERRAIN_FACE_DROPPED, TERRAIN_FACE_FLAT or TERRAIN_FACE_NEAR. */
 int  terrain_snap_face_verdict(int sec, int pass, int face) OP_REQUIRES_SHARED(sim);
+/** @brief The cells a drawn terrain face is divided into along each side, by the walk's own route.
+ *
+ * The cells' corners lie at even shares of the way between the face's own, and each
+ * cell is two triangles across the diagonal the whole face is cut at.
+ * @param sec The level sector index.
+ * @param pass The walk pass, 0-5.
+ * @param face The face index within the pass.
+ * @return 0 for a face terrain_snap_face_verdict reads as dropped, 1 for one drawn whole and for every triangle, else 2 or 4. */
+int  terrain_snap_face_cells(int sec, int pass, int face) OP_REQUIRES_SHARED(sim);
 
 /* A level's terrain read from the disc into host bytes, in the record
  * layout the walk's decoders read: the sector records and the texture

@@ -3565,6 +3565,20 @@ static void tn_keycells_fold(tn_wctx* W, unsigned mask, const ngte_cvert* TL,
     tn_fold_corner(BR, W->emit_kn + 9);
 }
 
+/** @brief Decides whether a near quad is drawn in four by four cells rather than two by two.
+ *
+ * By the game's own second queue where the walk follows its queues, else by
+ * face_near_tier4.
+ * @param z The corners' m3 in the order i0, i1, i2, i3.
+ * @param w3 The face record's word 3.
+ * @param rec The face record's guest address.
+ * @param hq_idx The face's HQ record index.
+ * @return 1 for four by four, 0 for two by two. */
+static int face_quad4_routed(const double z[4], uint32_t w3, uint32_t rec, int hq_idx) {
+    if (s_nearq > 0 && s_defer_n > 0) return game_layout.terrain.hq_cells4 != 0 && is_deferred4(rec);
+    return face_near_tier4(z[0], z[1], z[2], z[3], w3, tface_cells_ok(hq_idx), tface_cells_pin(hq_idx));
+}
+
 /** @brief Emits one routed near quad face: the 4x4 cells for a tier-4 face, the 2x2 subdivide otherwise.
  *
  * The tier-4 verdict is face_near_tier4 over the corner depths, with
@@ -3585,11 +3599,8 @@ static void tn_keycells_fold(tn_wctx* W, unsigned mask, const ngte_cvert* TL,
  * @param BR The bottom-right corner. */
 static void terrain_near_emit_face(tn_wctx* W, CPUState* cpu, const tn_nearface* nf,
                                    ngte_cvert TL, ngte_cvert TR, ngte_cvert BL, ngte_cvert BR) {
-    int t4 = (s_nearq > 0 && s_defer_n > 0)
-           ? (game_layout.terrain.hq_cells4 != 0 && is_deferred4(nf->rec))
-           : face_near_tier4(TL.m3, TR.m3, BR.m3, BL.m3, nf->w3,
-                             tface_cells_ok(nf->texid), tface_cells_pin(nf->texid));
-    if (!t4) {
+    const double cz[4] = { TL.m3, TR.m3, BR.m3, BL.m3 };
+    if (!face_quad4_routed(cz, nf->w3, nf->rec, nf->texid)) {
         /* The drain inserts a tier-4 face as its 16 cells: the 2x2 keys
          * each fragment by the cell containing it. */
         tn_keycells K; K.n = 0;
@@ -23103,7 +23114,6 @@ static tn_wctx  s_snap_W;              /* the capture's private run (serial 0) *
 static mod_fvec s_snap_wv;             /* its triangles (ttri) */
 static mod_fvec s_snap_out;            /* the capture's result (terrain_snap_tri) */
 static tn_snapgrid s_snap_grid;
-static int      s_snap_clear OP_GUARDED_BY(sim);   /* 1 while a capture takes the see-through triangles */
 
 /** @brief Keep a finished build's walk inputs as the snap capture's source.
  * @param G The build's walk inputs.
@@ -23204,7 +23214,7 @@ static void tn_snap_take_face(const ttri* t, int i, int k, const uint64_t set[2]
     int taken = 0;
     for (int j = i; j < k; j++) {
         const ttri* T = &t[j];
-        if (!T->blend != !s_snap_clear || T->fill) continue;
+        if (T->blend || T->fill) continue;
         float b[6] = { 1e30f, 1e30f, -1e30f, -1e30f, 1e30f, -1e30f };
         tn_snap_bounds(T, b);
         uint64_t hit[2];
@@ -23460,15 +23470,6 @@ int terrain_snap_capture_listed(const terrain_snap_box* b, int nb, const uint64_
     return n;
 }
 
-int terrain_snap_capture_clear(const terrain_snap_box* b, const terrain_snap_fkey* fk, int nfk,
-                               const terrain_snap_tri** out) OP_REQUIRES(sim) {
-    static const uint64_t none[2];
-    s_snap_clear = 1;
-    const int n = terrain_snap_capture_listed(b, 1, none, fk, nfk, out, NULL);
-    s_snap_clear = 0;
-    return n;
-}
-
 /* ---- face verdicts for the snap carry (terrain_snap_sectors, _faces,
  * _face_verdict) ---- */
 
@@ -23646,8 +23647,9 @@ static int tn_snap_vi(int sec) {
  * @param vi The sector's visible index.
  * @param pass The walk pass, 0-5.
  * @param face The face index within the pass.
+ * @param cells NULL, or receives for a drawn face the cells along a side (terrain_snap_face_cells).
  * @return TERRAIN_FACE_DROPPED, TERRAIN_FACE_FLAT or TERRAIN_FACE_NEAR. */
-static int tn_face_verdict_at(int vi, int pass, int face) {
+static int tn_face_verdict_at(int vi, int pass, int face, int* cells) {
     static lvert sv[256];
     const tn_wcfg* G = &s_snap_G;
     const tscache_t* SC = G->SC[vi];
@@ -23679,6 +23681,7 @@ static int tn_face_verdict_at(int vi, int pass, int face) {
     tn_facegate g;
     tn_face_classify(&fc, &g);
     const char* why = tn_face_gate(&fc, &g);
+    if (cells) *cells = !g.near || !F->quad ? 1 : face_quad4_routed(g.cz, F->w3, fc.rec, F->hq_idx) ? 4 : 2;
     s_hq_bank = 0;
     if (why || (!g.near && g.late_drop)) return TERRAIN_FACE_DROPPED;
     return g.near ? TERRAIN_FACE_NEAR : TERRAIN_FACE_FLAT;
@@ -23687,7 +23690,12 @@ static int tn_face_verdict_at(int vi, int pass, int face) {
 int terrain_snap_face_verdict(int sec, int pass, int face) OP_REQUIRES_SHARED(sim) {
     if (!terrain_snap_ready()) return TERRAIN_FACE_DROPPED;
     const int vi = tn_snap_vi(sec);
-    return vi < 0 ? TERRAIN_FACE_DROPPED : tn_face_verdict_at(vi, pass, face);
+    return vi < 0 ? TERRAIN_FACE_DROPPED : tn_face_verdict_at(vi, pass, face, NULL);
+}
+int terrain_snap_face_cells(int sec, int pass, int face) OP_REQUIRES_SHARED(sim) {
+    int cells = 0;
+    const int vi = terrain_snap_ready() ? tn_snap_vi(sec) : -1;
+    return vi >= 0 && tn_face_verdict_at(vi, pass, face, &cells) != TERRAIN_FACE_DROPPED ? cells : 0;
 }
 
 /** @brief The world box of a face's corners, full-world units, at the pass's vertex-animation phase.
@@ -23868,7 +23876,7 @@ static void tn_snap_face_add(int vi, int pass, int f, const float b[6], const ui
     if (!(fh[0] | fh[1]) || mod_fvec_reserve_noted(&s_snap_facev, s_snap_facev.count + 1) != 0) return;
     terrain_snap_face* o = (terrain_snap_face*)s_snap_facev.data + s_snap_facev.count++;
     o->sec = (int16_t)s_snap_G.visidx[vi]; o->pass = (uint8_t)pass; o->face = (uint16_t)f;
-    o->verd = (uint8_t)tn_face_verdict_at(vi, pass, f);
+    o->verd = (uint8_t)tn_face_verdict_at(vi, pass, f, NULL);
     o->hit[0] = fh[0]; o->hit[1] = fh[1];
 }
 
