@@ -578,6 +578,12 @@ int   openpete_keymap_action_bound(openpete_action_t a);
  * parses every registry default through the name lookup. */
 void openpete_keymap_install_sdl(void);
 
+/** @brief Return the label SDL gives a face button on a type of gamepad.
+ * @param type The SDL_GamepadType.
+ * @param button The SDL_GamepadButton.
+ * @return "A", "Cross" and so on; NULL for a button that is no face button. */
+const char* openpete_keymap_pad_face_label(int type, int button);
+
 /* ---- boot ------------------------------------------------------------ */
 
 /** @brief Seed every action from its registry default.

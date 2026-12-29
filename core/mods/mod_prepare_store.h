@@ -5,6 +5,7 @@
  * images. Results stand in <root>/<mod id>/<game id>/:
  *
  *   <key16>-<n>/files/   what run n wrote; <key16> is the key's first 16 digits
+ *   <key16>-<n>/unfinished  stands while the mod's code runs
  *   <key16>-<n>/record   the whole key and each file's path, size and SHA-256
  *   <key16>.failed       the reason the mod gave when it refused the key
  *   obj-<n>/             a copy of a mod's object that a run loaded
@@ -19,9 +20,11 @@
  * for a key takes the next number, and the highest number wins.
  *
  * At its first use of a directory a process deletes what nobody needs, when no
- * other process uses the directory, and then holds the lock shared until it
- * ends. What it selected therefore stays. A file of a newer format is neither used
- * nor deleted, and a link is never followed.
+ * other process uses the directory. A run found unfinished then belongs to a
+ * process that has ended: the mod's step crashed, or the game was closed
+ * from outside. It becomes a remembered failure of its key. The process then
+ * holds the lock shared until it ends, so what it selected stays. A file of a
+ * newer format is neither used nor deleted, and a link is never followed.
  *
  * Every function may be called from any thread. Texts and results are copied
  * out. Engine-internal. */
@@ -39,6 +42,15 @@ extern "C" {
 
 /** Capacity of a reason, its NUL included. */
 #define OPENPETE_PREP_WHY_MAX 512
+
+/** The remembered reason of a run whose process ended before it. */
+#define OPENPETE_PREP_STOPPED \
+    "the game stopped while it made them, by a fault in the mod or because it was forced to close. To try again, " \
+    "switch the mod on (off and on when it is on) and restart the game"
+
+/** Why a file is no input under any pattern, for a sentence about it. */
+#define OPENPETE_PREP_NO_INPUT \
+    "a name that starts with a dot or ends in ~, and a file more than 16 folders deep, is never an input"
 
 /** A setting the mod declares. */
 typedef struct openpete_prep_setting {
@@ -71,7 +83,7 @@ typedef struct openpete_prep_inputs {
     int         verify;       /**< Hash a result's files before this process first uses it. */
 } openpete_prep_inputs_t;
 
-/** Never hash a disc image: OPENPETE_PREP_UNKNOWN when its hash is not in memory. */
+/** Never hash a disc image: OPENPETE_PREP_UNKNOWN when its hash is not known from an earlier read. */
 #define OPENPETE_PREP_NO_DISC_READ 1u
 /** Pass over a remembered failure. */
 #define OPENPETE_PREP_RETRY 2u
@@ -133,7 +145,8 @@ const char* openpete_prep_key_hex(const openpete_prep_key_t* key);
  * @param key The key.
  * @param rel The file, relative to the mod's directory.
  * @param sha Receives the hash of its content on 1.
- * @return 1 when the key covers it, 0 when it is declared and was absent, -1 when nothing declares it. */
+ * @return 1 when the key covers it, 0 when it is declared and was absent, -1 when nothing declares it,
+ *         -2 when no pattern can (OPENPETE_PREP_NO_INPUT). */
 int openpete_prep_key_file(const openpete_prep_key_t* key, const char* rel, uint8_t sha[32]);
 
 /** @brief Look up a disc in a key.
@@ -188,7 +201,7 @@ void openpete_prep_lookup_finish(openpete_prep_job_t* job, openpete_prep_found_t
 /** A run's new, incomplete result. */
 typedef struct openpete_prep_run openpete_prep_run_t;
 
-/** @brief Claim a directory for a run's outputs.
+/** @brief Claim a directory for a run's outputs and mark it unfinished, before any of the mod's code runs.
  * @param in The inputs.
  * @param key Their key.
  * @param why Receives the reason on NULL, OPENPETE_PREP_WHY_MAX bytes.
@@ -201,12 +214,14 @@ openpete_prep_run_t* openpete_prep_run_begin(const openpete_prep_inputs_t* in, c
  * @param data The content.
  * @param size Its size.
  * @param why Receives the reason on failure, OPENPETE_PREP_WHY_MAX bytes.
- * @return 0, or -1 on a refused path or a failed write, after which the run cannot succeed. */
+ * @return 0, -1 on a failed write, or -2 when the path is refused or taken by another output; the run cannot succeed after either. */
 int openpete_prep_run_write(openpete_prep_run_t* run, const char* rel, const void* data, uint64_t size, char* why);
 
 /** @brief Turn a run's files into a result when the inputs are still those of its key, and free the run.
  *
- * On any outcome but a hit the run's directory is deleted.
+ * The run's mark goes first: none of the mod's code runs any more, so an end
+ * of the process from here on is no crash of the mod. On any outcome but a hit
+ * the run's directory is deleted.
  * @param run The run; none of its threads writes any more.
  * @param now The inputs as they are now, the settings read again.
  * @param ctl How it is watched, or NULL.
@@ -214,7 +229,11 @@ int openpete_prep_run_write(openpete_prep_run_t* run, const char* rel, const voi
 void openpete_prep_run_finish(openpete_prep_run_t* run, const openpete_prep_inputs_t* now, const openpete_prep_ctl_t* ctl,
                               openpete_prep_found_t* out);
 
-/** @brief Delete a run's directory and free the run.
+/** @brief Say that a run which goes on is no reason to take the end of the process for a crash.
+ * @param run The run. */
+void openpete_prep_run_unmark(openpete_prep_run_t* run);
+
+/** @brief Delete a run's directory, its mark first, and free the run.
  * @param run The run, or NULL; none of its threads writes any more. */
 void openpete_prep_run_drop(openpete_prep_run_t* run);
 
@@ -225,6 +244,11 @@ void openpete_prep_run_drop(openpete_prep_run_t* run);
  * @return 0, or -1 when it could not be written. */
 int openpete_prep_failure_save(const openpete_prep_inputs_t* in, const openpete_prep_key_t* key, const char* text);
 
+/** @brief Forget the failure remembered for a key, so that the next start runs the step again.
+ * @param in The inputs.
+ * @param key Their key. */
+void openpete_prep_failure_forget(const openpete_prep_inputs_t* in, const openpete_prep_key_t* key);
+
 /** @brief Create a directory for a copy of the mod's object; a later process deletes it.
  * @param in The inputs.
  * @param key Their key.
@@ -232,6 +256,10 @@ int openpete_prep_failure_save(const openpete_prep_inputs_t* in, const openpete_
  * @param why Receives the reason on failure, OPENPETE_PREP_WHY_MAX bytes.
  * @return 0, or -1. */
 int openpete_prep_object_dir(const openpete_prep_inputs_t* in, const openpete_prep_key_t* key, char* dir, char* why);
+
+/** @brief Return how many disc images this process has read to hash them.
+ * @return The number. */
+int openpete_prep_disc_hashes(void);
 
 /** @brief Delete everything stored for one mod and game.
  *

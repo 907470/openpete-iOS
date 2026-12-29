@@ -7,7 +7,10 @@
  * runs on the sim thread against a warm cache. A job is an opaque step
  * function and its argument, so any work an enable must finish before entry
  * (a code-object compile included) rides the same queue. The lookup lane runs
- * the searches for stored prepare results (mod_prepare_store.h).
+ * the searches for stored prepare results (mod_prepare_store.h), the
+ * conversion lane the mods' prepare steps (mod_prepare_run.h). A job whose code
+ * does not return can be abandoned: its lane stays taken, and nothing waits
+ * for it.
  * Engine-internal. */
 #ifndef OPENPETE_MODS_MOD_PREPARE_H
 #define OPENPETE_MODS_MOD_PREPARE_H
@@ -28,6 +31,7 @@ typedef int (*mod_prep_fn)(void* arg);
 typedef enum mod_prep_lane {
     MOD_PREP_SHADERS = 0,
     MOD_PREP_LOOKUPS,
+    MOD_PREP_CONVERSIONS,
     MOD_PREP_LANES
 } mod_prep_lane_t;
 
@@ -77,9 +81,22 @@ void mod_prep_release(mod_prep_job_t* job);
  * @return 1 on the worker, else 0. */
 int mod_prep_on_worker(void);
 
+/** @brief Give up a job: nothing waits for it any more, and the submitter's hold is dropped.
+ *
+ * While the job runs its lane starts no other. A job that still waits in its
+ * queue is run when its turn comes, so its step has to test for this itself.
+ * @param job The job. */
+void mod_prep_abandon(mod_prep_job_t* job);
+
+/** @brief Report whether an abandoned job still runs on a lane.
+ * @param lane The lane.
+ * @return 1 when it does. */
+int mod_prep_blocked(mod_prep_lane_t lane);
+
 /** @brief Stop every lane: drop the queued jobs unrun, let the running ones finish, and join the threads.
  *
- * A dropped job reads as done with result -1. Safe without a worker. */
+ * A dropped job reads as done with result -1. A lane an abandoned job runs on
+ * is not joined. Safe without a worker. */
 void mod_prep_shutdown(void);
 
 #ifdef __cplusplus

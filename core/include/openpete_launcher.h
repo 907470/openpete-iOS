@@ -317,6 +317,17 @@ void openpete_launcher_progress(const char* stage, int done, int total);
  * @return fn's return value. */
 int  openpete_launcher_run_task(openpete_launcher_task_fn fn, void* userdata);
 
+/** @brief Offer the player to skip the work the progress screen shows, or withdraw the offer; either forgets an earlier answer.
+ *
+ * While it stands the screen draws a chip below the bar, and C, a pad's West
+ * button or a click on the chip takes it. Quitting is a gesture of its own.
+ * @param on Non-zero to offer. */
+void openpete_launcher_skip_offer(int on);
+
+/** @brief Report whether the player took the standing offer to skip.
+ * @return 1 when taken, from any thread. */
+int openpete_launcher_skip_taken(void);
+
 /** @brief Run a stage that uses every core (the first-boot module build) as openpete_launcher_run_task does, with the launcher's pipeline compile paused for its duration.
  *
  * Each compile worker finishes the pipeline it holds and starts no other
@@ -437,7 +448,7 @@ int  openpete_launcher_return_request(void);
  * Async-signal-safe: two atomic stores. */
 void openpete_launcher_return_cancel(void);
 
-/** @brief Withdraw a requested return when the session's exit status is not OPENPETE_EXIT_OK.
+/** @brief Record the session's exit status, and withdraw a requested return when it is not OPENPETE_EXIT_OK.
  *
  * @param rc The game entry's exit status. */
 void openpete_launcher_return_settle(int rc);

@@ -103,7 +103,9 @@
     NO(freecam_pose_get, "it acts on the running game") \
     NO(freecam_pose_set, "it acts on the running game") \
     NO(register_host_hook, "entry registers it") \
-    NO(texture_filter_set, "it acts on the running game")
+    NO(texture_filter_set, "it acts on the running game") \
+    YES(read_sectors) \
+    NO(prepared_dir, "the result is not written yet; use `output_write`")
 
 #define MOD_PREPARE_API_TABLE(SHARED, OWN) \
     SHARED(log) \
@@ -114,7 +116,8 @@
     SHARED(game_id) \
     SHARED(game_installed) \
     SHARED(read_sector) \
-    OWN(read_sectors) \
+    OWN(mod_dir) \
+    SHARED(read_sectors) \
     OWN(file_read) \
     OWN(disc_info) \
     OWN(output_write) \

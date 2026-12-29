@@ -161,6 +161,36 @@ int openpete_mods_prepare(const openpete_options_t* opts,
                           openpete_mods_progress_fn progress,
                           openpete_mods_run_task_fn run_task);
 
+/* The screen openpete_mods_prepare_steps shows and asks. */
+typedef struct openpete_mods_prepare_ui {
+    openpete_mods_progress_fn progress;
+    int  (*quit)(void);            /* the player asked to quit: every step stops */
+    void (*skippable)(int on);     /* a mod's step starts or has ended: offer to skip it */
+    int  (*skipped)(void);         /* the player asked to skip the step that was offered last */
+} openpete_mods_prepare_ui_t;
+
+/** @brief Find or make the files of every boot mod whose manifest has a [prepare] block, before openpete_mods_init.
+ *
+ * Discovers, parses and sorts the mods, which openpete_mods_init then takes
+ * over, looks for each such mod's stored result, and runs the step of those
+ * without one, one at a time, in load order. A mod whose step fails, is
+ * skipped or does not stop when asked is loaded and stays off for the session, with
+ * the mods that need it; its row in openpete_mods_menu_info says why. Without such a mod neither
+ * callback runs. A signal or a closed console during a step cancels it, and
+ * the process then ends here.
+ * @param opts Parsed options.
+ * @param ui The screen, or NULL.
+ * @param run_task Runs the pass, or NULL to run it inline. */
+void openpete_mods_prepare_steps(const openpete_options_t* opts, const openpete_mods_prepare_ui_t* ui,
+                                 openpete_mods_run_task_fn run_task);
+
+/** @brief Report whether the code of a prepare step that was given up still runs.
+ *
+ * Its thread lives until the process ends, which then has to go through
+ * openpete_crash_terminate_now.
+ * @return 1 while it does. */
+int openpete_mods_prepare_abandoned(void);
+
 /** @brief Compile every source mod in the resolved mods root, for the --compile-mods utility mode.
  *
  * Runs before any game is identified and reads no game descriptor. The SDK
@@ -668,6 +698,11 @@ typedef struct {
                            * parked */
     uint32_t reload_addr; /* the parked override's guest address when
                            * reload_deferred is 1 */
+    const char* held;     /* why the mod is loaded but may not enter: its
+                           * prepared files, or a mod it needs, are missing;
+                           * "" for none */
+    const char* without;  /* why the mod runs without its prepared files, which
+                           * its manifest allows; "" for none */
 } openpete_mods_menu_info_t;
 /** @brief Fill the Mods panel row for loaded mod i.
  *

@@ -13,8 +13,6 @@
 /* A mod directory and a path below it. */
 #define DEPS_PATH_MAX 2304
 #define DEPS_MOD_TAG  "<mod>"
-/* The deepest directory below src/ that the key reads; ends a link that leads back up. */
-#define DEPS_DEPTH_MAX 16
 
 /** @brief A growing text; `s` stays NUL-terminated and is NULL after a failed allocation. */
 typedef struct {
@@ -246,12 +244,7 @@ int openpete_mod_deps_hash(const char* deps_path, const char* mod_dir, openpete_
     return n;
 }
 
-/** @brief Report whether a name below src/ counts as content.
- *
- * Editors keep swap, lock and backup files beside a file (`.a.c.swp`, `.#a.h`,
- * `a.h~`), which come and go without an edit. A `.c` name always counts, since
- * the loader compiles each one it finds. */
-static int src_name_counts(const char* name) {
+int openpete_mod_name_counts(const char* name) {
     const size_t n = strlen(name);
     if (!strcmp(name, ".") || !strcmp(name, "..")) return 0;
     if (n > 2 && !strcmp(name + n - 2, ".c")) return 1;
@@ -275,7 +268,7 @@ static char** src_names(const char* dir, size_t* n_out) {
     DIR* d = opendir(dir);
     const struct dirent* e;
     while (d && (e = readdir(d)) != NULL) {
-        if (!src_name_counts(e->d_name)) continue;
+        if (!openpete_mod_name_counts(e->d_name)) continue;
         if (n == cap) {
             cap = cap ? cap * 2 : 16;
             char** grown = (char**)realloc(names, cap * sizeof *names);
@@ -311,7 +304,7 @@ static void walk_dir(const char* mod_dir, const char* rel, int depth, openpete_m
         if (cut) continue;
         snprintf(path, sizeof path, "%s/%s", mod_dir, sub);
         if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
-            if (depth < DEPS_DEPTH_MAX) walk_dir(mod_dir, sub, depth + 1, visit, user);
+            if (depth < OPENPETE_MOD_WALK_DEPTH) walk_dir(mod_dir, sub, depth + 1, visit, user);
             continue;
         }
         visit(sub, user);

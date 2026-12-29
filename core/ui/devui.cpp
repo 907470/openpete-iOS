@@ -2275,6 +2275,19 @@ static void draw_mod_reload_pending(const openpete_mods_menu_info_t &mi)
     devui_census((std::string("mod ") + mi.id + " " + line).c_str(), "Mods");
 }
 
+/** @brief Draw the reason a loaded mod may not enter, or runs without its prepared files, below its row while there is one.
+ *
+ * @param mi The mod's menu info. */
+static void draw_mod_held(const openpete_mods_menu_info_t &mi)
+{
+    if (!mi.held[0] && !mi.without[0]) return;
+    const std::string text = mi.held[0] ? mi.held : std::string("Runs without its prepared files: ") + mi.without;
+    ImGui::Indent();
+    ImGui::TextWrapped("%s", text.c_str());
+    ImGui::Unindent();
+    devui_census((std::string("mod ") + mi.id + (mi.held[0] ? " held: " : ": ") + text).c_str(), "Mods");
+}
+
 /** @brief Draw a mod's enable checkbox, which queues the toggle; disabled while the mod owns the level being played.
  *
  * The loader applies the toggle at the next tick boundary and the row reads
@@ -2301,7 +2314,7 @@ static void draw_mod_enable_box(const openpete_mods_menu_info_t &mi)
  *
  * The node holds the mod's config rows, its bracketed UI body, its custom-level
  * rows and its bus and service lines; the boot reveal opens it. A pending
- * deferred reload adds a line under the row.
+ * deferred reload and the reason a mod may not enter add a line each under the row.
  * @param i The mod's loader index.
  * @param mi The mod's menu info.
  * @param snap The membership snapshot loaded for this present, or NULL. */
@@ -2335,6 +2348,7 @@ static void draw_mod_row(int i, const openpete_mods_menu_info_t &mi,
         }
     }
     draw_mod_reload_pending(mi);
+    draw_mod_held(mi);
 }
 
 /** @brief Draw one row per mod refused at load whose id passes the filter: a cleared, disabled checkbox, the id, and the reason.

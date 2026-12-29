@@ -44,6 +44,7 @@ namespace fs = std::filesystem;
 /* ---- a file call that ends the process or fails ---- */
 
 enum class Fault { None, Die, Half, Fail };
+static std::string s_first_removed; /* the first path remove() was given since this was emptied */
 static Fault s_fault;
 static int s_fault_at, s_calls;
 
@@ -93,7 +94,10 @@ int __wrap_fclose(FILE* f) {
     return bad ? EOF : rc;
 }
 /** @brief remove with the fault. */
-int __wrap_remove(const char* path) { return fault_here() ? -1 : __real_remove(path); }
+int __wrap_remove(const char* path) {
+    if (s_first_removed.empty()) s_first_removed = path;
+    return fault_here() ? -1 : __real_remove(path);
+}
 #ifdef _WIN32
 int __real__commit(int fd);
 /** @brief _commit with the fault. */
@@ -474,6 +478,9 @@ static void kill_process(int pid) {
 #endif
 }
 
+/** @brief The lanes' threads ask for the crash handler's stack, which this test does without. */
+extern "C" void openpete_crash_thread_attach(void) {}
+
 /* ---- checks ---- */
 
 /** @brief Paths and patterns. */
@@ -520,6 +527,22 @@ static void check_key() {
     check(openpete_prep_key_file(f.key, "data/x/a.wav", sha) == -1, "* stays within a name");
     check(openpete_prep_key_file(f.key, "src/main.c", sha) == -1, "an undeclared file");
     check(openpete_prep_key_file(f.key, "src/prepare/../main.c", sha) == -1, "a path that climbs out is undeclared");
+    put(dir + "/data/.table.wav", "1");
+    put(dir + "/data/b.wav~", "1");
+    put(dir + "/data/.hidden/a.wav", "1");
+    in.files = {"data/**"};
+    Found g;
+    look(in, g);
+    check(openpete_prep_key_file(g.key, "data/a.wav", sha) == 1, "** covers a plain name");
+    for (const char* rel : {"data/.table.wav", "data/b.wav~", "data/.hidden/a.wav", "data/.none", "a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r"})
+        check(openpete_prep_key_file(g.key, rel, sha) == -2, std::string("no pattern covers ") + rel);
+    put(dir + "/data/.own.c", "1");
+    look(in, g);
+    check(openpete_prep_key_file(g.key, "data/.own.c", sha) == 1, "a .c file counts whatever its name starts with");
+    for (const char* pattern : {"data/.table.wav", "data/*~", ".build/**"}) {
+        in.files = {pattern};
+        check(look(in, g) == OPENPETE_PREP_ERROR && std::strstr(g.why, "never an input"), std::string("a pattern that spells one is an error: ") + pattern);
+    }
     in.files = {"../other/x"};
     check(look(in, f) == OPENPETE_PREP_ERROR && f.why[0], "a pattern that climbs out is an error");
     in.files.clear();
@@ -618,7 +641,7 @@ static void check_results() {
         openpete_prep_found_free(&g);
         run = openpete_prep_run_begin(in.get(), f.key, why);
         openpete_prep_run_write(run, "Sfx/a.wav", "1", 1, why);
-        check(openpete_prep_run_write(run, rel, "1", 1, why) == -1 && why[0], std::string("a refused output: ") + rel);
+        check(openpete_prep_run_write(run, rel, "1", 1, why) == -2 && why[0], std::string("a refused output: ") + rel);
         openpete_prep_run_finish(run, in.get(), nullptr, &g);
         check(g.state == OPENPETE_PREP_ERROR, "a run with a refused output fails");
     }
@@ -776,6 +799,72 @@ static void check_processes() {
     waiting.finish();
 }
 
+/** @brief A process that ends inside a run, and what the next one makes of the mark it left. */
+static void check_unfinished() {
+    In in("end-mod");
+    const std::string mark = "/unfinished";
+    Proc writer("begin:end-mod:1 ready wait:never");
+    writer.next();
+    const std::string gen = writer.gen == "-" ? std::string() : writer.gen;
+    const int pid = writer.next();
+    std::string part;
+    for (const std::string& name : names(in.place()))
+        if (name.size() > 17 && name[16] == '-') part = name;
+    check(there(in.place() + "/" + part + mark), "a run is marked while it goes on");
+    check(Proc("look:end-mod:1").finish() == OPENPETE_PREP_MISS && there(in.place() + "/" + part + mark), "a run whose process lives is no failure");
+    kill_process(pid);
+    writer.finish();
+    Found f, g;
+    check(look(in, f) == OPENPETE_PREP_FAILED && !std::strcmp(f.why, OPENPETE_PREP_STOPPED), "one whose process has ended is a remembered failure");
+    check(!there(in.place() + "/" + part), "and its files are gone");
+    in.c.version = 2;
+    check(look(in, g) == OPENPETE_PREP_MISS, "other inputs are tried");
+    in.c.version = 1;
+    openpete_prep_failure_forget(in.get(), f.key);
+    check(look(in, g) == OPENPETE_PREP_MISS, "a forgotten failure is tried again");
+    check(make(in, g) == OPENPETE_PREP_HIT && !there(std::string(g.dir) + "/.." + mark), "a run that ended has no mark");
+
+    char why[OPENPETE_PREP_WHY_MAX];
+    in.c.version = 3;
+    look(in, g);
+    openpete_prep_run_t* run = openpete_prep_run_begin(in.get(), g.key, why);
+    openpete_prep_run_unmark(run);
+    check(names(in.place()).size() > 2 && !there(std::string(g.dir) + mark), "an abandoned run has none either");
+    openpete_prep_run_drop(run);
+
+    /* The process can end while a run is cleaned up or checked, which is no crash of the mod. */
+    Found h;
+    run = openpete_prep_run_begin(in.get(), g.key, why);
+    std::string at;
+    for (const std::string& name : names(in.place()))
+        if (there(in.place() + "/" + name + mark)) at = in.place() + "/" + name;
+    for (int i = 0; i < 20; i++) put(at + "/other-" + std::to_string(i), "x");
+    s_first_removed.clear();
+    openpete_prep_run_drop(run);
+    check(!at.empty() && s_first_removed == at + mark && !there(at), "a dropped run loses its mark before its files");
+    struct Watch { std::string mark; int asked, marked; } watch = {at + mark, 0, 0};
+    openpete_prep_ctl_t ctl = {};
+    ctl.user = &watch;
+    ctl.cancelled = [](void* u) {
+        Watch* const w = static_cast<Watch*>(u);
+        w->asked++;
+        w->marked += there(w->mark);
+        return 0;
+    };
+    run = openpete_prep_run_begin(in.get(), g.key, why);
+    check(there(watch.mark), "the next run has the same place");
+    (void)fill(run, 3);
+    openpete_prep_run_finish(run, in.get(), &ctl, &h);
+    check(h.state == OPENPETE_PREP_HIT && watch.asked > 0 && watch.marked == 0, "a run has no mark while its inputs are read again");
+
+    in.c.version = 4;
+    look(in, g);
+    run = openpete_prep_run_begin(in.get(), g.key, why);
+    check(openpete_prep_run_write(run, "Tex/a.png", "x", 1, why) == 0 && openpete_prep_run_write(run, "tex/a.png", "x", 1, why) == -2,
+          "a name that differs in case alone is told from a failed write");
+    openpete_prep_run_drop(run);
+}
+
 /** @brief End, or fail, a writing process at every file call of a run, and look at what the next one finds. */
 static void check_every_step(const char* mode) {
     int hits = 0, misses = 0, bad = 0, n = 1;
@@ -787,7 +876,7 @@ static void check_every_step(const char* mode) {
         size_t gens = 0;
         for (const std::string& name : names(place)) gens += name.size() > 17 && name[16] == '-';
         if (found == OPENPETE_PREP_HIT && gens == 1) hits++;
-        else if (found == OPENPETE_PREP_MISS && gens == 0) misses++;
+        else if ((found == OPENPETE_PREP_MISS || (found == OPENPETE_PREP_FAILED && std::string(mode) != "fail")) && gens == 0) misses++;
         else bad++;
         if (done == 1) break; /* fewer calls than n: the run was whole */
     }
@@ -860,6 +949,7 @@ int main(int argc, char** argv) {
     check_failures();
     check_clean();
     check_processes();
+    check_unfinished();
     check_every_step("die");
     check_every_step("half");
     check_every_step("fail");

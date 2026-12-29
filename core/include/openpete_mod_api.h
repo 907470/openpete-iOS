@@ -2337,6 +2337,33 @@ typedef struct openpete_mod_api {
     int (*texture_filter_set)(openpete_mod_t* self, int channel,
                               const char* name);
     /** @} */
+
+    /** @name Prepared files
+     * @{ */
+    /**
+     * @brief Read consecutive raw sectors of an installed game's disc.
+     *
+     * As `read_sector`, which it equals for a count of 1.
+     * @param game An `OPENPETE_MOD_GAME_*` id.
+     * @param lba First sector, counted from the start of the image.
+     * @param count Number of sectors.
+     * @param buf Receives `count * 2352` bytes.
+     * @return 0, or -1 when the call is refused or any sector cannot be read.
+     * @since api 14
+     */
+    int (*read_sectors)(openpete_mod_t* self, const char* game, uint32_t lba, uint32_t count, uint8_t* buf);
+    /**
+     * @brief Return the directory of the files the mod's prepare step wrote.
+     *
+     * The files are complete when `openpete_mod_entry` runs. The mod reads
+     * them and changes none.
+     * @return An absolute path, valid until the mod is reloaded, or NULL for
+     *         a mod without a `[prepare]` block and for one with
+     *         `required = false` whose step failed.
+     * @since api 14
+     */
+    const char* (*prepared_dir)(openpete_mod_t* self);
+    /** @} */
 } openpete_mod_api_t;
 
 /**

@@ -58,6 +58,12 @@ void post_gesture(const std::string& what) {
         OPL_INFO_F("launcher", "%s", "scripted quit gesture: sigterm");
         (void)raise(SIGTERM);
         return;
+    } else if (what == "skip") {
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.windowID = win ? SDL_GetWindowID(win) : 0;
+        e.key.key = SDLK_C;
+        e.key.scancode = SDL_SCANCODE_C;
+        e.key.down = true;
     } else if (what == "escape") {
         e.type = SDL_EVENT_KEY_DOWN;
         e.key.windowID = win ? SDL_GetWindowID(win) : 0;
@@ -80,7 +86,8 @@ void post_gesture(const std::string& what) {
 const char* point_of_stage(const char* stage) {
     static const struct { const char* prefix; const char* point; } k_points[] = {
         {"COPYING", "copy"}, {"READING", "read"}, {"TRANSLATING", "translate"},
-        {"BUILDING", "build"}, {"LINKING", "link"}, {"COMPILING MODS", "mods"}};
+        {"BUILDING", "build"}, {"LINKING", "link"}, {"COMPILING MODS", "mods"},
+        {"Preparing ", "prepare"}};
     for (const auto& p : k_points)
         if (stage && !strncmp(stage, p.prefix, strlen(p.prefix))) return p.point;
     return "";

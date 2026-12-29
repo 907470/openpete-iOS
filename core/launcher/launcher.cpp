@@ -44,6 +44,7 @@
 // text on a panel surface (launcher_panel_inject, launcher_panel_inject_refusal).
 #include "launcher_internal.h"
 #include "openpete_env_rows.h"
+#include "openpete_keymap.h"
 #include "openpete_thread_roles.h"
 #include "launcher_pace.h"
 #include "launcher_picker.h"
@@ -311,6 +312,44 @@ void draw_quit_ask(const Frame& f) {
     chip_centred(f, "quit.ask", kStepChipY, 14, IM_COL32_WHITE, "Press again to quit");
 }
 
+/* The offer to skip the work shown (openpete_launcher_skip_offer): set by the
+ * worker, taken on the launcher's thread. */
+std::atomic<bool> s_skip_offered{false}, s_skip_taken{false};
+
+/** @brief Take the standing offer to skip. */
+void skip_take(const char* how) {
+    if (!s_skip_offered.load() || s_skip_taken.exchange(true)) return;
+    OPL_INFO_F("launcher", "progress view: skip taken by %s", how);
+}
+
+/** @brief Read an event as the skip gesture: C or a pad's West button while the offer stands.
+ * @param e The event.
+ * @return true when the event was the gesture. */
+bool skip_gesture(const SDL_Event& e) {
+    if (!s_skip_offered.load()) return false;
+    const bool key = e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_C && !e.key.repeat;
+    const bool pad = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_WEST;
+    if (!key && !pad) return false;
+    skip_take(key ? "C" : "West");
+    return true;
+}
+
+/** @brief Draw the skip chip below the bar while the offer stands; a click on it takes the offer.
+ *
+ * The pad's button goes by the label the open gamepad carries, or X without one.
+ * @param f The frame mapping. */
+void draw_skip(const Frame& f) {
+    if (!s_skip_offered.load()) return;
+    const char* label = openpete_keymap_pad_face_label(SDL_GetGamepadType(s.pad), SDL_GAMEPAD_BUTTON_WEST);
+    const std::string text = std::string("C, or ") + (label ? label : "X") + " on the pad: start without this mod";
+    chip_centred(f, "skip", kBarY + kBandY + kBarH + 18.0f, 12, IM_COL32_WHITE,
+                 s_skip_taken.load() ? "Stopping" : text.c_str());
+    float r[4];
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && launcher_manifest_find("skip.panel", r) &&
+        ImGui::IsMouseHoveringRect(ImVec2(r[0], r[1]), ImVec2(r[2], r[3]), false))
+        skip_take("a click");
+}
+
 /** @brief Draw the progress screen: the step chip and the bar below it, with no banner, footer or panel.
  *
  * The step chip reads the stage's step line (launcher_progress_line: its
@@ -336,6 +375,7 @@ void draw_progress(const Frame& f, const View& v) {
     const ImVec2 b(f.ox + (kLayoutW - kBarX) * f.scale, a.y + kBarH * f.scale);
     launcher_shape_bar("bar", a, b, f.scale, frac, IM_COL32(150, 130, 190, 255), IM_COL32(240, 138, 30, 255),
                        IM_COL32(50, 38, 80, 255), kBarBorder);
+    draw_skip(f);
 }
 
 /** @brief Draw the pending screen's line where the selector's first entry goes.
@@ -494,14 +534,15 @@ void draw_view(void* ud) {
 
 /* Shot tags, indexed by Screen, then the precompile's progress screen, then
  * the first frames showing the sky's opaque dome, the 3D title, the drawn
- * picker and the message panel over a full dome. */
+ * picker, the message panel over a full dome and the offer to skip the work. */
 constexpr const char* kShotTag[] = {"progress", "drop", "selector", "pending", "precompile", "sky", "title3d",
-                                    "picker", "panel"};
+                                    "picker", "panel", "skip"};
 constexpr int kShotPrecompile = 4;
 constexpr int kShotSky = 5;   /* the first frame whose sky is one opaque dome */
 constexpr int kShotTitle = 6;   /* the first frame drawing the 3D title */
 constexpr int kShotPicker = 7;  /* the first frame drawing the drawn picker */
 constexpr int kShotPanel = 8;   /* the first frame drawing the message panel's fill at full dome cover, the page settled */
+constexpr int kShotSkip = 9;    /* the first frame drawing the offer to skip the work */
 
 /** @brief Return the clear colour of every launcher present: kBg, or the harness variable OPENPETE_LAUNCHER_CLEAR=r,g,b read once.
  *
@@ -539,6 +580,16 @@ void maybe_shot(struct rhi_device* dev, int tag) {
                kShotTag[tag], differ, total, path.c_str(), rc);
 }
 
+/** @brief Write the harness's readback and element manifest of the first frame of a shot tag.
+ *
+ * @param dev The device the frame was presented on; NULL for the launcher's.
+ * @param tag The kShotTag index. */
+void shot_first(struct rhi_device* dev, int tag) {
+    maybe_shot(dev, tag);
+    const ImVec2 d = ImGui::GetIO().DisplaySize;
+    launcher_manifest_write((unsigned)tag, kShotTag[tag], d.x, d.y);
+}
+
 /** @brief Present one frame of a view on a device.
  *
  * @param dev The device; NULL for the launcher's.
@@ -551,9 +602,7 @@ bool present_on(struct rhi_device* dev, View& v, int tag) {
     const bool drawn = openpete_native_launcher_present(dev, bg[0] / 255.0f, bg[1] / 255.0f,
                                                         bg[2] / 255.0f, draw_view, &v) != 0;
     if (!drawn) return false;
-    maybe_shot(dev, tag);
-    const ImVec2 d = ImGui::GetIO().DisplaySize;
-    launcher_manifest_write((unsigned)tag, kShotTag[tag], d.x, d.y);
+    shot_first(dev, tag);
     return true;
 }
 
@@ -581,27 +630,20 @@ void present(View& v, bool may_wait) {
     launcher_pace_done();
     s.presented = true;
     if (launcher_sky_opaque()) {
-        maybe_shot(nullptr, kShotSky);
-        const ImVec2 d = ImGui::GetIO().DisplaySize;
-        launcher_manifest_write((unsigned)kShotSky, kShotTag[kShotSky], d.x, d.y);
+        shot_first(nullptr, kShotSky);
     }
     const char* panel_shot = op_envrow_get("OPENPETE_LAUNCHER_PANEL_SHOT");
     const bool first = panel_shot && !strcmp(panel_shot, "first");
     if (!launcher_page_animating() && (first ? launcher_panel_drawn() : launcher_panel_full())) {
-        maybe_shot(nullptr, kShotPanel);
-        const ImVec2 d = ImGui::GetIO().DisplaySize;
-        launcher_manifest_write((unsigned)kShotPanel, kShotTag[kShotPanel], d.x, d.y);
+        shot_first(nullptr, kShotPanel);
     }
     if (launcher_title_drawn(nullptr)) {
-        maybe_shot(nullptr, kShotTitle);
-        const ImVec2 d = ImGui::GetIO().DisplaySize;
-        launcher_manifest_write((unsigned)kShotTitle, kShotTag[kShotTitle], d.x, d.y);
+        shot_first(nullptr, kShotTitle);
     }
     if (launcher_picker_shown()) {
-        maybe_shot(nullptr, kShotPicker);
-        const ImVec2 d = ImGui::GetIO().DisplaySize;
-        launcher_manifest_write((unsigned)kShotPicker, kShotTag[kShotPicker], d.x, d.y);
+        shot_first(nullptr, kShotPicker);
     }
+    if (float r[4]; launcher_manifest_find("skip.panel", r)) shot_first(nullptr, kShotSkip);
     launcher_stamp(LAUNCHER_EV_FIRST_PRESENT);
     scripted_input_poll();
     if (v.screen == Screen::Select && v.count > 0) launcher_stamp(LAUNCHER_EV_LIST_SHOWN);
@@ -1868,7 +1910,7 @@ void drain_events() {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (wake && e.type == wake) continue;
-        if (launcher_quit_gesture(e) != QuitGesture::None) continue;
+        if (launcher_quit_gesture(e) != QuitGesture::None || skip_gesture(e)) continue;
         openpete_devui_process_event(&e);
         (void)window_gesture(e);
     }
@@ -2215,6 +2257,14 @@ int openpete_launcher_run_task(openpete_launcher_task_fn fn, void* userdata) {
     s.task_active = false;
     return ctx.rc;
 }
+
+void openpete_launcher_skip_offer(int on) {
+    s_skip_offered.store(false);
+    s_skip_taken.store(false);
+    s_skip_offered.store(on != 0);
+}
+
+int openpete_launcher_skip_taken(void) { return s_skip_taken.load() ? 1 : 0; }
 
 int openpete_launcher_run_task_exclusive(openpete_launcher_task_fn fn, void* userdata) {
     openpete_native_launcher_compile_pause(1);

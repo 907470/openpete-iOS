@@ -47,10 +47,12 @@ void launcher_quit_report(void);
  *
  * OPENPETE_LAUNCHER_QUIT_AT=<point>[+<ms>]:<gesture>, the point one of copy,
  * read, translate, build, link (the progress stage the work reports), mods
- * (the mod compile) or assets (a wait for an asset job), and the gesture
+ * (the mod compile), prepare (a mod's prepare step) or assets (a wait for an
+ * asset job), and the gesture
  * one of quit (a quit event), sigterm (the signal, raised in the process),
- * close (a window close request), escape, east (one press) or east2 (two
- * presses 500 ms apart). The gesture is posted as
+ * close (a window close request), escape, east (one press), east2 (two
+ * presses 500 ms apart) or skip (C, which takes the offer to skip a prepare
+ * step). The gesture is posted as
  * input events <ms> after the point is first seen. Call on the launcher's
  * thread.
  * @param mark The work point the caller is waiting on, or NULL to take it

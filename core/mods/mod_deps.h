@@ -73,13 +73,25 @@ int openpete_mod_deps_hash(const char* deps_path, const char* mod_dir, openpete_
  * @return 1, or 0 when the file does not open or a read fails. */
 int openpete_mod_file_digest(const char* path, uint8_t digest[32]);
 
+/** How many directories deep openpete_mod_walk goes below its first, which also ends a link that leads back up. */
+#define OPENPETE_MOD_WALK_DEPTH 16
+
+/** @brief Report whether a file's or a directory's name counts as a mod's content.
+ *
+ * Editors keep swap, lock and backup files beside a file (`.a.c.swp`, `.#a.h`,
+ * `a.h~`), which come and go without an edit. A `.c` name always counts, since
+ * the loader compiles each one it finds.
+ * @param name The name, not empty.
+ * @return 1, or 0 for one that starts with a dot or ends in `~`. */
+int openpete_mod_name_counts(const char* name);
+
 /** Called by openpete_mod_walk with a file's path relative to the mod's directory. */
 typedef void (*openpete_mod_walk_fn)(const char* rel, void* user);
 
 /** @brief Visit every file that counts as a mod's content in a directory and below it, by name order.
  *
- * A name that starts with a dot or ends in `~` is an editor's and is passed
- * over, unless it ends in `.c`. Links are followed, 16 directories deep.
+ * A name that does not count (openpete_mod_name_counts) is passed over. Links
+ * are followed, OPENPETE_MOD_WALK_DEPTH directories deep.
  * @param mod_dir The mod's directory.
  * @param rel The directory, relative to it; "" for the mod's directory.
  * @param visit Called for each file.

@@ -242,6 +242,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:launcher.cpp@aN@F@job_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the job_main thread entry binds launcher */ \
     ROW("c:launcher.cpp@aN@F@scan_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the scan_main thread entry binds launcher */ \
     ROW("c:launcher.cpp@aN@F@task_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the task_main thread entry binds launcher */ \
+    ROW("c:launcher_return.cpp@aN@F@exit_deadline_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the thread that ends the process beside a prepare step binds launcher */ \
     ROW("c:log_file.c@F@pump_entry", "arg:_beginthreadex|arg:pthread_create", "logpump") /* thread-roles: the pump_entry thread entry binds logpump */ \
     ROW("c:mod_prepare.c@F@prep_worker_main", "arg:SDL_CreateThreadRuntime", "modprep") /* thread-roles: the mod prepare worker thread entry binds modprep */ \
     ROW("c:music_override.c@F@mo_worker", "arg:SDL_CreateThreadRuntime", "music") /* thread-roles: the mo_worker thread entry binds music */ \

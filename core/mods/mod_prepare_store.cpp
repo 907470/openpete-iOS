@@ -37,6 +37,8 @@ namespace {
 constexpr int kFormat = 1;
 constexpr const char* kRecordHead = "openpete-prepared";
 constexpr const char* kFailureHead = "openpete-prepared-failure";
+/* The file of a generation whose run has not ended; its content is a remembered failure. */
+constexpr const char* kMark = "unfinished";
 constexpr const char* kDiscsHead = "openpete-prepared-discs";
 /* Keys whose results a clean keeps. */
 constexpr size_t kKeysKept = 3;
@@ -220,6 +222,18 @@ bool parts_match(const std::vector<std::string>& pat, size_t p, const std::vecto
         return false;
     }
     return i < path.size() && name_match(pat[p].c_str(), path[i].c_str()) && parts_match(pat, p + 1, path, i + 1);
+}
+
+/** @brief Report whether a path below a mod's folder can be an input, whatever pattern names it.
+ *
+ * The walk passes over names that do not count and ends at a depth, so the key
+ * would not hold such a file.
+ * @param path The parts of a path, or of a pattern. */
+bool can_be_input(const std::vector<std::string>& path) {
+    if (path.size() > OPENPETE_MOD_WALK_DEPTH + 1) return false;
+    for (const std::string& name : path)
+        if (!openpete_mod_name_counts(name.c_str())) return false;
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -473,16 +487,19 @@ void disc_remember(const DiscHash& h) {
 }
 
 /** @brief Find an image's hash in memory or in the stored list. */
-bool disc_known(const std::string& root, const std::string& path, const Stamp& stamp, bool stored, std::string* sha) {
+bool disc_known(const std::string& root, const std::string& path, const Stamp& stamp, std::string* sha) {
     store_lock();
     const bool in_memory = disc_get(s_shared->discs, path, stamp, sha);
     store_unlock();
     if (in_memory) return true;
     std::vector<DiscHash> list;
-    if (!stored || discs_load(root, list) != Seal::Whole || !disc_get(list, path, stamp, sha)) return false;
+    if (discs_load(root, list) != Seal::Whole || !disc_get(list, path, stamp, sha)) return false;
     disc_remember({path, stamp, *sha});
     return true;
 }
+
+/* Images read, for openpete_prep_disc_hashes. */
+std::atomic<int> s_disc_hashes{0};
 
 /** @brief Return the hash of a disc image, reading the image only when no hash for its present state is known.
  * @param root The store's directory.
@@ -499,9 +516,9 @@ openpete_prep_state_t disc_hash(const std::string& root, const char* image, cons
     const Stamp before = stamp_of(full);
     if (!before.ok) return because(why, OPENPETE_PREP_ERROR, "cannot read the disc image %s", full);
     *size = before.size;
-    const bool may_read = !(ctl.flags & OPENPETE_PREP_NO_DISC_READ);
-    if (disc_known(root, full, before, may_read, sha)) return OPENPETE_PREP_HIT;
-    if (!may_read) return OPENPETE_PREP_UNKNOWN;
+    if (disc_known(root, full, before, sha)) return OPENPETE_PREP_HIT;
+    if (ctl.flags & OPENPETE_PREP_NO_DISC_READ) return OPENPETE_PREP_UNKNOWN;
+    s_disc_hashes.fetch_add(1);
     const openpete_prep_state_t state = hash_file(full, before.size, ctl, sha, why);
     if (state != OPENPETE_PREP_HIT) return state;
     if (!(stamp_of(full) == before)) return because(why, OPENPETE_PREP_ERROR, "the disc image %s changed while it was read", full);
@@ -568,7 +585,8 @@ struct Match {
 /** @brief Keep a file that matches the pattern (an openpete_mod_walk_fn). */
 void match_file(const char* rel, void* user) {
     Match* m = static_cast<Match*>(user);
-    if (parts_match(m->pattern, 0, parts_of(rel), 0)) m->found.push_back(rel);
+    const std::vector<std::string> path = parts_of(rel);
+    if (can_be_input(path) && parts_match(m->pattern, 0, path, 0)) m->found.push_back(rel);
 }
 
 /** @brief List the files a pattern matches.
@@ -598,6 +616,8 @@ openpete_prep_state_t key_files(const openpete_prep_inputs_t& in, const openpete
     if (key.patterns.empty()) key.patterns.push_back("src/**");
     for (const std::string& pattern : key.patterns) {
         if (!path_valid(pattern, "\\:\"<>|")) return because(why, OPENPETE_PREP_ERROR, "\"%s\" is not a path inside the mod", pattern.c_str());
+        if (!can_be_input(parts_of(pattern)))
+            return because(why, OPENPETE_PREP_ERROR, "`files` cannot name \"%s\": " OPENPETE_PREP_NO_INPUT, pattern.c_str());
         const std::vector<std::string> found = files_of(in.mod_dir, pattern);
         if (found.empty()) {
             fold.add("absent");
@@ -923,6 +943,18 @@ Census census_of(const std::string& dir) {
     return c;
 }
 
+/** @brief Remember the run that a generation's mark tells of as a failure of its key.
+ *
+ * The mark stands while the mod's code runs, and a run that ends takes it
+ * away. The caller holds the exclusive lock, so no process that could be in
+ * that run is left. */
+void mark_take(const std::string& dir, const std::string& name) {
+    Gen gen;
+    std::error_code ec;
+    if (gen_parse(name, &gen))
+        fs::rename(op_fs_path(dir + "/" + name + "/" + kMark), op_fs_path(dir + "/" + gen.key16 + ".failed"), ec);
+}
+
 /** @brief Delete what no process needs; the caller holds the exclusive lock.
  * @param dir The mod and game's directory.
  * @param keep The key16 this process needs, kept beside the last ones used; NULL deletes everything. */
@@ -937,7 +969,10 @@ void clean(const std::string& dir, const char* keep) {
     for (const Gen& gen : c.usable)
         if (!kept.count(gen.key16)) c.generations.push_back(gen.name);
     size_t left = 0;
-    for (const std::string& name : c.generations) left += gen_delete(dir + "/" + name) ? 0 : 1;
+    for (const std::string& name : c.generations) {
+        if (keep) mark_take(dir, name);
+        left += gen_delete(dir + "/" + name) ? 0 : 1;
+    }
     for (const auto& [key16, name] : c.failures)
         if (!kept.count(key16)) c.trash.push_back(name);
     for (const std::string& name : c.trash) left += op_remove_tree((dir + "/" + name).c_str()) == 0 ? 0 : 1;
@@ -1085,6 +1120,11 @@ openpete_prep_state_t select_gen(const openpete_prep_inputs_t& in, const openpet
     return OPENPETE_PREP_MISS;
 }
 
+/** @brief Return the text of a remembered failure. */
+std::string failure_body(const std::string& key, const char* engine, const char* text) {
+    return "key " + key + "\nengine " + engine + "\n" + text + "\n";
+}
+
 /** @brief Claim the next free number of a name.
  * @param prefix The path up to the number.
  * @param n The first number to try.
@@ -1140,6 +1180,8 @@ openpete_prep_inputs_t* openpete_prep_inputs_copy(const openpete_prep_inputs_t* 
 
 void openpete_prep_inputs_free(openpete_prep_inputs_t* in) { delete static_cast<Snapshot*>(in); }
 
+int openpete_prep_disc_hashes(void) { return s_disc_hashes.load(); }
+
 int openpete_prep_path_ok(const char* rel) { return path_valid(rel, "\\:*?\"<>|"); }
 
 const char* openpete_prep_key_hex(const openpete_prep_key_t* key) { return key->hex.c_str(); }
@@ -1152,6 +1194,7 @@ int openpete_prep_key_file(const openpete_prep_key_t* key, const char* rel, uint
     }
     const std::vector<std::string> path = parts_of(rel);
     if (!openpete_prep_path_ok(rel)) return -1;
+    if (!can_be_input(path)) return -2;
     for (const std::string& pattern : key->patterns)
         if (parts_match(parts_of(pattern), 0, path, 0)) return 0;
     return -1;
@@ -1283,8 +1326,9 @@ openpete_prep_run_t* openpete_prep_run_begin(const openpete_prep_inputs_t* in, c
         because(why, OPENPETE_PREP_ERROR, "cannot write to the folder %s", place->dir.c_str());
         return nullptr;
     }
-    if (!make_dir(dir + "/files")) {
-        because(why, OPENPETE_PREP_ERROR, "cannot create the folder %s/files", dir.c_str());
+    if (!make_dir(dir + "/files") ||
+        !sealed_write(dir + "/" + kMark, kFailureHead, failure_body(key->hex, in->engine, OPENPETE_PREP_STOPPED))) {
+        because(why, OPENPETE_PREP_ERROR, "cannot write to the folder %s", dir.c_str());
         (void)gen_delete(dir);
         return nullptr;
     }
@@ -1310,23 +1354,23 @@ const char* clash(const std::map<std::string, Output>& outputs, const std::strin
 }
 
 /** @brief Write an output's file and the directories above it.
- * @return Whether the whole file stands on the device. */
-bool output_put(const openpete_prep_run& run, const std::string& rel, const void* data, uint64_t size, char* why) {
+ * @return 0 when the whole file stands on the device, -1 when it could not be written, -2 when its name is taken. */
+int output_put(const openpete_prep_run& run, const std::string& rel, const void* data, uint64_t size, char* why) {
     const std::string base = run.dir + "/files/", path = base + rel;
     for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1))
         if (!make_dir(base + rel.substr(0, slash))) {
             because(why, OPENPETE_PREP_ERROR, "cannot create the folder of %s (%d characters long in full)", rel.c_str(), (int)path.size());
-            return false;
+            return -1;
         }
     /* A file that this run did not write under this spelling is another
      * output, met under a name the system takes for the same. */
     if (!run.outputs.count(rel) && kind_of(path) != Kind::None) {
         because(why, OPENPETE_PREP_ERROR, "the output %s has the name of another one", rel.c_str());
-        return false;
+        return -2;
     }
-    if (size <= SIZE_MAX && op_atomic_write_file(path.c_str(), data, (size_t)size) == 0) return true;
+    if (size <= SIZE_MAX && op_atomic_write_file(path.c_str(), data, (size_t)size) == 0) return 0;
     because(why, OPENPETE_PREP_ERROR, "cannot write %s (%d characters long in full); is the disk full?", rel.c_str(), (int)path.size());
-    return false;
+    return -1;
 }
 
 /** @brief Free a run and count it out of its place; the caller holds the place's mutex. */
@@ -1350,21 +1394,24 @@ int openpete_prep_run_write(openpete_prep_run_t* run, const char* rel, const voi
     why[0] = '\0';
     const std::string sha = sha_hex(data, (size_t)size);
     Hold hold(run->mx);
-    bool ok = false;
+    int rc = -2;
     if (!openpete_prep_path_ok(rel)) {
         because(why, OPENPETE_PREP_ERROR, "\"%s\" is not a path every system can store", rel);
     } else if (const char* other = clash(run->outputs, rel)) {
         because(why, OPENPETE_PREP_ERROR, "the outputs %s and %s cannot both be stored on Windows", rel, other);
     } else {
-        ok = output_put(*run, rel, data, size, why);
+        rc = output_put(*run, rel, data, size, why);
     }
-    if (ok) run->outputs[rel] = {rel, size, sha};
+    if (rc == 0) run->outputs[rel] = {rel, size, sha};
     else if (run->failed.empty()) run->failed = why;
-    return ok ? 0 : -1;
+    return rc;
 }
+
+void openpete_prep_run_unmark(openpete_prep_run_t* run) { std::remove((run->dir + "/" + kMark).c_str()); }
 
 void openpete_prep_run_drop(openpete_prep_run_t* run) {
     if (!run) return;
+    openpete_prep_run_unmark(run);
     Hold hold(run->place->mx);
     (void)gen_delete(run->dir);
     run_free(run);
@@ -1373,6 +1420,7 @@ void openpete_prep_run_drop(openpete_prep_run_t* run) {
 void openpete_prep_run_finish(openpete_prep_run_t* run, const openpete_prep_inputs_t* now, const openpete_prep_ctl_t* ctl,
                               openpete_prep_found_t* out) {
     *out = {};
+    openpete_prep_run_unmark(run);
     const std::string files = run->dir + "/files";
     auto key = std::make_unique<openpete_prep_key>();
     if (!run->failed.empty()) out->state = because(out->why, OPENPETE_PREP_ERROR, "%s", run->failed.c_str());
@@ -1405,10 +1453,16 @@ int openpete_prep_failure_save(const openpete_prep_inputs_t* in, const openpete_
     if (!place) return -1;
     Hold hold(place->mx);
     if (place_open(*place, *in, key16, openpete_prep_ctl_t{}, why) != OPENPETE_PREP_HIT) return -1;
-    const std::string body = "key " + key->hex + "\nengine " + in->engine + "\n" + text + "\n";
-    if (!sealed_write(place->dir + "/" + key16 + ".failed", kFailureHead, body)) return -1;
+    if (!sealed_write(place->dir + "/" + key16 + ".failed", kFailureHead, failure_body(key->hex, in->engine, text))) return -1;
     touch(place->dir, key16 + ".failed");
     return 0;
+}
+
+void openpete_prep_failure_forget(const openpete_prep_inputs_t* in, const openpete_prep_key_t* key) {
+    Place* place = place_of(in->root, in->mod_id, in->game);
+    if (!place) return;
+    Hold hold(place->mx);
+    std::remove((place->dir + "/" + key->hex.substr(0, 16) + ".failed").c_str());
 }
 
 int openpete_prep_object_dir(const openpete_prep_inputs_t* in, const openpete_prep_key_t* key, char* dir, char* why) {

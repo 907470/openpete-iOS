@@ -7,6 +7,7 @@
  * with release order after `result` is written, so a submitter that reads
  * done == 1 reads the step's result and everything the step wrote. */
 #include "mod_prepare.h"
+#include "openpete_crash.h"
 #include "openpete_log.h"
 #include "openpete_thread_roles.h"
 
@@ -36,6 +37,8 @@ typedef struct {
     SDL_Thread*     th;
     mod_prep_job_t* head;
     mod_prep_job_t* tail;
+    mod_prep_job_t* running;
+    int             blocked;       /* the running job was abandoned */
     int             quit;
     int             failed;        /* thread creation failed: run inline */
 } prep_lane;
@@ -85,6 +88,7 @@ static void job_run(mod_prep_job_t* job) {
  * @return 0. */
 static int SDLCALL prep_worker_main(void* ud) {
     OP_ROLE_BIND(modprep);
+    openpete_crash_thread_attach();
     prep_lane* wk = (prep_lane*)ud;
     t_on_worker = 1;
     for (;;) {
@@ -94,8 +98,13 @@ static int SDLCALL prep_worker_main(void* ud) {
         mod_prep_job_t* job = wk->head;
         wk->head = job->next;
         if (!wk->head) wk->tail = NULL;
+        wk->running = job;
         wk_unlock();
         job_run(job);
+        wk_lock();
+        wk->running = NULL;
+        wk->blocked = 0;
+        wk_unlock();
         job_unhold(job);
     }
 }
@@ -164,6 +173,21 @@ void mod_prep_release(mod_prep_job_t* job) {
     if (job) job_unhold(job);
 }
 
+void mod_prep_abandon(mod_prep_job_t* job) {
+    wk_lock();
+    for (int lane = 0; lane < MOD_PREP_LANES; lane++)
+        if (s_lanes[lane].running == job) s_lanes[lane].blocked = 1;
+    wk_unlock();
+    job_unhold(job);
+}
+
+int mod_prep_blocked(mod_prep_lane_t lane) {
+    wk_lock();
+    const int blocked = s_lanes[lane].blocked;
+    wk_unlock();
+    return blocked;
+}
+
 int mod_prep_on_worker(void) { return t_on_worker; }
 
 /** @brief Stop one lane (mod_prep_shutdown).
@@ -177,8 +201,10 @@ static void lane_shutdown(int lane) {
     wk->head = wk->tail = NULL;
     wk->th = NULL;
     if (wk->cv) SDL_SignalCondition(wk->cv);
+    const int blocked = wk->blocked;
     wk_unlock();
-    if (th) SDL_WaitThread(th, NULL);
+    if (th && blocked) SDL_DetachThread(th);
+    else if (th) SDL_WaitThread(th, NULL);
     while (drop) {
         mod_prep_job_t* next = drop->next;
         if (drop->free_arg) drop->free_arg(drop->arg);

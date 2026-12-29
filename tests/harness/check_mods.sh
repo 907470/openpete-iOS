@@ -61,6 +61,11 @@
 #             (tests/harness/mods_filter_rungs.sh) over boot, first enable,
 #             reload and a mod without C, and the choice while its mod is
 #             off, missing, of another game or has a mistake.
+#   prepare_step  a mod's prepare step at boot
+#             (tests/harness/mods_prepare_rungs.sh): cold and warm boots,
+#             each input of the key, a killed run and two cold processes on
+#             every game; refused calls, disc identities, repair, failures
+#             and the launcher's skip and quit on Spyro 1.
 # No section reads a $WORK file another section writes. matrix and
 # timeline use Spyro 1's corpus (its fixtures, level names and golden),
 # so under another --game they run nothing.
@@ -92,8 +97,8 @@ for _a in "$@"; do
     fi
 done
 case "$SECTION" in
-    ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare|filters) ;;
-    *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl, prepare or filters)" >&2
+    ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare|filters|prepare_step) ;;
+    *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl, prepare, filters or prepare_step)" >&2
        exit 64 ;;
 esac
 # section_on <name>: true when the run includes that section.
@@ -2072,6 +2077,11 @@ else
     bad "link resolve owner: $ln_bad of $ln_all composition and .link lines name another owner (want 0 of >0; see $WORK/prepare.log)"
 fi
 fi # section prepare
+
+if section_on prepare_step; then
+# shellcheck source=tests/harness/mods_prepare_rungs.sh
+source tests/harness/mods_prepare_rungs.sh
+fi # section prepare_step
 
 # ══ section filters: a mod's texture filters ══════════════════════════
 if section_on filters; then

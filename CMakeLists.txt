@@ -412,10 +412,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # timeline 342 s, frames 82 s on an idle machine; bus 344 s at load 15;
     # services 6 s with the fixture objects cached, 60 s allowed for a cold
     # compile; prepare: the off-thread prepare of a live enable, one run;
-    # filters: a mod's texture filters, 183 s beside other work).
+    # filters: a mod's texture filters, 183 s beside other work;
+    # prepare_step: a mod's prepare step at boot, 185 s at load 50).
     # `ctest -L mods`, or tests/harness/check_mods.sh with no --section for
     # the whole ladder.
-    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370)
+    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370 prepare_step:420)
         string(REPLACE ":" ";" _sec_to "${_sec_to}")
         list(GET _sec_to 0 _sec)
         list(GET _sec_to 1 _to)
@@ -430,20 +431,21 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
-    # The debug-flags row check alone (check_mods.sh --section debugflags),
-    # one test per game with rows: Spyro 1's table holds none, so
-    # mod_ladder_games cannot reach them. Each run measures 4 s on an idle
-    # machine; TIMEOUT 30 leaves room for the mod compile under load.
+    # The sections that run on the other games, one test per game. debugflags:
+    # Spyro 1's table holds no rows, so mod_ladder_games cannot reach them;
+    # each run measures 4 s on an idle machine, and TIMEOUT 30 leaves room for
+    # the mod compile under load. prepare_step: the boot legs, 25 s at load 50.
     openpete_game_bin(spyro-2 _spyro2_bin _spyro2_args)
-    foreach(_g_to spyro-2:30 spyro-3:30)
-        string(REPLACE ":" ";" _g_to "${_g_to}")
-        list(GET _g_to 0 _g)
-        list(GET _g_to 1 _to)
+    foreach(_leg debugflags:spyro-2:30 debugflags:spyro-3:30 prepare_step:spyro-2:120 prepare_step:spyro-3:120)
+        string(REPLACE ":" ";" _leg "${_leg}")
+        list(GET _leg 0 _sec)
+        list(GET _leg 1 _g)
+        list(GET _leg 2 _to)
         string(REPLACE "spyro-" "_spyro" _gvar "${_g}")
-        add_test(NAME mod_ladder_debugflags_${_g}
+        add_test(NAME mod_ladder_${_sec}_${_g}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mods.sh
-                         --game ${_g} --section debugflags)
-        set_tests_properties(mod_ladder_debugflags_${_g} PROPERTIES
+                         --game ${_g} --section ${_sec})
+        set_tests_properties(mod_ladder_${_sec}_${_g} PROPERTIES
             LABELS "slow;mods"
             RESOURCE_LOCK openpete_game
             TIMEOUT ${_to}
@@ -3231,7 +3233,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                                 preview preview-validation preview-hold preview-stop
                                 quit-copy quit-translate quit-build quit-assets quit-mods quit-east-once
                                 quit-east-twice quit-escape quit-close quit-page-sigterm error-refuse error-staged error-build ingest-retry
-                                error-link mods-chip cursor-handoff exit-return exit-return-env exit-direct exit-close exit-fullscreen unsupported-mark)
+                                error-link mods-chip cursor-handoff exit-return exit-return-env exit-return-step exit-direct exit-close exit-fullscreen unsupported-mark)
             add_test(NAME launcher_flow_${_launcher_case}
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_launcher_flow.py

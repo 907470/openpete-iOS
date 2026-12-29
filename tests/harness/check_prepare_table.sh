@@ -58,8 +58,8 @@ run_cases() {
 
     breaks "a new entry with no row" new_entry "$API" \
         's/^} openpete_mod_api_t;/    int (*new_entry)(openpete_mod_t* self);\n&/'
-    breaks "the last entry's row removed" texture_filter_set "$TABLE" \
-        '/^    NO(register_host_hook,/s/ \\$//; /^    NO(texture_filter_set,/d'
+    breaks "the last entry's row removed" prepared_dir "$TABLE" \
+        '/^    YES(read_sectors)/s/ \\$//; /^    NO(prepared_dir,/d'
     breaks "a row removed further up" config_int "$TABLE" '/^    YES(config_bool)/d'
     breaks "a row with no entry" no_such_entry "$TABLE" \
         's/^    YES(log) \\/&\n    NO(no_such_entry, "x") \\/'
@@ -73,7 +73,7 @@ run_cases() {
     breaks "a new prepare entry with no row" new_entry "$PREP" \
         's/^} openpete_mod_prepare_api_t;/    int (*new_entry)(openpete_mod_t* self);\n&/'
     breaks "OWN for an entry the api has" read_level_data "$TABLE" \
-        's/OWN(read_sectors)/OWN(read_level_data)/' 's/(\*read_sectors)/(*read_level_data)/'
+        's/OWN(file_read)/OWN(read_level_data)/' 's/(\*file_read)/(*read_level_data)/'
 
     cat > "$WORK/mod.c" <<'CEOF'
 #include "openpete_mod_prepare.h"

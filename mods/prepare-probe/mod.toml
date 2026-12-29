@@ -1,0 +1,21 @@
+# prepare-probe - CI fixture: a mod whose files come from its prepare step.
+#
+# The step reads the first 64 MB of the running game's disc and writes a fold
+# of them and a text that names its inputs; entry logs that text. `gen.mode`
+# selects a way to fail (src/gen.c), and the variables the two sources
+# read hold a run where a harness wants it.
+
+[mod]
+id      = "prepare-probe"
+name    = "Prepare Probe"
+version = "0.1.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 14
+state    = "none"
+runahead = "pure"
+sim_mutative = false
+
+[prepare]
+version = 1
+files   = ["src/**", "data/extra.txt"]
+config  = ["gen.scale", "gen.mode", "gen.fail"]

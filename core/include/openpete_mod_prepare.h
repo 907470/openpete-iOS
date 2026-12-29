@@ -2,9 +2,6 @@
  * @file openpete_mod_prepare.h
  * @brief The prepare step's API: generate a mod's files from the player's discs.
  *
- * No engine runs a prepare step while #OPENPETE_MOD_PREPARE_API_VERSION is 0,
- * and the header is then not staged into the SDK.
- *
  * A mod whose manifest has a `[prepare]` block exports
  * ::openpete_mod_prepare. The engine calls it before
  * `openpete_mod_entry` when the mod has no complete result for its present
@@ -14,11 +11,51 @@
  * has too keeps its name and type here.
  *
  * The inputs are those the `[prepare]` block declares. A call that asks for
- * another file, config key or game is refused, logs the manifest key to
- * extend, and makes the run fail even if ::openpete_mod_prepare returns 0.
+ * another file, config key or game is refused, and the log names the manifest
+ * key to extend. `files` and `discs` replace their defaults: a mod that names
+ * another game's disc and reads the running game's too names both.
+ *
+ * No pattern of `files` matches a name that starts with a dot or ends in `~`,
+ * which editors use for files of their own, unless it ends in `.c`, or a file
+ * more than 16 folders deep. `file_read` refuses such a path. The pattern `**`
+ * takes in `config.toml` and `mod.toml`, so that every setting is an input.
+ *
+ * The step never runs during a session. A declared config key the player
+ * changes there takes effect at the next start, or at once when files for its
+ * new value are already stored.
+ *
+ * A call that fails makes the run fail, whatever ::openpete_mod_prepare
+ * returns: a refused one, one with a null pointer where data is needed, a
+ * read past the disc's end, a write the disk does not take. The log has one
+ * line for the first failed call of each entry and one with their number. An
+ * absent file and a game the player does not have are answers, not failures.
+ *
+ * The step runs in a copy of the mod's object, and the mod itself is loaded
+ * separately afterwards: a variable the step sets is not set in the entry,
+ * and a library is not found beside the object. Load one by its full path,
+ * which starts with `mod_dir`.
  *
  * Every entry may be called from threads the mod starts inside
- * ::openpete_mod_prepare. The mod joins them before it returns.
+ * ::openpete_mod_prepare. The mod joins them before it returns: a call after
+ * the return, from any thread, is undefined.
+ *
+ * The player can skip a step or quit the game. `cancelled` then returns 1,
+ * and the step has 2 seconds to return. After that it is given up: every
+ * call but `cancelled` keeps the thread that makes it and does not return,
+ * what was written is deleted, and the game goes on beside whatever the step
+ * still does. Ask `cancelled` at least once a second, on every thread, and
+ * return #OPENPETE_MOD_PREPARE_RETRY then; the engine ignores the value of a
+ * cancelled step.
+ *
+ * The same happens when the game is asked to end from outside: its window or
+ * console is closed, Windows logs off or shuts down, or it gets SIGINT, SIGTERM
+ * or SIGHUP. The next start runs the step again.
+ *
+ * If the game ends while the step runs by a crash, by `exit` or by force, the
+ * mod stays off at the next start with a line that says so, until one of its
+ * inputs changes or the player switches it on in the Mods tab and restarts the
+ * game. With `required = false` it enters without files until then, and the
+ * player switches it off and on.
  */
 
 #ifndef OPENPETE_MOD_PREPARE_H
@@ -30,15 +67,22 @@
 extern "C" {
 #endif
 
-/** @brief The prepare API version this header describes; 0 while no engine runs a prepare step. */
-#define OPENPETE_MOD_PREPARE_API_VERSION 0u
+/** @brief The prepare API version this header describes. A higher one always comes with a higher #OPENPETE_MOD_API_VERSION, the number a manifest's `api` asks for. */
+#define OPENPETE_MOD_PREPARE_API_VERSION 1u
+
+/** @name What openpete_mod_prepare returns
+ * @{ */
+#define OPENPETE_MOD_PREPARE_DONE   0 /**< Every output is written. */
+#define OPENPETE_MOD_PREPARE_FAILED 1 /**< It cannot be done with these inputs. The step runs again once an input or the openpete version changes. */
+#define OPENPETE_MOD_PREPARE_RETRY  2 /**< It could not be done now, for example for lack of memory. The step runs again at the next start. */
+/** @} */
 
 /** @brief `file_read`'s result for a declared file that does not exist. */
 #define OPENPETE_MOD_PREPARE_ABSENT (-3)
 
 /** @brief What `disc_info` reports about a disc image. */
 typedef struct openpete_mod_disc_info {
-    uint32_t struct_size;  /**< sizeof(openpete_mod_disc_info_t) at the mod's compile time; set by the caller. */
+    uint32_t struct_size;  /**< Set to sizeof(openpete_mod_disc_info_t) by the caller; receives the bytes this engine filled. */
     uint32_t sector_count; /**< Sectors in the image, 2352 bytes each. */
     char     sha256[72];   /**< SHA-256 of the image: 64 lowercase hex digits, then NULs. */
 } openpete_mod_disc_info_t;
@@ -71,12 +115,20 @@ typedef struct openpete_mod_prepare_api {
     /** @name Inputs
      * @{ */
     /**
+     * @brief Return the full path of the mod's own folder, to load a library from it.
+     *
+     * A file read through this path is not an input: read data with
+     * `file_read`, which makes the files again when the file changes.
+     * @return An absolute path without a slash at the end, valid until the step returns.
+     */
+    const char* (*mod_dir)(openpete_mod_t* self);
+    /**
      * @brief Read consecutive raw sectors of a declared game's disc.
      * @param game An `OPENPETE_MOD_GAME_*` id.
      * @param lba First sector, counted from the start of the image.
      * @param count Number of sectors.
      * @param buf Receives `count * 2352` bytes.
-     * @return 0, or -1 when the call is refused or any sector cannot be read.
+     * @return 0, or -1 when the player does not have the game or the call fails.
      */
     int (*read_sectors)(openpete_mod_t* self, const char* game, uint32_t lba, uint32_t count, uint8_t* buf);
     /**
@@ -85,14 +137,16 @@ typedef struct openpete_mod_prepare_api {
      * @param buf Receives the first @p cap bytes, or NULL to query the length.
      * @param cap Size of @p buf.
      * @return The file's length in bytes, #OPENPETE_MOD_PREPARE_ABSENT when a
-     *         declared file does not exist, or -1 when the call is refused or
-     *         the read fails.
+     *         declared file does not exist, or -1 when the call is refused,
+     *         also for a name no pattern matches (above), or the read fails.
      */
     int64_t (*file_read)(openpete_mod_t* self, const char* rel, void* buf, uint64_t cap);
     /**
      * @brief Report the size and the SHA-256 of a declared game's disc image.
      * @param out `out->struct_size` must be `sizeof(openpete_mod_disc_info_t)`.
-     * @return 0, or -1 when the call is refused or the game has no disc.
+     *            A field that a newer header has and this engine does not know
+     *            becomes 0.
+     * @return 0, or -1 when the player does not have the game or the call fails.
      */
     int (*disc_info)(openpete_mod_t* self, const char* game, openpete_mod_disc_info_t* out);
     /** @} */
@@ -114,7 +168,7 @@ typedef struct openpete_mod_prepare_api {
      * @param label Short text for the player, or NULL.
      */
     void (*progress)(openpete_mod_t* self, uint64_t done, uint64_t total, const char* label);
-    /** @brief Return 1 once the engine wants the run to stop; the mod then returns nonzero soon. */
+    /** @brief Return 1 once the engine wants the run to stop; the step then has 2 seconds to return #OPENPETE_MOD_PREPARE_RETRY. */
     int (*cancelled)(openpete_mod_t* self);
     /** @brief Record the reason the player is shown when the run fails; the first one is kept. */
     void (*fail)(openpete_mod_t* self, const char* fmt, ...);
@@ -125,7 +179,9 @@ typedef struct openpete_mod_prepare_api {
  * @brief The mod's prepare step, which the mod defines and the engine calls.
  * @param api The prepare table, valid until the call returns.
  * @param self The run's handle, for the calls of @p api alone.
- * @return 0 when every output is written, nonzero on failure.
+ * @return #OPENPETE_MOD_PREPARE_DONE, #OPENPETE_MOD_PREPARE_FAILED or
+ *         #OPENPETE_MOD_PREPARE_RETRY. Every other value is reserved and
+ *         counts as #OPENPETE_MOD_PREPARE_FAILED.
  */
 int openpete_mod_prepare(const openpete_mod_prepare_api_t* api, openpete_mod_t* self);
 
