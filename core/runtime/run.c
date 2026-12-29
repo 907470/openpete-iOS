@@ -24,6 +24,7 @@
 #include "openpete_input_lock.h"
 #include "openpete_rumble.h"
 #include "openpete_psx.h"
+#include "psx_runtime_host.h"
 #include "openpete_discontinuity.h"
 #include "openpete_recomp_module.h"
 #include "openpete_ticker.h"

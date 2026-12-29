@@ -4,7 +4,8 @@
 #include "openpete_env_rows.h"
 #include "openpete_log.h"
 #include "openpete_psx.h"    /* openpete_psx_get_ram */
-#include "psx_runtime_internal.h"     /* psx_runtime_resolve_region; hook prototypes */
+#include "psx_runtime_host.h"    /* psx_runtime_resolve_region */
+#include "psx_runtime_sites.h"   /* hook prototypes */
 #include "openpete_thread_roles.h"     /* OP_ONCE_INT */
 
 #include <stdlib.h>

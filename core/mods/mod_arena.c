@@ -78,7 +78,7 @@
 #include "openpete_fnv1a64.h"
 #include "mod_vec.h"
 
-#include "psx_runtime_internal.h" /* psx_runtime_register_region */
+#include "psx_runtime_host.h" /* psx_runtime_register_region */
 #include "openpete_vstream.h" /* stream-handle table (vstream_handle) */
 
 #include <stdio.h>

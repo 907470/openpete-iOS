@@ -22,7 +22,7 @@
  * so a lookup sees either the old extent or the new one, never a size
  * whose bytes are not yet backed. */
 
-#include "psx_runtime_internal.h"
+#include "psx_runtime_host.h"
 
 #include <assert.h>
 #include <stdint.h>

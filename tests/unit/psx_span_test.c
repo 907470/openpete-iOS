@@ -8,6 +8,7 @@
 #include "openpete_psx.h"
 #include "openpete_log.h"
 #include "psx_runtime.h"
+#include "psx_runtime_host.h"
 
 #include <stdint.h>
 #include <stdio.h>

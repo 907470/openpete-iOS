@@ -233,8 +233,8 @@ OpenPete ([Settings menu](../playing/settings-menu.md#exit-game)).
 ## Upgrades
 
 Install a new release over the old one, or beside it (see
-[Installing](install.md)). The first start of a new release recompiles each
-game once more from the library's own copy of the disc: 12 to 50 seconds,
+[Installing](install.md)). When a release changes a game's generated code,
+its first start recompiles that game from the library's own copy of the disc: 12 to 50 seconds,
 behind the same progress screen, starting at **Reading game code from your
 disc**, or in the background while the game page shows. The original disc image is not needed.
 

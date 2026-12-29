@@ -1371,6 +1371,16 @@ if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         PASS_REGULAR_EXPRESSION "WARNING: ThreadSanitizer: data race")
 endif()
 
+# codegen_stamp_test - the key a first-boot module is stored under
+# (games/common/codegen_stamp.cpp): one game's inputs turn its stamp alone,
+# the shared kit, the recompiler and the compiler turn every game's.
+add_executable(codegen_stamp_test
+    codegen_stamp_test.cpp
+    ${CMAKE_SOURCE_DIR}/games/common/codegen_stamp.cpp)
+target_include_directories(codegen_stamp_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common)
+set_target_properties(codegen_stamp_test PROPERTIES CXX_STANDARD 17)
+add_test(NAME codegen_stamp_test COMMAND codegen_stamp_test)
+
 # state_ident_test - the identity in a state file's header
 # (core/record/state_ident.c): a module of the same disc with another codegen
 # stamp reads the same states; another disc, layout number or register file is

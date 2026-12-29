@@ -21,6 +21,7 @@
 
 #include "openpete_gte.h"
 #include "openpete_psx.h"
+#include "psx_runtime_host.h"
 #include "openpete_psxtrace.h"
 
 uint32_t openpete_gte_caller_pc = 0;

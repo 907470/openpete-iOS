@@ -6,7 +6,8 @@
 // addresses here: the address anchoring lives in the recompiler and the
 // manifest.
 
-#include "psx_runtime_internal.h"
+#include "psx_runtime_host.h"
+#include "psx_runtime_sites.h"
 
 #include <stdint.h>
 

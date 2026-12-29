@@ -191,7 +191,7 @@ stage_common() {  # stage_common <exe-dir>
     cp -a "$B/recomp/src"      "$STAGE/recomp/"
     # The kit is compiled on the user's machine, so it ships as readable
     # C - but its comments are engineering notes about the host tree.
-    scripts/strip-comments.py "$STAGE"/recomp/src/*
+    scripts/strip-comments.py "$STAGE"/recomp/src/* "$STAGE"/recomp/manifest/*/*.h
     if [[ $WITH_MOD_SDK -eq 1 ]]; then
         # Mod SDK: mods ship mod.toml +
         # src/ and compile at boot against <exe>/sdk with the bundled

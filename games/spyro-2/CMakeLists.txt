@@ -74,6 +74,7 @@ openpete_add_game(spyro-2
         # The first-boot module build: each overlay carved from the WAD.WAD
         # entry its converged manifest names, then recompile, compile, link.
         ${CMAKE_SOURCE_DIR}/games/common/recomp_build.cpp
+        ${CMAKE_SOURCE_DIR}/games/common/codegen_stamp.cpp
         ${CMAKE_SOURCE_DIR}/games/common/recomp_extract_wad_entry.cpp
     FIRST_BOOT_EXTRACT openpete_extract_wad_entry_inputs)
 
