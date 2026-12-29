@@ -105,6 +105,12 @@ colossus-ice-skating@wall|1886|200||1886
 # terrain face with the mirror world's floor 2048 units under it; his shadow
 # lies on the ice. 1479 is a tick, 1480 the intermediate leg after it.
 metropolis-ice-shadow|1479|2||1479,1480|--skip-to-level metropolis --player-pose 60752,107211,40000
+# autumn-plains-water-shadow: the player falls towards the pool before the Skelos
+# Badlands portal, his shadow on the moving water: the canonical leg on the
+# tick, the intermediate one between two. The water is drawn 56 units under the
+# level floor the game keeps for it and draws the shadow at; the native shadow
+# lies on the water, 8 rows of 432 lower.
+autumn-plains-water-shadow|1389|2||1389|--skip-to-level autumn_plains --player-pose 91712,80872,26400
 # metropolis-ice-flame: on the same ice Spyro flames towards the camera, so that
 # the flame crosses the place of his shadow. 1605 is a tick, 1598 and 1606 are
 # intermediate legs.

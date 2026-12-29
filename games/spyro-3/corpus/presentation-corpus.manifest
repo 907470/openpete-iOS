@@ -319,8 +319,10 @@ s3-create-save|1678|663||1678,2341|--card1 {legdir}/card1.mcr --no-card2
 # spooky-swamp-area-1-respawn-clear: the respawn fade (game.state 3) ends at
 # a subtraction of 240, then each tick DrawOTags an empty OT into a buffer
 # whose DRAWENV auto-clears to black. 2900 and 3000 show the cleared buffer,
-# where the area's last scene showed under its kept fade before.
-spooky-swamp-area-1-respawn-clear|2900|100||2900,3000
+# where the area's last scene showed under its kept fade before. 1881 and 2401
+# are the player in the air over the moving water, his shadow across the foot of
+# the platform and whole on the waves.
+spooky-swamp-area-1-respawn-clear|2900|100||1881,2401,2900,3000
 
 # sunrise_spring-load-exit: the level-load exit after the loading screen's
 # fade to black. The game puts DRAWENV 0,12 with isbg (8,8,8) under a
