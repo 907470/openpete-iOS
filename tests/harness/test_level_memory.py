@@ -16,7 +16,7 @@ A comparison that always says equal, or a hash that leaves a piece out, fails
 here; the gate's stored numbers alone would not show it.
 
 Usage: test_level_memory.py [GAME...] (OPENPETE_BIN and OPENPETE_BIOS as the gate's)
-Exit: 0 every case as it must; 1 one was not; 64 no golden or no openpete.
+Exit: 0 every case as it must; 1 one was not; 64 a golden or openpete is missing, and no case ran.
 """
 import hashlib
 import json
@@ -77,12 +77,13 @@ def main():
     binary = os.environ.get("OPENPETE_BIN", "build/linux-release/openpete")
     failed = 0
     red = re.compile(rf"FAIL verifier: .*: memory at frame={RECORD} ")
-    for game in sys.argv[1:] or ("spyro-1", "spyro-2", "spyro-3"):
-        golden = ROOT / f"tests/golden/{game}/ares/{NAME}"
-        for need in (golden, Path(f"{golden}.mem"), ROOT / binary):
-            if not need.is_file():
-                print(f"test_level_memory: SKIP: no {need}", file=sys.stderr)
-                return 64
+    goldens = {game: ROOT / f"tests/golden/{game}/ares/{NAME}" for game in sys.argv[1:] or ("spyro-1", "spyro-2", "spyro-3")}
+    # Before the first case: a skip never stands for a case that ran.
+    for need in [ROOT / binary, *(Path(f"{golden}{side}") for golden in goldens.values() for side in ("", ".mem"))]:
+        if not need.is_file():
+            print(f"test_level_memory: SKIP: no {need}", file=sys.stderr)
+            return 64
+    for game, golden in goldens.items():
         code, printed = gate(game, golden, binary)
         compared = re.search(r"level memory: (\d+) records compared, 0 differ", printed)
         failed += judged(game, "the golden as it is", code, printed, code == 4 and compared is not None and int(compared[1]) > RECORD)

@@ -12,6 +12,11 @@ expectation forgotten, so a new check or a new part has its mutant without a
 line here. The rest are weakenings by hand; a mutant whose text is no longer
 in the file fails the run, so the list follows the code.
 
+A mutant is noticed when an assertion of a test fails, and fails again with
+its case run alone, since a loaded machine fails one too. A test that is
+killed, does not start or ends in an exception has compared nothing: the next
+test is asked, and a mutant with no other end is not noticed.
+
 Exit 0 when every mutant is noticed, 2 when one is not. No game runs."""
 import argparse
 import concurrent.futures
@@ -303,8 +308,27 @@ def copy_tree(where):
     subprocess.run("git init -q . && git add -A . && git -c user.name=x -c user.email=x@x commit -qm x", shell=True, cwd=where, check=True)
 
 
+def ending(test, tree):
+    """Run a test in TREE; return "" when it passes, "failed" when an assertion fails, alone too, else how it ended."""
+    def go(*words):
+        """Return (exit code, last line, the cases an assertion failed in)."""
+        r = subprocess.run(["nice", "-n", "10", "python3", f"tests/harness/{test}", *words], cwd=tree, capture_output=True, text=True, errors="replace", check=False)
+        cases = re.findall(r"^FAIL: (\w+) \(__main__\.(\w+)", r.stderr, re.M) if r.returncode == 1 else []
+        return r.returncode, (r.stderr.strip().splitlines() or [""])[-1][:100], list(dict.fromkeys(f"{name}.{case}" for case, name in cases))
+
+    how = ""
+    for more in (["-f"], []):       # what ends the first run may stand before the assertion that fails: the second goes on past it
+        code, last, cases = go(*more)
+        if any(go(case)[2] for case in cases):
+            return "failed"
+        if code == 0:
+            return how
+        how = f"exit {code}: {last}"
+    return how
+
+
 def run(mutant, base):
-    """Return (name, what noticed it): a test's name, `nobody`, or why the mutant could not be made."""
+    """Return (name, what noticed it): a test's name, `nobody` with the ends that show nothing, or why the mutant could not be made."""
     name, file, old, new = mutant
     with tempfile.TemporaryDirectory(prefix="oracle-mutant-") as d:
         tree = Path(d) / "t"
@@ -317,10 +341,13 @@ def run(mutant, base):
         check = ["python3", "-m", "py_compile", file] if file.endswith(".py") else ["bash", "-n", file]
         if subprocess.run(check, cwd=tree, capture_output=True, check=False).returncode:
             return name, "it is no program any more"
+        ends = []
         for test in TESTS:
-            if subprocess.run(["nice", "-n", "10", "python3", f"tests/harness/{test}", "-f"], cwd=tree, capture_output=True, check=False).returncode:
+            how = ending(test, tree)
+            if how == "failed":
                 return name, test
-    return name, "nobody"
+            ends += [f"{test} {how}"] if how else []
+    return name, "nobody" + (f" ({'; '.join(ends)})" if ends else "")
 
 
 def main():
