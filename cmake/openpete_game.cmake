@@ -393,7 +393,8 @@ endfunction()
 # once per build tree. BUILD_ALWAYS hands every build to the sub-build, whose
 # own dependency scan rebuilds the executable after any recompiler source
 # changes, so the copy the first-boot kit stages is never older than its
-# sources.
+# sources. A Windows build of one source gives one file, byte for byte
+# (cmake/psxrecomp_windows.cmake).
 function(_openpete_psxrecomp_target_build OUT_VAR)
     set(_dir ${CMAKE_BINARY_DIR}/psxrecomp)
     set(_bin ${_dir}/PSXRecomp${CMAKE_EXECUTABLE_SUFFIX})
@@ -409,6 +410,10 @@ function(_openpete_psxrecomp_target_build OUT_VAR)
             list(APPEND _args
                 -DCMAKE_C_COMPILER:FILEPATH=${CMAKE_C_COMPILER}
                 -DCMAKE_CXX_COMPILER:FILEPATH=${CMAKE_CXX_COMPILER})
+        endif()
+        if(WIN32)
+            list(APPEND _args
+                -DCMAKE_PROJECT_PSXRecomp_INCLUDE:FILEPATH=${CMAKE_SOURCE_DIR}/cmake/psxrecomp_windows.cmake)
         endif()
         ExternalProject_Add(openpete_psxrecomp
             SOURCE_DIR ${CMAKE_SOURCE_DIR}/third_party/psxrecomp/recompiler
