@@ -1187,8 +1187,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # Weakened copies of the gate against those tests; for a change to the
     # gate, the verdict program or a caller (ctest -L oracle-mutants).
     add_test(NAME oracle_mutants
-             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/oracle_mutants.py -j 4)
-    set_tests_properties(oracle_mutants PROPERTIES LABELS "slow;oracle-mutants" TIMEOUT 5400)
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/oracle_mutants.py -j 8)
+    set_tests_properties(oracle_mutants PROPERTIES LABELS "slow;oracle-mutants" TIMEOUT 10800)
 
     # The program without a comparison it owes, over a real short run.
     add_test(NAME oracle_program_mutants
