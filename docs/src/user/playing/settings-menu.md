@@ -45,6 +45,7 @@ The line above **EXIT GAME** names what the selected row changes.
 | **PIXELATION** | **OFF**, **1X**, **2X**, **4X**, **8X**, **16X** | {{ config_key("knob:raster_quantize") }} <!-- id: knob:raster_quantize --> | [PlayStation look](../graphics/retro-look.md#pixelation) |
 | **TEX MAPPING** | **CORRECT**, **AFFINE** | {{ config_key("knob:texture_mapping") }} <!-- id: knob:texture_mapping --> | [PlayStation look](../graphics/retro-look.md#texture-warp) |
 | **TEX FILTER** | **NEAREST**, **BILINEAR**, and each [mod](../customizing/mods.md) that is on and brings texture filters | {{ config_key("knob:texture_filter") }} <!-- id: knob:texture_filter --> | [Quality](../graphics/quality.md#texture-filter) |
+| **SHADOWS** | **CLASSIC**, **HIGH** | {{ config_key("knob:shadow_quality") }} <!-- id: knob:shadow_quality --> | [Quality](../graphics/quality.md#shadows) |
 | **DITHER** | **OFF**, **15-BIT** | {{ config_key("knob:dither") }} <!-- id: knob:dither --> | [PlayStation look](../graphics/retro-look.md#dither) |
 | **LOD** | **CLASSIC**, **EXTENDED** | {{ config_key("knob:lod") }} <!-- id: knob:lod --> | [Quality](../graphics/quality.md#level-of-detail) |
 | **FOG** | **AUTO**, **CLASSIC**, **PER-PIXEL**, **OFF** | {{ config_key("knob:fog") }} <!-- id: knob:fog --> | [Quality](../graphics/quality.md#fog) |

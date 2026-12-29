@@ -2660,6 +2660,7 @@ static const lay_row k_lay_display[] = {
       (int)LAY_N(k_depth_caps) },
     { LAY_SEG,    nullptr, { "texture_mapping" } },
     { LAY_ROW,    nullptr, { "texture_filter" } },
+    { LAY_SEG,    nullptr, { "shadow_quality" } },
     { LAY_SEG,    nullptr, { "lod" } },
     { LAY_ROW,    nullptr, { "fog" } },
     { LAY_REST,   "Display" },

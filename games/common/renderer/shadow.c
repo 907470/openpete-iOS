@@ -1552,12 +1552,6 @@ static void fan_trace(CPUState* cpu, const shadow_fan* f, const openpete_shadow_
     fprintf(stderr, "\n");
 }
 
-/* The player's shadow as an ellipse; see shadow.h. */
-int shadow_quality_high(void) {
-    const char* e = op_envrow_get("OPENPETE_SHADOW_QUALITY");
-    return e && strcmp(e, "high") == 0;
-}
-
 /** @brief Widens the fan's ground heights by one tick's ring.
  *
  * Half way through a tick in which the ground under the caster steps, the blended
@@ -1578,9 +1572,9 @@ static void ell_ground_add(shadow_fan* f, const shadow_pose* p, double up) {
 
 /* The ellipse of a feed's poses; see shadow.h. */
 void shadow_fan_set_ellipse(shadow_fan* f, const shadow_pose* prev, const shadow_pose* curr,
-                            const double up[2], double alpha) {
+                            const double up[2], double alpha) OP_REQUIRES(sim) {
     f->ellipse = 0;
-    if (!shadow_quality_high()) return;
+    if (!openpete_native_shadow_quality_high()) return;
     f->ell_ground[0] = f->ell_ground[1] = up[1];
     ell_ground_add(f, curr, up[1]);
     if (prev) ell_ground_add(f, prev, up[0]);

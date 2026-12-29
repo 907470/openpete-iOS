@@ -136,6 +136,9 @@ int    openpete_native_perf_stats_level(void)    { return s_native_showfps; }
 void   openpete_native_set_fps_in_record(int on) { (void)on; }
 void   openpete_native_set_vertex_precision(int m) { s_native_vsnap = m ? 1 : 0; }
 int    openpete_native_get_vertex_precision(void)  { return s_native_vsnap; }
+static int s_native_shadowq;
+void   openpete_native_set_shadow_quality(int high) { s_native_shadowq = high ? 1 : 0; }
+int    openpete_native_get_shadow_quality(void)     { return s_native_shadowq; }
 void   openpete_native_set_raster_quantize(int n)  { s_native_rquant = n; }
 int    openpete_native_get_raster_quantize(void)   { return s_native_rquant; }
 int    openpete_workpool_threads(void)             { return 1; }

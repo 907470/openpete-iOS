@@ -4,7 +4,9 @@
 # ticks as well.
 #
 # beast_makers_wall: the control row of the prediction corpus, on the cache path.
-beast_makers_wall.bk2 | 1801 | 40 | 1 2 3 | OPENPETE_TERRAIN_CACHE_FORCE=1
+# The shadow quality turns to high while the game runs, ahead of the window: the
+# led scenes take the setting the committed ones do.
+beast_makers_wall.bk2 | 1801 | 40 | 1 2 3 | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_LIVE_SWITCH=1790:shadow_quality=1
 #
 # The occlusion cull decides from the rects of earlier presents, and a leg's first
 # captured tick has none, so a hidden moby is culled in one leg and drawn in the

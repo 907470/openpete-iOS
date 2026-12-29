@@ -954,6 +954,46 @@
    "default_note": null
   },
   {
+   "id": "knob:shadow_quality",
+   "flag": "--shadow-quality",
+   "env": null,
+   "config_key": "shadow_quality",
+   "schema_type": "enum",
+   "vocab": [
+    "classic",
+    "high"
+   ],
+   "aliases": [],
+   "type": "enum",
+   "mut": "live",
+   "effect": "presentation",
+   "replay": "render",
+   "hold": false,
+   "content_tokens": false,
+   "no_mod": false,
+   "mod_surface": true,
+   "tokens": [
+    "classic",
+    "high"
+   ],
+   "section": "Display",
+   "block": "release",
+   "build_cond": null,
+   "cli_only": false,
+   "def": "classic",
+   "default_note": null,
+   "game": "core"
+  },
+  {
+   "id": "flag:--shadow-quality",
+   "flag": "--shadow-quality",
+   "takes_arg": "required",
+   "knob": "shadow_quality",
+   "build_cond": null,
+   "def": "classic",
+   "default_note": null
+  },
+  {
    "id": "knob:lod",
    "flag": "--lod",
    "env": null,
@@ -5105,6 +5145,30 @@
    "game": "core"
   },
   {
+   "id": "knob:GPU_MARKS",
+   "flag": null,
+   "env": "OPENPETE_GPU_MARKS",
+   "config_key": null,
+   "schema_type": null,
+   "vocab": [],
+   "aliases": [],
+   "type": "string",
+   "mut": "restart",
+   "effect": "gameplay",
+   "replay": "latched",
+   "hold": false,
+   "content_tokens": false,
+   "no_mod": false,
+   "mod_surface": false,
+   "section": "Debug",
+   "block": "debug",
+   "build_cond": null,
+   "cli_only": false,
+   "def": "1",
+   "default_note": null,
+   "game": "core"
+  },
+  {
    "id": "knob:PHASE_TIMERS",
    "flag": null,
    "env": "OPENPETE_PHASE_TIMERS",
@@ -5989,6 +6053,30 @@
    "build_cond": null,
    "cli_only": false,
    "def": "48",
+   "default_note": null,
+   "game": "core"
+  },
+  {
+   "id": "knob:SHADOW_QUALITY",
+   "flag": null,
+   "env": "OPENPETE_SHADOW_QUALITY",
+   "config_key": null,
+   "schema_type": null,
+   "vocab": [],
+   "aliases": [],
+   "type": "string",
+   "mut": "live",
+   "effect": "gameplay",
+   "replay": "env",
+   "hold": false,
+   "content_tokens": false,
+   "no_mod": false,
+   "mod_surface": false,
+   "section": "Debug",
+   "block": "debug",
+   "build_cond": null,
+   "cli_only": false,
+   "def": "classic",
    "default_note": null,
    "game": "core"
   },
@@ -12720,6 +12808,12 @@
    "displayed": true
   },
   {
+   "id": "menu:menu.shadows",
+   "knob": "shadow_quality",
+   "hint": "PSX SHADOWS OR SMOOTH ROUND ONES",
+   "displayed": true
+  },
+  {
    "id": "menu:menu.dither",
    "knob": "dither",
    "hint": "PSX 15 BIT COLOUR AND DITHER",
@@ -14806,7 +14900,7 @@
  ],
  "selfcheck": {
   "flag": {
-   "checked": 58,
+   "checked": 59,
    "unchecked": 38,
    "failed": 0
   },
@@ -14822,7 +14916,7 @@
   },
   "env": {
    "checked": 0,
-   "unchecked": 323,
+   "unchecked": 325,
    "failed": 0
   },
   "failures": []

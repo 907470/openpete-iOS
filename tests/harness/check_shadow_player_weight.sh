@@ -11,7 +11,7 @@
 # of tick presents.
 #
 # Three runs per row: without the player's shadow (OPENPETE_SHADOW_PLAYER=0),
-# with the fan and with the ellipse (OPENPETE_SHADOW_QUALITY=classic, high). A
+# with the fan and with the ellipse (--shadow-quality classic, high). A
 # shadow's weight is the sum over all pixels and channels of what it takes from
 # the picture without it. Per VBL (shadow_player_weight.py):
 #   - the fan's weight is at least FLOOR (else VACUOUS);
@@ -49,10 +49,10 @@ run_leg() {
     find "${dir:?}" -maxdepth 1 -name '*.png' -delete
     local quality="$1" player=1
     [[ "$1" != off ]] || { quality=classic; player=0; }
-    PG_CAPTURE_ENV=(OPENPETE_SHADOW_PLAYER="$player" OPENPETE_SHADOW_QUALITY="$quality")
+    PG_CAPTURE_ENV=(OPENPETE_SHADOW_PLAYER="$player")
     PG_CAPTURE_TIMEOUT=600
     pg_capture "$dir.log" "$dir/$last-vk.png" -- \
-        --renderer vk --mute 1 --aspect 4:3 --lod original \
+        --renderer vk --mute 1 --aspect 4:3 --lod original --shadow-quality "$quality" \
         --bk2 "$3" --screenshot-native-only --screenshot-on-frame "$4" \
         --screenshot-output "$dir/{n}.png" --frame-limit $((last + 3))
 }

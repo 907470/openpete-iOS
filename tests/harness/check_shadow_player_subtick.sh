@@ -39,7 +39,7 @@
 # newer tick's scale stands at every alpha. Its start and between comparisons
 # take F-3's points at the newer scale.
 #
-# --quality=high draws the ellipse (OPENPETE_SHADOW_QUALITY=high) and judges it
+# --quality=high draws the ellipse (--shadow-quality high) and judges it
 # in place of the ring, from the line's " ell=" field. Its outline is how far it
 # reaches from the anchor in 32 directions, on the ground. Per leg:
 #   fit       on both ticks: within LIMIT of the ellipse that this script fits
@@ -97,11 +97,10 @@ run_alpha() {
     local dir="$OUT/$tag-a$alpha"
     mkdir -p "$dir"
     find "${dir:?}" -maxdepth 1 -name '*.png' -delete
-    PG_CAPTURE_ENV=(OPENPETE_SHADOW_PLAYER_TRACE=1 OPENPETE_INTERMEDIATE_ALPHA="$alpha"
-        OPENPETE_SHADOW_QUALITY="$QUALITY")
+    PG_CAPTURE_ENV=(OPENPETE_SHADOW_PLAYER_TRACE=1 OPENPETE_INTERMEDIATE_ALPHA="$alpha")
     PG_CAPTURE_TIMEOUT=600
     pg_capture "$OUT/$tag-a$alpha.log" "$dir/i__$last-vk.png" -- \
-        --renderer vk --mute 1 --aspect 4:3 --lod original \
+        --renderer vk --mute 1 --aspect 4:3 --lod original --shadow-quality "$QUALITY" \
         --bk2 "$movie" --screenshot-native-only \
         --screenshot-intermediate-on-frame "$vbls" \
         --screenshot-output "$dir/i__{n}.png" \

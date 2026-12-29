@@ -188,7 +188,7 @@ static int spsh_pose(CPUState* cpu, const uint8_t* sh, const uint8_t* sp, const 
  * @param pp The record pair, or NULL.
  * @param w Receives the sixteen points in the GTE's input axes.
  * @return 1 when built; 0 when Spyro's model is not loaded. */
-static int spsh_ring(CPUState* cpu, const shadow_pose_pair* pp, float w[16][3]) {
+static int spsh_ring(CPUState* cpu, const shadow_pose_pair* pp, float w[16][3]) OP_REQUIRES(sim) {
     shadow_pose prev, curr;
     if (pp) {
         if (!spsh_pose(cpu, pp->curr_sh, pp->curr_pl, pp->curr_pl, s_fan.shrunk, &curr) ||

@@ -102,6 +102,14 @@ typedef enum {
     OPENPETE_TEXTURE_FILTER_BILINEAR,     /* four texels, half-integer centres */
 } openpete_texture_filter_t;
 
+/* The player's shadow (`--shadow-quality`). CLASSIC draws the game's own shape, a
+ * fan of flat triangles. HIGH draws an ellipse fitted to the fan, without colour
+ * steps. Display-only; the feeds read it, so a change shows from the next scene. */
+typedef enum {
+    OPENPETE_SHADOW_QUALITY_CLASSIC = 0,  /* default: the game's shape */
+    OPENPETE_SHADOW_QUALITY_HIGH,         /* a smooth ellipse */
+} openpete_shadow_quality_t;
+
 /* Sector level-of-detail policy (`--lod classic|extended`). ORIGINAL is the
  * authentic PSX behaviour: distance-based LOD swaps + the stock fog curve.
  * EXTENDED collapses the sector LOD band so every visible sector draws from
@@ -409,6 +417,10 @@ typedef struct openpete_options {
     /* A mod's texture filters as the choice ("mod:<id>"), NULL for a built-in;
      * texture_filter is NEAREST beside it (openpete_texture_filter.h). */
     const char* texture_filter_mod;
+
+    /* The shadows' shape (`--shadow-quality classic|high`). The boot value;
+     * display-only (see openpete_shadow_quality_t). */
+    openpete_shadow_quality_t shadow_quality;
 
     /* Terrain sector-mesh GPU cache (`--terrain-cache 0|1`, EXPERIMENTAL,
      * default OFF): retain terrain as per-sector GPU meshes and move the

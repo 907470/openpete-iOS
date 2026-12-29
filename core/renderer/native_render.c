@@ -2209,6 +2209,7 @@ static _Atomic(int) s_perf_stats_want  = OPENPETE_PERF_FPS;
 static _Atomic(int) s_vsync_want       = 0;
 static int s_vsync = 0;   /* the device's vsync preference as last latched */
 static int s_hide_player = 0;  /* --hide-player: the feeders drop the player's draws */
+static int s_shadow_high OP_GUARDED_BY(sim) = 0;  /* --shadow-quality high: the feeders shape the player's shadow as an ellipse */
 static _Atomic(int) s_lod_trans_far = 0;  /* --lod-translucent-far: the moby near band at every distance */
 static int s_hide_hud = 0;     /* --hide-hud: the compose skips the HUD layers */
 static uint32_t s_hide_hud_layers;  /* HUD layer draws skipped under --hide-hud */
@@ -2243,12 +2244,13 @@ static _Atomic(int) s_texmap_want    = 0;
 static _Atomic(int) s_notex_want     = 0;
 static _Atomic(int) s_wireframe_want = 0;
 /* The live setters' wanted values of the producer-read settings, latched on
- * the sim thread into s_vertex_snap, s_hide_player, s_lod_trans_far and
- * s_terrain_vis by
+ * the sim thread into s_vertex_snap, s_hide_player, s_shadow_high,
+ * s_lod_trans_far and s_terrain_vis by
  * openpete_native_producer_knobs_latch, so every feed of one tick reads one
  * value whichever thread ran the setter. */
 static _Atomic(int) s_vertex_snap_want = 0;
 static _Atomic(int) s_hide_player_want = 0;
+static _Atomic(int) s_shadow_high_want = 0;
 static _Atomic(int) s_lod_trans_far_want = 0;
 static _Atomic(int) s_terrain_vis_want = OPENPETE_SECTOR_VIS_AUTO;
 /** @brief Maps a requested sector visibility mode to a stored one: game, filled and auto as given, anything else frustum.
@@ -7047,6 +7049,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     op_live_set(&s_dither_want, s_dither);
     s_hide_player = opts->hide_player != 0;
     op_live_set(&s_hide_player_want, s_hide_player);
+    op_live_set(&s_shadow_high_want, opts->shadow_quality == OPENPETE_SHADOW_QUALITY_HIGH);   /* latched ahead of the first scene */
     s_lod_trans_far = opts->lod_translucent_far != 0;
     op_live_set(&s_lod_trans_far_want, s_lod_trans_far);
     s_hide_hud = opts->hide_hud > 0;
@@ -18891,6 +18894,7 @@ void openpete_native_producer_knobs_latch(void) OP_REQUIRES(sim) {
     s_lod_trans_far = trans_far;
     changed |= op_live_latch(&s_vertex_snap_want, &s_vertex_snap);
     changed |= op_live_latch(&s_hide_player_want, &s_hide_player);
+    changed |= op_live_latch(&s_shadow_high_want, &s_shadow_high);
     changed |= op_live_latch(&s_terrain_vis_want, &s_terrain_vis);
     changed |= op_live_latch(&s_texmap_drawn_pub, &s_texmap_affine_prod);
     changed |= op_live_latch_f(&s_ws_factor_pub, &s_ws_factor_prod);
@@ -19027,6 +19031,15 @@ void openpete_native_set_vertex_precision(int integer_snap) {
     op_live_set(&s_vertex_snap_want, integer_snap ? 1 : 0);   /* fed from the next producer latch */
     OPL_INFO_F("native", "vertex-precision -> %s",
                integer_snap ? "integer (PSX wobble)" : "subpixel (smooth)");
+}
+
+int openpete_native_shadow_quality_high(void) OP_REQUIRES_SHARED(sim) { return s_shadow_high; }
+
+int openpete_native_get_shadow_quality(void) { return op_live_get(&s_shadow_high_want); }
+
+void openpete_native_set_shadow_quality(int high) {
+    op_live_set(&s_shadow_high_want, high ? 1 : 0);   /* fed from the next producer latch */
+    OPL_INFO_F("native", "shadow-quality -> %s", high ? "high (smooth)" : "classic (PSX)");
 }
 
 void openpete_native_set_raster_quantize(int mult) {

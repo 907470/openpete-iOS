@@ -131,6 +131,23 @@ level in the pause screen keeps the filter it was taken with until the next
 pause, and in Spyro 3 so does the picture in the middle of the options window
 until the game goes on. The native renderer only.
 
+## Shadows
+
+The original draws the shadow under Spyro as a few flat triangles, and close up
+it shows its corners. `high` draws a smooth ellipse that follows Spyro's pose,
+about as large and as dark. The shadows of the other characters stay as they
+are.
+
+| | |
+| --- | --- |
+| Settings menu | **SHADOWS**: **CLASSIC**, **HIGH** |
+| Dev overlay | **Shadow quality** |
+| Flag | `--shadow-quality classic\|high` <!-- id: knob:shadow_quality home --> |
+| Default | `classic` <!-- id: knob:shadow_quality --> |
+
+With either value a shadow falls on the ground alone, not on other characters
+or objects.
+
 ## Level of detail
 
 The game draws distant parts of a level with simpler geometry and switches
