@@ -12,6 +12,7 @@
 #include "openpete_time.h"            /* op_now: the growth event timings */
 #include "openpete_tile_census.h"     /* tc_tri_in_view: the near-cut census's view test */
 #include "openpete_profile.h"         /* OP_PROF_SCOPE: the device service's parts */
+#include "nr/nr_filter.h"             /* the terrain's texel filter */
 #include "shaders/terrain_variant.glsl" /* the variant select's terms, shared with terrain.vert */
 #include <SDL3/SDL.h>                 /* the neighbour table's publish lock */
 
@@ -445,6 +446,7 @@ static struct {
     uint64_t      cen_presents, cen_verts, cen_verts_whole, cen_draws;
     uint32_t      cen_nolist;         /* draws of a state with no range list  */
     int           draw_open;
+    int           colour;       /* the open pass shades texels: not a depth or key pass */
     int  sel_src;      /* 0 closed, 1 scene ring, 2 live, 3 staged */          /* frame_select verdict for this present */
     uint64_t      ubo_flush_serial;   /* rhi_frame_serial of the last UBO flush
                                        * for the CURRENT selection (0 = none).
@@ -939,8 +941,7 @@ static uint32_t tc_nbr_env(void)
 
 uint32_t openpete_tercache_nbr_mode(void)
 {
-    const int on = rhi_tex_filter() != RHI_TEX_FILTER_NEAREST || openpete_native_get_texture_filter() ||
-                   openpete_kept_world_draw();
+    const int on = rhi_tex_filter_terrain_wanted() || openpete_kept_world_draw();
     return on ? tc_nbr_env() : 0u;
 }
 
@@ -4738,6 +4739,7 @@ static void tc_draw_arena(int arena, int pass_sel, const openpete_tercache_clip 
     tc_pc_fill(&pc, pass_sel, c);
     for (int b = 0, n = atomic_load_explicit(&a->n, memory_order_acquire); b < n; b++)
         tc_draw_buf(arena, b, &a->buf[b], &pc);
+    if (s_tc.colour) nr_filter_note_run((uint32_t)OP_CHAN_TERRAIN << 28, rhi_bound_tex_filter(s_tc.dev));
 }
 
 /** @brief Bind a variant pipeline and draw one arena with it.
@@ -5182,11 +5184,9 @@ void openpete_tercache_draw(int which, const openpete_tercache_clip *clip,
      * depth and key passes shade nothing, so they draw every face
      * regardless of class. */
     int buckets[OPENPETE_MATERIAL_TER_BUCKET_MAX];
-    const int bn = (which == OPTC_DRAW_PREPASS || which == OPTC_DRAW_PREPASS_DEPTH ||
-                    which == OPTC_DRAW_KEY)
-                       ? 0
-                       : openpete_mods_material_terrain_bucket_list(
-                             buckets, OPENPETE_MATERIAL_TER_BUCKET_MAX);
+    s_tc.colour = which != OPTC_DRAW_PREPASS && which != OPTC_DRAW_PREPASS_DEPTH && which != OPTC_DRAW_KEY;
+    const int bn = s_tc.colour ? openpete_mods_material_terrain_bucket_list(buckets, OPENPETE_MATERIAL_TER_BUCKET_MAX)
+                               : 0;
     tc_mat_pass_set(bn > 0 ? 0 : -1);
     s_tc_mat_stock = 0;
     s_tc_mat_passes = 0;

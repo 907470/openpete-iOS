@@ -2,7 +2,7 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: f35b35fc8b788d9379948931bf6dd6f552b1e9f6
+# head: 31f106ee4618cddb5b8661d02716b8e840741ea0
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
 core/config/config.c	openpete_config_report	27	0	
@@ -38,7 +38,7 @@ core/record/record.c	rec_lazy_init	32	0
 core/renderer/debug_render.cpp	openpete_psyx_take_screenshot_ext	30	0	
 core/renderer/native_render.c	alpha_census	53	0	
 core/renderer/native_render.c	compose_variant	30	0	
-core/renderer/native_render.c	draw_tex_runs	80	0	
+core/renderer/native_render.c	draw_tex_runs	79	0	
 core/renderer/native_render.c	native_depth_prepass	72	0	
 core/renderer/native_render.c	native_postfx_run	46	0	
 core/renderer/native_render.c	native_render_screenshot_all_impl	48	0	

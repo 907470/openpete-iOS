@@ -2026,7 +2026,8 @@ void openpete_native_scene_mark_replay(void) OP_REQUIRES(sim);
  * Latches the producers' settings first (openpete_native_producer_knobs_latch),
  * so call it only where that may run. Any setting latched there counts, an
  * edit of an OPENPETE_* row (knob_registry_env_epoch) does, and so does a
- * texture filter that wants texel bounds the scene was fed without. A setting
+ * texture filter that wants texel bounds, or the retained terrain's neighbour
+ * table, the scene was fed without. A setting
  * only the present reads does not: the next compose of the same scene shows it.
  * @return Nonzero when a re-extract would build another scene. */
 int openpete_native_scene_stale(void) OP_REQUIRES(sim);

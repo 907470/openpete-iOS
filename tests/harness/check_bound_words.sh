@@ -3,7 +3,7 @@
 # texel-bound words are written only into a run reserved for them.
 #
 # A compose reserves the words' host run for its scene and fills it after the
-# scene is packed. rhi_announce_tex_filter runs on any thread, so the filter
+# scene is packed. rhi_announce_tex_forms runs on any thread, so the filter
 # can turn on between the two; a compose that asked twice would skip the
 # reserve and still write, past a run an earlier, smaller scene sized.
 # OPENPETE_BOUND_WORDS_PLANT (native_render.c words_plant_before) makes that

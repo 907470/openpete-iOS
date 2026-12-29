@@ -1687,10 +1687,35 @@ enum {
     RHI_TEX_FILTER_SCENE_BEHIND = 14,       /* census: blended faces but terrain left out */
     RHI_TEX_FILTERS
 };
+/** @brief Return how far a texel filter reads on model faces past the texel nearest picks, in texels: the reach their bounds have to be built for.
+ *
+ * | filter | reach |
+ * |---|---|
+ * | nearest | 0 |
+ * | a BILINEAR_* one, which filters the terrain alone | 0 |
+ * | a SCENE_* one: two texels by two | 1 |
+ *
+ * A filter that takes four by four or five by five texels has a reach of 2.
+ * @param filter An RHI_TEX_FILTER_* value.
+ * @return The reach; 0 for one that draws model faces nearest or is out of range. */
+static inline int rhi_tex_filter_models_reach(int filter)
+{
+    switch (filter) {
+    case RHI_TEX_FILTER_SCENE_BOUND:
+    case RHI_TEX_FILTER_SCENE_FREE:
+    case RHI_TEX_FILTER_SCENE_CLEAR:
+    case RHI_TEX_FILTER_SCENE_DIAG:
+    case RHI_TEX_FILTER_SCENE_PAINT:
+    case RHI_TEX_FILTER_SCENE_REACH:
+    case RHI_TEX_FILTER_SCENE_UNCOVERED:
+    case RHI_TEX_FILTER_SCENE_BEHIND: return 1;
+    default: return 0;
+    }
+}
 /** @brief Return whether a texel filter covers model faces, so that a filtered scene stage reads texel bounds.
  * @param filter An RHI_TEX_FILTER_* value.
- * @return Nonzero from RHI_TEX_FILTER_SCENE_BOUND up. */
-static inline int rhi_tex_filter_on_models(int filter) { return filter >= RHI_TEX_FILTER_SCENE_BOUND; }
+ * @return Nonzero when it reads past the nearest texel on them. */
+static inline int rhi_tex_filter_on_models(int filter) { return rhi_tex_filter_models_reach(filter) > 0; }
 
 /* Specialization constant id of the texel filter, the constant_id
  * psx_filter.glsl, psx_filter_scene.glsl and terrain.vert declare. Ids 0-5
@@ -1752,19 +1777,26 @@ void          rhi_set_tex_forms(rhi_tex_forms tex);
  * Any thread.
  * @return An RHI_TEX_FILTER_* value, RHI_TEX_FILTER_NEAREST when every form is plain. */
 int           rhi_tex_filter(void);
-/** @brief Name the texel filter a live change will ask for, before its rebuild request.
+/** @brief Name the texel filters a live change will ask for, before its rebuild request.
  *
  * Any thread; no pipeline changes. Producers of the filtered stages' data
- * start at once (rhi_tex_filter_models_wanted), so a rebuild that finishes
- * inside one tick finds it.
- * @param filter An RHI_TEX_FILTER_* value; one out of range selects nearest. */
-void          rhi_announce_tex_filter(int filter);
-/** @brief Return whether the texel filter pipelines draw with now, or the one last announced or requested, covers model faces.
+ * start at once (rhi_tex_filter_models_wanted,
+ * rhi_tex_filter_terrain_wanted), so a rebuild that finishes inside one tick
+ * finds it.
+ * @param tex The forms; a filter out of range counts as nearest. */
+void          rhi_announce_tex_forms(rhi_tex_forms tex);
+/** @brief Return the reach the texel bounds of model faces are wanted for: the widest among the forms drawn now and those last announced or requested.
  *
- * Any thread. A producer builds what the filtered stages read while this
- * holds, so the present that installs the filtered pipelines has it.
- * @return Nonzero when it does. */
+ * Any thread. A producer builds the bounds for this many texels, so the
+ * present that installs the filtered pipelines has them; those built for fewer
+ * are built again when it rises.
+ * @return The reach in texels (rhi_tex_filter_models_reach), 0 when no filter covers model faces. */
 int           rhi_tex_filter_models_wanted(void);
+/** @brief Return whether the retained terrain is filtered, or will be by the forms last announced or requested.
+ *
+ * Any thread. The terrain's neighbour table is built while this holds.
+ * @return Nonzero when it is. */
+int           rhi_tex_filter_terrain_wanted(void);
 /** @brief Return the hole census of the textured scene stages the harness variable OPENPETE_SCENE_HOLECENSUS selects.
  *
  * Under it the filtered fragment twins are their census forms
@@ -2162,15 +2194,22 @@ static inline int rhi_tex_forms_first(rhi_tex_forms t)
     while (f < RHI_PIPE_FORMS - 1 && !t.filter[f]) f++;
     return t.filter[f];
 }
-/** @brief Return whether a form in use covers model faces (rhi_tex_filter_on_models).
+/** @brief Return the widest reach on model faces among a set of forms (rhi_tex_filter_models_reach).
+ * @param t The forms.
+ * @return The reach in texels, 0 when none covers model faces. */
+static inline int rhi_tex_forms_models_reach(rhi_tex_forms t)
+{
+    int widest = 0;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        const int reach = rhi_tex_filter_models_reach(t.filter[f]);
+        if (reach > widest) widest = reach;
+    }
+    return widest;
+}
+/** @brief Return whether a form in use covers model faces.
  * @param t The forms.
  * @return true when one does. */
-static inline bool rhi_tex_forms_on_models(rhi_tex_forms t)
-{
-    bool on = false;
-    for (int f = 0; f < RHI_PIPE_FORMS; f++) on = on || rhi_tex_filter_on_models(t.filter[f]);
-    return on;
-}
+static inline bool rhi_tex_forms_on_models(rhi_tex_forms t) { return rhi_tex_forms_models_reach(t) > 0; }
 
 /* What a session selects for every pipeline: the creation-time state the
  * variant setters (rhi_set_affine_uv, rhi_set_notex, rhi_set_wireframe,
@@ -3754,6 +3793,17 @@ void rhi_bind_pipeline(rhi_device *dev, rhi_pipeline *pipe);
  * @param pipe Pipeline to bind.
  * @param form The form, 0 to RHI_PIPE_FORMS - 1. */
 void rhi_bind_pipeline_form(rhi_device *dev, rhi_pipeline *pipe, int form);
+/** @brief Return the texel filter of the object bound last, 0 for one that filters nothing.
+ *
+ * Read back from the bind, so that a count of draws names what drew them and
+ * not what was asked for.
+ * @param dev Device.
+ * @return An RHI_TEX_FILTER_* value. */
+int rhi_bound_tex_filter(const rhi_device *dev);
+/** @brief Return the graphics pipelines bound in the current frame so far.
+ * @param dev Device.
+ * @return The count of binds; repeated ones count. */
+uint32_t rhi_bind_calls(const rhi_device *dev);
 /** @brief Return whether two forms of a pipeline are one object, so that a bind of the one serves the other.
  *
  * Display owner only: a rebuild's swap changes it.

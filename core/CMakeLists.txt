@@ -333,6 +333,7 @@ add_library(openpete_core STATIC
     renderer/native_render.c
     renderer/nr/nr_carry_match.c
     renderer/nr/nr_filter.c
+    renderer/nr/nr_filter_plan.c
     renderer/nr/nr_hd_cache.c
     renderer/nr/nr_hdfold.c
     renderer/nr/nr_launcher.c

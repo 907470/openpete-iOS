@@ -2787,6 +2787,17 @@ target_include_directories(sfx_name_parse_test PRIVATE
 set_target_properties(sfx_name_parse_test PROPERTIES C_STANDARD 11)
 add_test(NAME sfx_name_parse_test COMMAND sfx_name_parse_test)
 
+# nr_filter_plan_test - nr_filter_plan.c alone: the texel filter of each kind
+# of surface that a filter or a harness table stands for.
+add_executable(nr_filter_plan_test nr_filter_plan_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_plan.c)
+target_include_directories(nr_filter_plan_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(nr_filter_plan_test PROPERTIES C_STANDARD 11)
+add_test(NAME nr_filter_plan_test COMMAND nr_filter_plan_test)
+
 # rhi_pipe_forms_test - rhi_pipe_forms.c alone: which built object each form
 # of a pipeline names, and which forms need a build.
 add_executable(rhi_pipe_forms_test rhi_pipe_forms_test.c

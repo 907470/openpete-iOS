@@ -347,6 +347,28 @@ static void check_forms(void)
     rhi_set_tex_forms(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST));
 }
 
+/** @brief Check what the producers are asked for, the reach of the models' bounds and the terrain's table, under the forms drawn and those announced. */
+static void check_wanted(void)
+{
+    static const struct { const char *name; rhi_tex_forms tex; int reach, terrain; } k_sets[] = {
+        { "nearest", { .used = 1 }, 0, 0 },
+        { "models alone, behind a form of the terrain's kind",
+          { .used = 7, .filter = { 0, RHI_TEX_FILTER_BILINEAR_HALF_ART, RHI_TEX_FILTER_SCENE_BOUND } }, 1, 0 },
+        { "the terrain alone", { .used = 3, .filter = { 0, RHI_TEX_FILTER_BILINEAR_INT_ART }, .terrain = 1 }, 0, 1 },
+        { "both", { .used = 6, .filter = { 0, RHI_TEX_FILTER_BILINEAR_INT_ART, RHI_TEX_FILTER_SCENE_BOUND }, .terrain = 1 }, 1, 1 },
+    };
+    for (size_t i = 0; i < sizeof k_sets / sizeof k_sets[0]; i++)
+        for (int drawn = 0; drawn < 2; drawn++) {
+            rhi_set_tex_forms(drawn ? k_sets[i].tex : k_sets[0].tex);
+            rhi_announce_tex_forms(drawn ? k_sets[0].tex : k_sets[i].tex);
+            expect(k_sets[i].name, drawn ? "reach, drawn" : "reach, announced", 0, (uint64_t)rhi_tex_filter_models_wanted(), (uint64_t)k_sets[i].reach);
+            expect(k_sets[i].name, drawn ? "terrain, drawn" : "terrain, announced", 0, (uint64_t)rhi_tex_filter_terrain_wanted(), (uint64_t)k_sets[i].terrain);
+        }
+    for (int f = 0; f <= RHI_TEX_FILTERS; f++)
+        expect("reach on models", "-", (uint32_t)f, (uint64_t)rhi_tex_filter_models_reach(f), f >= RHI_TEX_FILTER_SCENE_BOUND && f < RHI_TEX_FILTERS);
+    rhi_set_tex_forms(k_sets[0].tex);
+}
+
 /** @brief Check the count of a pipeline that got one of the two objects it lacked: failed, not rebuilt, the form named by the pipeline and in the counts; with the second it is rebuilt.
  * @param dev The device, no rebuild in flight. */
 static void check_partial(rhi_device *dev)
@@ -390,6 +412,7 @@ int main(void)
 {
     static rhi_device dev;
     check_forms();
+    check_wanted();
     check_partial(&dev);
     check_census();
     for (int i = 0; i < RHI_TEX_FILTERS * RHI_PIPE_FORMS; i++) {

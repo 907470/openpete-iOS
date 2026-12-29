@@ -1521,11 +1521,16 @@ static op_time_t s_scene_instant OP_GUARDED_BY(sim);
 static unsigned s_prod_knobs OP_GUARDED_BY(sim);
 static unsigned s_scene_prod_knobs OP_GUARDED_BY(sim);
 static unsigned s_scene_env_epoch OP_GUARDED_BY(sim);
+/* Whether the retained terrain's neighbour table was wanted as the scene began
+ * (openpete_tercache_nbr_mode): a filter that reaches the terrain later than
+ * the models finds their bounds built and the table not. */
+static int      s_scene_ter_table OP_GUARDED_BY(sim);
 /** @brief Record the settings a scene is fed under, as it begins and after the producers' latch. */
 static void scene_note_settings(void) OP_REQUIRES(sim) {
     s_scene_bounded = openpete_bound_wanted();
     s_scene_prod_knobs = s_prod_knobs;
     s_scene_env_epoch = knob_registry_env_epoch();
+    s_scene_ter_table = openpete_tercache_nbr_mode() != 0u;
 }
 static void scene_game_retain(void) OP_REQUIRES_SHARED(sim);
 void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
@@ -1552,6 +1557,7 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
 }
 int openpete_native_scene_stale(void) OP_REQUIRES(sim) {
     openpete_native_producer_knobs_latch();
+    if (!s_scene_ter_table && openpete_tercache_nbr_mode()) return 1;
     return s_scene_prod_knobs != s_prod_knobs || s_scene_env_epoch != knob_registry_env_epoch() ||
            s_scene_bounded < openpete_bound_wanted();
 }
@@ -5134,6 +5140,7 @@ typedef struct {
 /* What every draw of one picture reads and no draw changes. */
 typedef struct {
     const nr_view *view;    /* the mapping its vertices were packed with */
+    const nr_filter_choice *filter; /* the texel filter of each kind of surface */
 } nr_draw;
 
 /* --resolution state. bits is the value latched for this present (packed,
@@ -6695,7 +6702,7 @@ int openpete_native_launcher_precompile_start(const openpete_options_t *opts)
     /* The game-neutral options carry the flag, the global scopes and [saved];
      * a [game.*] or [disc.*] scope is not known before the pick. */
     const bool affine = opts->texture_mapping == OPENPETE_TEXTURE_MAPPING_AFFINE;
-    rhi_set_tex_forms(rhi_tex_forms_one(nr_filter_of_options(opts)));   /* the walk's views take the current filter */
+    rhi_set_tex_forms(nr_filter_of_options(opts));   /* the walk's views take the current filter */
     s_ahead.event = SDL_RegisterEvents(1);
     const int keys = rhi_precompile_ahead_start(dev, affine, nr_ahead_wake);
     s_ahead.on = keys >= 0;
@@ -9570,7 +9577,7 @@ static bool ensure_terrain_key_targets(void)
 typedef struct { int first, count; psx_material mat; } keytex_span_t;
 
 #define s_ktex_idx ((int *)s_cz_ktex.data)
-static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n);
+static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n, const nr_filter_choice* filter);
 
 /* The screen boxes of this scene's keyed additive glow fans. The player's
  * ordering key rasters only inside them: a player texel displaces the actor
@@ -9954,7 +9961,7 @@ static int pack_keyrun_batch(const nr_view *view, const scene_tri_t* scene, int 
     }
     *out_untex = m;
     NR_PROF_BEGIN("key.sort");
-    tex_mat_sort(scene, s_ktex_idx, tex_n);
+    tex_mat_sort(scene, s_ktex_idx, tex_n, NULL);
     NR_PROF_END();
     for (int i = 0; i < tex_n && m + 3 <= s_cz_verts; i++) {
         const scene_tri_t* T = &scene[s_ktex_idx[i]];
@@ -10255,7 +10262,7 @@ static int key_batches_classify(const scene_tri_t* scene, int scene_n, int rank_
 static void key_batch_textured(const nr_clip_map *map, const scene_tri_t* scene, int b, key_batch_t* kb, int* idx, int n)
 {
     NR_PROF_BEGIN("key.sort");
-    tex_mat_sort(scene, idx, n);
+    tex_mat_sort(scene, idx, n, NULL);
     NR_PROF_END();
     for (int i = 0; i < n && kb->m + 3 <= s_cz_verts; i++) {
         const scene_tri_t* T = &scene[idx[i]];
@@ -11691,10 +11698,11 @@ void nr_bind_plain_pipe(rhi_pipeline* p)
  * key sets of its stock pipeline. Binding them here keeps every call site
  * correct without per-site handling. Any other pipeline is bound alone.
  * @param draw The picture's draw state.
- * @param p Pipeline to bind. */
-static void bind_scene_pipe(const nr_draw *draw, rhi_pipeline* p)
+ * @param p Pipeline to bind.
+ * @param form The form of it, the filter of the surface drawn (nr_filter_form). */
+static void bind_scene_form(const nr_draw *draw, rhi_pipeline* p, int form)
 {
-    rhi_bind_pipeline(s_nr.dev, p);
+    rhi_bind_pipeline_form(s_nr.dev, p, form);
     const nr_cover_twin* const tw = nr_cover_entry(p);
     if (tw) bind_cover_block(draw, 5, tw->rim);
     if (nr_is_snap_pipe(p)) bind_snap_table(draw);
@@ -11705,6 +11713,12 @@ static void bind_scene_pipe(const nr_draw *draw, rhi_pipeline* p)
     }
     bind_key_images(st);
 }
+
+/** @brief Bind a pipeline for scene drawing in form 0 (bind_scene_form): one that draws no texel of VRAM, or whose draws bind the form they need themselves (draw_tex_runs).
+ *
+ * @param draw The picture's draw state.
+ * @param p Pipeline to bind. */
+static void bind_scene_pipe(const nr_draw *draw, rhi_pipeline* p) { bind_scene_form(draw, p, 0); }
 
 static rhi_ubo* s_shfoot_ubo;
 /** @brief Bind the scene's player fan blocks at set 2 of the shadow decal pipe.
@@ -12518,12 +12532,18 @@ static int hud_paint_cmp(const void* pa, const void* pb) {
 }
 
 static const scene_tri_t* s_txsort_scene;   /* qsort context (set per call) */
+static OPENPETE_THREAD_LOCAL const nr_filter_choice* s_txsort_filter;   /* the same, of the sorting thread */
 /** @brief Order two scene triangle indices by material for qsort.
  *
  * Compares tpage_y, tpage_x, clut_y, clut_x, bpp and the HQ fade words in
- * that priority, then the provenance tag while tag_split_on holds. The tag term must match the run
- * break in draw_tex_runs. Ties compare equal. Reads the scene through
- * s_txsort_scene.
+ * that priority, then the provenance tag while tag_split_on holds, then the
+ * filter form. The tag and form terms must match the run
+ * break in draw_tex_runs. The form comes last: faces that lie in one plane are
+ * settled by the order they are drawn in, since the depth test passes on
+ * equal, so a form ahead of the material would move whole materials past one
+ * another, and one channel's filter would change pixels of faces it does not
+ * filter. Ties compare equal. Reads the scene through s_txsort_scene and the
+ * choice of forms through s_txsort_filter.
  * @param pa Pointer to an int scene index.
  * @param pb Pointer to an int scene index.
  * @return Negative, zero or positive as a sorts before, with or after b. */
@@ -12544,25 +12564,25 @@ static int tex_mat_cmp(const void* pa, const void* pb) {
      * many runs). Inert => byte-identical batching without mods. */
     if (tag_split_on() && a->tag != b->tag)
         return a->tag < b->tag ? -1 : 1;
-    return 0;
+    return nr_filter_form(s_txsort_filter, a->tag) - nr_filter_form(s_txsort_filter, b->tag);
 }
 
 /* Material sort, counting-sort form. Comparison-sorting ~15k tri indices per
  * present costs ~750us of every compose; the key space is actually a few
  * dozen distinct materials, so this interns each tri's material to a bucket
  * (one hash probe per tri), orders the UNIQUE materials with the comparator
- * semantics above (tpage_y, tpage_x, clut_y, clut_x, bpp[, tag] - the packed
+ * semantics above (tpage_y, tpage_x, clut_y, clut_x, bpp[, tag], form - the packed
  * key preserves exactly that priority), and scatters - O(n + m log m).
  * Stable within a material (submission order), which qsort never guaranteed;
  * grouping and cross-material order match tex_mat_cmp exactly. Falls back to
  * qsort if the bucket table overflows (pathological material count). */
 #define TXMAT_BUCKETS 1024   /* power of two; distinct materials per scene ~dozens */
-typedef struct { uint64_t key, hq; uint32_t tag; int count, offset, used; } txmat_bucket_t;
+typedef struct { uint64_t key, hq; uint32_t tag; int form, count, offset, used; } txmat_bucket_t;
 static txmat_bucket_t s_txmat_b[TXMAT_BUCKETS];
 #define s_txmat_of  ((uint16_t *)s_cz_txof.data)    /* tri -> bucket slot */
 #define s_txmat_out ((int *)s_cz_txout.data)        /* scatter target */
 
-/** @brief Order two material-bucket slots by key, then tag, for qsort.
+/** @brief Order two material-bucket slots by key, then tag, then filter form, for qsort (tex_mat_cmp).
  *
  * Reads the buckets through s_txmat_b.
  * @param pa Pointer to a uint16_t bucket slot.
@@ -12574,13 +12594,13 @@ static int txmat_bucket_cmp(const void* pa, const void* pb) {
     if (a->key != b->key) return a->key < b->key ? -1 : 1;
     if (a->hq  != b->hq)  return a->hq  < b->hq  ? -1 : 1;
     if (a->tag != b->tag) return a->tag < b->tag ? -1 : 1;
-    return 0;
+    return a->form - b->form;
 }
 
 /** @brief Reorder scene indices so triangles of one material are contiguous, in material-key order.
  *
  * Interns each triangle's material (packed tpage_y, tpage_x, clut_y, clut_x,
- * bpp, then the HQ fade words, plus the tag while tag_split_on holds) into a 1024-bucket open-
+ * bpp, then the HQ fade words, plus the tag while tag_split_on holds, plus the filter form) into a 1024-bucket open-
  * addressing table, sorts the distinct materials by key, then scatters the
  * indices, stable within a material. The packed key gives the same grouping and
  * order as tex_mat_cmp for fields within VRAM extents. When the table reaches
@@ -12589,8 +12609,9 @@ static int txmat_bucket_cmp(const void* pa, const void* pb) {
  * reentrant.
  * @param scene Scene triangles.
  * @param idx Scene indices, reordered in place.
- * @param n Number of indices; at most 1 does nothing. */
-static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n)
+ * @param n Number of indices; at most 1 does nothing.
+ * @param filter The form of each kind of surface, or NULL where the draws have no filter. */
+static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n, const nr_filter_choice* filter)
 {
     if (n <= 1) return;
     const int with_tag = tag_split_on();
@@ -12606,21 +12627,23 @@ static void tex_mat_sort(const scene_tri_t* scene, int* idx, int n)
                        ((uint64_t)(uint32_t)t->clut_x  << 11) |
                         (uint64_t)(uint32_t)t->bpp;
         uint32_t tag = with_tag ? t->tag : 0;
+        const int form = nr_filter_form(filter, t->tag);
         const uint64_t hq = ((uint64_t)t->hqfog_a << 32) | t->hqfog_b;
-        uint64_t h = (key ^ ((uint64_t)tag * 0x9E3779B97F4A7C15ull) ^ hq) *
+        uint64_t h = (key ^ ((uint64_t)(tag ^ (uint32_t)form) * 0x9E3779B97F4A7C15ull) ^ hq) *
                      0x9E3779B97F4A7C15ull >> 48;
         int s = (int)(h & (TXMAT_BUCKETS - 1));
         for (;;) {
             txmat_bucket_t* b = &s_txmat_b[s];
-            if (b->used && b->key == key && b->hq == hq && b->tag == tag) break;
+            if (b->used && b->key == key && b->hq == hq && b->tag == tag && b->form == form) break;
             if (!b->used) {
                 if (m >= TXMAT_BUCKETS - 1) {   /* table full: comparison sort */
                     for (int j = 0; j < m; j++) s_txmat_b[slots[j]].used = 0;
                     s_txsort_scene = scene;
+                    s_txsort_filter = filter;
                     qsort(idx, (size_t)n, sizeof(int), tex_mat_cmp);
                     return;
                 }
-                b->used = 1; b->key = key; b->hq = hq; b->tag = tag; b->count = 0;
+                b->used = 1; b->key = key; b->hq = hq; b->tag = tag; b->form = form; b->count = 0;
                 slots[m++] = (uint16_t)s;
                 break;
             }
@@ -13766,6 +13789,7 @@ typedef struct {
     int          tri0, ntri;
     uint32_t     vert0;
     psx_material m;
+    int          form;   /* the pipeline form of its surface's filter (nr_filter_form) */
 } tex_run;
 
 /** @brief Return the scene triangle at position t of a textured draw run.
@@ -13775,24 +13799,42 @@ static const scene_tri_t* tex_run_tri(const tex_run* r, int t) {
     return &r->scene[s_txscene[r->tri0 + t]];
 }
 
+/** @brief Count a run's triangles by channel and by the filter of the pipeline bound for them, in a run with a table of filters (nr_filter_noting).
+ * @param scene Scene triangles.
+ * @param tri0 The run's first entry of s_txscene.
+ * @param ntri Its triangles. */
+static void tex_run_note(const scene_tri_t* scene, int tri0, int ntri) {
+    if (!nr_filter_noting() || ntri <= 0) return;
+    const int filter = rhi_bound_tex_filter(s_nr.dev);
+    nr_filter_note_run(scene[s_txscene[tri0]].tag, filter);
+    for (int t = 0; t < ntri; t++) {
+        const scene_tri_t* st = &scene[s_txscene[tri0 + t]];
+        nr_filter_note_tri(st->tag, filter, st->blend > 0, !(st->tf[1] >> OPENPETE_BOUND_KIND_SHIFT & 3u));
+    }
+}
+
 /** @brief Return whether triangle s1 continues the textured draw run that s0 heads.
  *
  * It does when it has the same material (texture page, CLUT, bit depth
  * and HQ fade words); the same provenance tag while the tag split is armed, in
  * lockstep with tex_mat_cmp's tag term, since coalescing across tags would
- * undo the split the sort made; and, with @p split_blend, the same blend
+ * undo the split the sort made; the same filter form, since a run draws with
+ * one; and, with @p split_blend, the same blend
  * class and texel STP selection, so a run never straddles two blend
  * equations or two texel selections.
+ * @param filter The form of each kind of surface.
  * @param s0 Run head.
  * @param s1 Candidate triangle.
  * @param split_blend Nonzero when the bucket draws each blend class and
  *        STP selection through its own pipe.
  * @return 1 when @p s1 joins the run, else 0. */
-static int tex_run_continues(const scene_tri_t* s0, const scene_tri_t* s1, int split_blend) {
+static int tex_run_continues(const nr_filter_choice* filter, const scene_tri_t* s0, const scene_tri_t* s1,
+                             int split_blend) {
     if (s1->tpage_x != s0->tpage_x || s1->tpage_y != s0->tpage_y ||
         s1->clut_x != s0->clut_x || s1->clut_y != s0->clut_y || s1->bpp != s0->bpp) return 0;
     if (s1->hqfog_a != s0->hqfog_a || s1->hqfog_b != s0->hqfog_b) return 0;
     if (tag_split_on() && s1->tag != s0->tag) return 0;
+    if (nr_filter_form(filter, s1->tag) != nr_filter_form(filter, s0->tag)) return 0;
     return !split_blend || (s1->blend == s0->blend && s1->stp_sel == s0->stp_sel);
 }
 
@@ -14006,6 +14048,8 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
  * are psx_scene.vert and psx_scene.frag, forked from sdk/shaders/. The
  * material UBO binds the engine block and the instance slot's mod block.
  * Afterwards @p restore and VRAM are rebound for the caller's stock draws.
+ * The material draws in the form of the run's own channel, since one material
+ * can stand on several, and @p restore comes back in it.
  * When @p restore is a portal twin (nr_cover_entry) the run draws through
  * the material's portal profile with the cover planes at set 7, so it keeps
  * the twin's discard; a material without one leaves the run to the twin.
@@ -14037,7 +14081,8 @@ static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark,
     const int actor = !portal && nr_material_actor(&mg, restore, blend_class);
     rhi_pipeline* pipe = material_run_pipe(&mg, ov_mark, blend_class, portal, actor);
     if (!pipe) return 0;
-    bind_scene_pipe(draw, pipe);
+    bind_scene_form(draw, pipe, r->form);
+    tex_run_note(r->scene, r->tri0, r->ntri);
     if (portal) bind_cover_block(draw, 7, portal == 2);
     rhi_bind_texture_set(s_nr.dev, s_nr.vram_tex, 0);
     rhi_texture* pack_bound = s_nr.mat_pack_dummy;
@@ -14063,7 +14108,7 @@ static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark,
         rhi_push_constants(s_nr.dev, &mh, sizeof mh);
         rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
     }
-    bind_scene_pipe(draw, restore);   /* HD-path restore discipline */
+    bind_scene_form(draw, restore, r->form);   /* HD-path restore discipline */
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
     return 1;
 }
@@ -14132,7 +14177,7 @@ static void draw_fb_snapshot_run(const nr_draw *draw, const tex_run* r, int idx,
     rhi_bind_vram(s_nr.dev, tex);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
-    bind_scene_pipe(draw, self);
+    bind_scene_form(draw, self, r->form);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
 }
 
@@ -14285,8 +14330,29 @@ static void draw_modtex_run(const nr_draw *draw, const tex_run* r, rhi_pipeline*
     rhi_bind_vram(s_nr.dev, tex);
     rhi_push_constants(s_nr.dev, &pc, sizeof pc);
     rhi_draw(s_nr.dev, (uint32_t)(r->ntri * 3), r->vert0);
-    bind_scene_pipe(draw, self);
+    bind_scene_form(draw, self, r->form);
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
+}
+
+/** @brief Draw a run that does not take its texels from VRAM through the bucket's own pipeline: a mod material's, a framebuffer snapshot's or a mod texture's.
+ *
+ * @param draw The picture's draw state.
+ * @param r The run.
+ * @param allow_override Material-override mode of draw_tex_runs, 0, 1 or 2.
+ * @param blend_class The group's blend class.
+ * @param want_replace Nonzero when texture-pack replacements apply.
+ * @param hd_pipe Pipe for snapshot and mod-texture runs, or NULL.
+ * @param self The bucket's pipeline, bound in the run's form and left so.
+ * @return 1 when the run is such a one, 0 when the caller draws it. */
+static int draw_other_run(const nr_draw *draw, const tex_run* r, int allow_override, int blend_class,
+                          int want_replace, rhi_pipeline* hd_pipe, rhi_pipeline* self)
+{
+    const scene_tri_t* s0 = tex_run_tri(r, 0);
+    if (allow_override && draw_run_material(draw, r, allow_override == 2, blend_class, want_replace, self)) return 1;
+    if (s0->bpp == OPENPETE_FB_SNAPSHOT_BPP) draw_fb_snapshot_run(draw, r, s0->tpage_x, s0->tpage_y, hd_pipe, self);
+    else if (s0->bpp == 32) draw_modtex_run(draw, r, hd_pipe, self);
+    else return 0;
+    return 1;
 }
 
 /** @brief Draw one textured bucket, coalescing adjacent same-material triangles into runs.
@@ -14315,6 +14381,9 @@ static void draw_modtex_run(const nr_draw *draw, const tex_run* r, rhi_pipeline*
  * hd_pipe with their own image; with texture-pack replacements active,
  * matched triangles draw their replacement through hd_pipe, deferred and
  * sorted by texture for the cutout pipes.
+ *
+ * Each run binds its pipeline in the form of its surface's texel filter
+ * (tex_run.form) where that is another object than the one bound.
  * @param draw The picture's draw state.
  * @param first_vert First vertex of the bucket in scene_vb.
  * @param vert_count Vertices in the bucket.
@@ -14334,41 +14403,34 @@ static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, i
     rhi_pipeline* const hd_stock = nr_shell_stock_of(hd_pipe);
     const int hd_defer_ok = hd_stock == s_pipes.hd_cutout_pipe ||
                             hd_stock == s_pipes.hd_cutout_mark_pipe;
-    const int ov_mark = (allow_override == 2);
     tp_flags_init();
     const int want_replace = hd_pipe && texture_pack_replacements_active();
     const int split_blend = npipes > 1;
-    rhi_pipeline* self = pipes[0];              /* bound by the caller */
+    rhi_pipeline* self = pipes[0];              /* bound by the caller, in form 0 */
+    int bound = 0;                              /* the form self is bound in */
+    const nr_filter_choice* const filter = split_blend ? NULL : draw->filter;   /* the 2D layer takes no filter */
     int base = (first_vert - tx_start) / 3, ntri = vert_count / 3, i = 0;
     while (i < ntri) {
         const scene_tri_t* s0 = &scene[s_txscene[base + i]];
         int run = 1;
         while (i + run < ntri &&
-               tex_run_continues(s0, &scene[s_txscene[base + i + run]], split_blend))
+               tex_run_continues(filter, s0, &scene[s_txscene[base + i + run]], split_blend))
             run++;
         const tex_run r = { scene, base + i, run, (uint32_t)(first_vert + i * 3),
-                            tex_run_material(s0) };
+                            tex_run_material(s0), nr_filter_form(filter, s0->tag) };
         rhi_pipeline* const pipe = tex_run_pipe(pipes, npipes, s0);
-        if (pipe != self) {
-            bind_scene_pipe(draw, pipe);
+        if (pipe != self || !rhi_pipeline_forms_same(pipe, r.form, bound)) {
+            bind_scene_form(draw, pipe, r.form);
             rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
-            self = pipe;
         }
+        self = pipe;
+        bound = r.form;
         texsel_draw_forensics(s0, allow_override, run);
-        if (allow_override && draw_run_material(draw, &r, ov_mark, blend_class, want_replace, self)) {
+        if (draw_other_run(draw, &r, allow_override, blend_class, want_replace, hd_pipe, self)) {
             i += run;
             continue;
         }
-        if (s0->bpp == OPENPETE_FB_SNAPSHOT_BPP) {
-            draw_fb_snapshot_run(draw, &r, s0->tpage_x, s0->tpage_y, hd_pipe, self);
-            i += run;
-            continue;
-        }
-        if (s0->bpp == 32) {
-            draw_modtex_run(draw, &r, hd_pipe, self);
-            i += run;
-            continue;
-        }
+        if (filter) tex_run_note(scene, r.tri0, run);
         /* Registry query - validation (RESOLVE_LOG), dump (DUMP_DIR),
          * replacement. Identity is PER TRI (a run-union
          * box varies with per-frame clipping and tile composition); adjacent
@@ -14426,7 +14488,7 @@ static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, i
                         rhi_bind_vram(s_nr.dev, tex);
                         rhi_push_constants(s_nr.dev, &pc, sizeof pc);
                         rhi_draw(s_nr.dev, (uint32_t)(g * 3), r.vert0 + (uint32_t)(t * 3));
-                        bind_scene_pipe(draw, self);
+                        bind_scene_form(draw, self, bound);
                         rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
                         m_pushed = 0;           /* push constants were overwritten */
                     }
@@ -15662,8 +15724,9 @@ static void draw_blended_world(const nr_draw *draw, const scene_tri_t* scene, in
  * @param sc Scene triangles.
  * @param n Triangle count.
  * @param ordered Nonzero for emission order, zero for the fixed class order.
+ * @param filter The form of each kind of surface.
  * @return The number of draw ranges. */
-static int bw_draw_ranges(const scene_tri_t* sc, int n, int ordered) {
+static int bw_draw_ranges(const scene_tri_t* sc, int n, int ordered, const nr_filter_choice* filter) {
     int draws = 0;
     for (int bl = 1; bl <= 4; bl++)
         for (int tex = 0; tex < 2; tex++) {
@@ -15676,7 +15739,7 @@ static int bw_draw_ranges(const scene_tri_t* sc, int n, int ordered) {
                 /* An untextured run is one draw whatever its materials; a
                  * textured one splits where draw_tex_runs splits. */
                 const int broke = prev < 0 || (ordered && t != prev + 1) ||
-                                  (tex && !tex_run_continues(&sc[prev], &sc[t], 0));
+                                  (tex && !tex_run_continues(filter, &sc[prev], &sc[t], 0));
                 if (broke) draws++;
                 prev = t;
             }
@@ -15840,11 +15903,12 @@ static void bw_rank_sort(const scene_tri_t* scene, int* idx, int n) {
  * @param b Bucket index.
  * @param scene Scene triangles.
  * @param idx The bucket's scene indices, reordered in place.
- * @param n Number of indices. */
-static void tx_bucket_order(int b, const scene_tri_t* scene, int* idx, int n) {
+ * @param n Number of indices.
+ * @param filter The form of each kind of surface. */
+static void tx_bucket_order(int b, const scene_tri_t* scene, int* idx, int n, const nr_filter_choice* filter) {
     if (b == 0 || b == 2 || b == 3 || b == 9 || b == 12) {
         NR_PROF_BEGIN("cmp.sort");
-        tex_mat_sort(scene, idx, n);
+        tex_mat_sort(scene, idx, n, filter);
         NR_PROF_END();
         return;
     }
@@ -15879,6 +15943,7 @@ static void blend_order_dump(const scene_tri_t* sc, int n) {
     }
     if (bo != 1 || ps_frame() < bof) return;
     if (ps_frame() >= bol) bo = -1;   /* past the range: one dump left */
+    const nr_filter_plan drawn = nr_filter_drawn();
     int runs = 0, tris = 0, i = 0;
     fprintf(stderr, "[blendorder f=%u] n=%d\n", ps_frame(), n);
     while (i < n) {
@@ -15895,7 +15960,7 @@ static void blend_order_dump(const scene_tri_t* sc, int n) {
     }
     fprintf(stderr, "[blendorder f=%u] runs=%d tris=%d draws_ordered=%d "
                     "draws_fixed=%d\n", ps_frame(), runs, tris,
-            bw_draw_ranges(sc, n, 1), bw_draw_ranges(sc, n, 0));
+            bw_draw_ranges(sc, n, 1, &drawn.choice), bw_draw_ranges(sc, n, 0, &drawn.choice));
 }
 
 /** @brief Print one scene triangle as an `[sd]` line, the scene dump's record.
@@ -17288,7 +17353,7 @@ static void cz_emit_textured(compose_t* c)
             if (b == 11 && !c->scene[t].textured && s_bw_deferred[t]) continue;
             s_txscene[c->txtri++] = t;
         }
-        tx_bucket_order(b, c->scene, &s_txscene[run_start], c->txtri - run_start);
+        tx_bucket_order(b, c->scene, &s_txscene[run_start], c->txtri - run_start, c->draw.filter);
         c->txg_count[b] = (c->tx_start + c->txtri * 3) - c->txg_first[b];
     }
     NR_PROF_END();   /* cmp.build_tex */
@@ -17442,7 +17507,7 @@ static void words_plant_before(void)
         s_words_plant.mode = !e ? -1 : !strcmp(e, "late") ? 1 : !strcmp(e, "force") ? 2 : -1;
     }
     if (s_words_plant.mode > 0)
-        rhi_announce_tex_filter(s_words_plant.composes ? RHI_TEX_FILTER_NEAREST : RHI_TEX_FILTER_SCENE_BOUND);
+        rhi_announce_tex_forms(rhi_tex_forms_one(s_words_plant.composes ? RHI_TEX_FILTER_NEAREST : RHI_TEX_FILTER_SCENE_BOUND));
 }
 
 /** @brief Plant the announcement between a compose's reserve and its pack, and note what the words' run holds.
@@ -17450,7 +17515,7 @@ static void words_plant_before(void)
 static void words_plant_after(compose_t *c)
 {
     if (s_words_plant.mode <= 0) return;
-    rhi_announce_tex_filter(RHI_TEX_FILTER_SCENE_BOUND);
+    rhi_announce_tex_forms(rhi_tex_forms_one(RHI_TEX_FILTER_SCENE_BOUND));
     if (s_words_plant.mode == 2) c->words = 1;
     s_nr.words_filter = 1;   /* the bound-words line's reader takes words without a filter for a fault */
     s_words_plant.composes++;
@@ -17463,7 +17528,7 @@ static void words_plant_after(compose_t *c)
 static void words_plant_check(const compose_t *c)
 {
     if (s_words_plant.mode <= 0) return;
-    rhi_announce_tex_filter(RHI_TEX_FILTER_NEAREST);
+    rhi_announce_tex_forms(rhi_tex_forms_one(RHI_TEX_FILTER_NEAREST));
     if ((unsigned)c->txtri * 3u <= s_words_plant.room) return;
     s_words_plant.over++;
     s_words_plant.overrun += s_nr.words_presents != s_words_plant.uploads;
@@ -18108,7 +18173,8 @@ static void cz_draw_moby_decal(const compose_t* c, const decal_depth_t* dd)
             if (ds) { dpipe = ds; dslot_ok = 1; }
         }
     }
-    bind_scene_pipe(&c->draw, dpipe);
+    bind_scene_form(&c->draw, dpipe, nr_filter_form(c->draw.filter, m0->tag));
+    tex_run_note(c->scene, base, c->txg_count[1] / 3);
     rhi_bind_depth_sampler(s_nr.dev, dd->tex, 0);           /* set 0 */
     pc.key_contest = shadow_decal_bind_keys();              /* set 1 */
     if (dslot_ok) nr_material_bind(&c->draw, &dmg, 0, 0);
@@ -18652,11 +18718,15 @@ static bool draw_native_scene(const nr_view *view)
     c.backdrop_defer = backdrop_defer_on();
     cz_group_pipes(&c);
     c.draw.view = view;
+    const nr_filter_plan filter = nr_filter_drawn();
+    c.draw.filter = &filter.choice;
     words_plant_after(&c);
     compose_pack(&c, scene_freeze);
     words_plant_check(&c);
     bound_census(&c);
+    const uint32_t draws = rhi_draw_calls(s_nr.dev), binds = rhi_bind_calls(s_nr.dev);
     compose_draw(&c);
+    nr_filter_note_present(rhi_draw_calls(s_nr.dev) - draws, rhi_bind_calls(s_nr.dev) - binds);
     return true;
 }
 
@@ -19108,7 +19178,6 @@ static void variant_shown(const rhi_rebuild_stats* st) {
     if ((int)v.truescope != s_moby_truescope)
         OPL_INFO_F("native", "moby key contest -> %s (pipelines re-baked)",
                    v.truescope ? "true-depth scoped" : "og compound painter (A/B)");
-    nr_filter_shown(rhi_tex_forms_first(v.tex));
     const bool wire_changed = (int)v.wireframe != s_wireframe;
     s_texmap_affine = v.affine;
     op_live_set(&s_texmap_drawn_pub, s_texmap_affine);
@@ -19130,7 +19199,7 @@ static void variant_request_init(void) {
     s_variant_req = (rhi_pipe_variant){ .affine = s_texmap_affine != 0, .notex = s_notex != 0,
                                         .wireframe = s_wireframe != 0,
                                         .truescope = s_moby_truescope != 0,
-                                        .tex = rhi_tex_forms_one(nr_filter_drawn()) };
+                                        .tex = nr_filter_drawn().tex };
     s_variant_req_set = true;
 }
 
@@ -19162,29 +19231,36 @@ static void flip_plant_latch(void) {
 
 /** @brief Request a variant when it differs from the last request, then install a finished rebuild.
  *
- * A filter that covers model faces is requested once the mod materials'
+ * Texel filters that cover model faces are requested once the mod materials'
  * filtered twins are built (variant_filter_now); the old picture stays until
  * then. Under one, a material that came later gets its twins as they are built
- * (nr_twins_catch_up).
+ * (nr_twins_catch_up). The choice of filter for each kind of surface becomes
+ * the drawn one in the call that installs the last pipeline it names, before
+ * anything of the present is drawn, so the picture never holds two choices.
+ * One that needs no new pipeline is drawn from this call on.
  * @param want The variant to draw.
  * @param sync true waits for the rebuild's compiles, so the swap lands in this call. */
 static void variant_request(rhi_pipe_variant want, bool sync) {
     variant_request_init();
-    want.tex = variant_filter_now(want.tex, sync);
+    const int held = nr_filter_held();
+    want.tex = held == NR_FILTER_TWIN_OUT ? s_variant_req.tex : variant_filter_now(want.tex, sync);
     s_nr.words_filter |= rhi_tex_forms_on_models(want.tex);
     if (!variant_same(want, s_variant_req)) {
         s_variant_req = want;
-        rhi_rebuild_request(s_nr.dev, want, sync && s_flip_plant.step != 1);
+        rhi_rebuild_request(s_nr.dev, want, sync && s_flip_plant.step != 1 && held != NR_FILTER_IN_FLIGHT);
     } else if (rhi_tex_forms_on_models(want.tex)) {
         nr_twins_catch_up(sync);
     }
+    if (rhi_tex_forms_same(want.tex, nr_filter_queued())) nr_filter_ask();
     if (s_flip_plant.step == 1) {   /* planted: the capture composes with the rebuild in flight and the filter off */
         openpete_native_set_texture_filter(0);
         s_flip_plant.step = 2;
         return;
     }
+    if (held == NR_FILTER_RELEASED) rhi_compile_pool_wait(s_nr.dev, NULL, NULL);
     rhi_rebuild_stats st;
-    if (rhi_rebuild_poll(s_nr.dev, &st)) variant_shown(&st);
+    if (held != NR_FILTER_IN_FLIGHT && rhi_rebuild_poll(s_nr.dev, &st)) variant_shown(&st);
+    if (!rhi_rebuild_pending(s_nr.dev)) nr_filter_show();
 }
 
 /** @brief Latch every present-read live setting from its wanted value, once per present, before the present's first reader.
@@ -19237,7 +19313,7 @@ static void variant_apply_pending(void) {
     const rhi_pipe_variant want = { .affine = s_texmap_pending != 0, .notex = s_notex_pending != 0,
                                     .wireframe = s_wireframe_pending != 0,
                                     .truescope = truescope_wanted() != 0,
-                                    .tex = rhi_tex_forms_one(nr_filter_queued()) };
+                                    .tex = nr_filter_queued() };
     variant_request(want, openpete_interp_deterministic());
     rhi_precompile_walk_step(s_nr.dev);
     rhi_pipeline_lto_step(s_nr.dev, openpete_interp_deterministic());
@@ -19257,7 +19333,7 @@ static void truescope_apply_pending(void) {
                                         .notex = s_notex_pending != 0,
                                         .wireframe = s_wireframe_pending != 0,
                                         .truescope = truescope_wanted() != 0,
-                                        .tex = rhi_tex_forms_one(nr_filter_queued()) };
+                                        .tex = nr_filter_queued() };
         variant_request(want, true);
         return;
     }
@@ -23384,7 +23460,7 @@ static void hold_bd_give(int k)
 static int freeze_bd_from_slot(int ds)
 {
     if (ds < 0) return 0;
-    if (s_ring[ds].bounded || !rhi_tex_filter_on_models(nr_filter_drawn())) return 1;
+    if (s_ring[ds].bounded || !rhi_tex_forms_on_models(nr_filter_drawn().tex)) return 1;
     s_bdl.bare++;
     return !hold_bd_gen();
 }
@@ -23401,7 +23477,8 @@ static int ring_bd_keep(void)
 
 /** @brief Return a number that moves whenever a setting the compose reads while it draws a kept scene has changed.
  *
- * The sum of two counts that only rise, so it moves when either does: the
+ * The sum of counts that only rise, so it moves when one does: the choice of
+ * texel filters, the
  * pipeline variants installed (texture filter, texture mapping, notex,
  * wireframe and the moby key contest; counted at the install, since the
  * request comes while the old pipelines still draw) and the live edits of
@@ -23416,7 +23493,7 @@ static int ring_bd_keep(void)
  * @return The number. */
 static unsigned freeze_bd_look(void)
 {
-    return s_nr.variants_shown + knob_registry_env_epoch();
+    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch();
 }
 
 /** @brief Size the displayed-world reference to the live backdrop's extent when OPENPETE_FREEZE_BD_DUMP names a directory.
@@ -25595,6 +25672,7 @@ void openpete_native_render_shutdown(void)
     fprintf(stderr, "bound-words: presents=%u verts=%u models_filter=%d refused=%u\n",
             s_nr.words_presents, s_nr.words_verts, s_nr.words_filter, s_nr.words_refused);
     words_plant_report();
+    nr_filter_report();
     if (s_flip_plant.step > 0)
         fprintf(stderr, "filter-flip-plant: step=%d made=%u\n", s_flip_plant.step, s_flip_plant.made);
     if (s_frz.settled || s_frz.flips)

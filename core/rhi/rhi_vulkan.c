@@ -961,6 +961,8 @@ struct rhi_device {
     int                   desc_pool_n;
     VkPipelineLayout      cur_layout;  /* layout of the bound pipeline */
     VkShaderStageFlags    cur_pc_stages; /* its push-constant stage flags */
+    uint8_t               cur_filter;    /* its texel filter (rhi_bound_tex_filter) */
+    uint32_t              bind_calls;    /* pipelines bound this frame */
     bool                  cur_depth_rev; /* its depth class's convention (rhi_bound_depth_reversed) */
 
     /* Reusable host-visible staging buffer for rhi_read_offscreen (the blocking
@@ -1312,6 +1314,7 @@ typedef struct {
     uint64_t           key;         /* dedupe key of the create info (vert_spv's view) */
     pipe_link          link;        /* how the pipeline was made */
     bool               whole_stage; /* created whole from the desc's vert_spv_whole */
+    uint8_t            filter;      /* the texel filter it draws, an RHI_TEX_FILTER_* value */
 } pipe_compiled;
 
 /* A link-time-optimized link waiting for its swap (lto_swap_ready): the
@@ -5730,6 +5733,7 @@ static void frame_open(rhi_device *dev)
     dev->cur_layout = VK_NULL_HANDLE; /* a layout bound last frame may be retired */
     dev->frame_active = true;
     dev->draw_calls = 0;
+    dev->bind_calls = 0;
     dev->bias_bound = false;          /* a fresh command buffer binds nothing */
     dev->pass_open = false;
     dev->compute_open = false;
@@ -8953,8 +8957,8 @@ void rhi_set_moby_truescope(int on) { variant_store(&s_fs_moby_truescope, on ? V
  * (variant_show); the untextured and wireframe views receive 0
  * (pipe_variant_view). */
 static _Atomic uint64_t s_tex_forms = 1u;   /* thread-roles: written by the setter and the rebuild swap, read by job and walk setup and by rhi_tex_filter on any thread */
-/* The filter last announced, or of the variant last requested of a live rebuild. */
-static _Atomic uint8_t s_tex_filter_target = RHI_TEX_FILTER_NEAREST;   /* thread-roles: written by rhi_announce_tex_filter on any thread and by the rebuild request, read by rhi_tex_filter_models_wanted on any thread */
+/* The forms last announced, or of the variant last requested of a live rebuild, packed alike. */
+static _Atomic uint64_t s_tex_forms_target = 1u;   /* thread-roles: written by rhi_announce_tex_forms on any thread and by the rebuild request, read by rhi_tex_filter_terrain_wanted and rhi_tex_filter_models_wanted on any thread */
 
 /** @brief Return a filter value as the stages take it: nearest for one out of range.
  * @param filter An RHI_TEX_FILTER_* value.
@@ -9049,31 +9053,32 @@ static bool tex_forms_store(rhi_tex_forms t)
     return differs;
 }
 
-/** @brief Return the filter that covers model faces among a set's, else its first.
- * @param t The forms.
- * @return An RHI_TEX_FILTER_* value. */
-static uint8_t tex_forms_target(rhi_tex_forms t)
-{
-    for (int f = 0; f < RHI_PIPE_FORMS; f++)
-        if (rhi_tex_filter_on_models(t.filter[f])) return t.filter[f];
-    return (uint8_t)rhi_tex_forms_first(t);
-}
-
-void rhi_announce_tex_filter(int filter) { s_tex_filter_target = tex_filter_valid(filter); }
+void rhi_announce_tex_forms(rhi_tex_forms tex) { atomic_store(&s_tex_forms_target, tex_forms_pack(tex)); }
 
 void rhi_set_tex_forms(rhi_tex_forms tex)
 {
     tex = tex_forms_valid(tex);
-    s_tex_filter_target = tex_forms_target(tex);
+    atomic_store(&s_tex_forms_target, tex_forms_pack(tex));
     if (tex_forms_store(tex)) atomic_fetch_add(&s_variant_epoch, 1u);
 }
 
 int rhi_tex_filter(void) { return rhi_tex_forms_first(tex_filters_shown()); }
 
+/** @brief Return whether a set of forms filters the retained terrain.
+ * @param t The forms, unpacked.
+ * @return true when the terrain's form is not nearest. */
+static bool tex_forms_on_terrain(rhi_tex_forms t) { return t.filter[t.terrain] != RHI_TEX_FILTER_NEAREST; }
+
+int rhi_tex_filter_terrain_wanted(void)
+{
+    return tex_forms_on_terrain(tex_filters_shown()) || tex_forms_on_terrain(tex_forms_unpack(atomic_load(&s_tex_forms_target)));
+}
+
 int rhi_tex_filter_models_wanted(void)
 {
-    return rhi_tex_forms_on_models(tex_filters_shown()) ||
-           rhi_tex_filter_on_models((int)atomic_load(&s_tex_filter_target));
+    const int drawn = rhi_tex_forms_models_reach(tex_filters_shown());
+    const int next = rhi_tex_forms_models_reach(tex_forms_unpack(atomic_load(&s_tex_forms_target)));
+    return drawn > next ? drawn : next;
 }
 
 /* Fragment-stage specialization constant 4 (`SLOT_CONTEST`): the key
@@ -10968,6 +10973,7 @@ static void pipeline_compiled_keep(rhi_device *dev, rhi_compile_job *job, const 
                 job->desc.frag_spv ? job->desc.frag_spv : "(words)", (unsigned)var->declared,
                 (int)c->link);
     job->out = *c;
+    job->out.filter = (uint8_t)var->filter;   /* bits 0-7: the blend class stands above */
 }
 
 /** @brief Create a job's pipeline whole from a stage view of it and keep the result.
@@ -11219,7 +11225,7 @@ int rhi_scene_holecensus(void)
     v = e && (e[0] == '1' || e[0] == '2') && e[1] == '\0' ? e[0] - '0' : 0;
     const char *why = !v ? NULL
                     : !rhi_shader_available("psx_scene_census_filt.frag.spv") ? "the census stages are not in this build"
-                    : !rhi_tex_filter_on_models(rhi_tex_filter()) ? "the texel filter covers no model face (OPENPETE_TEXFILTER=3s does)"
+                    : !rhi_tex_forms_on_models(tex_forms_shown()) ? "the texel filter covers no model face (OPENPETE_TEXFILTER=3s does)"
                     : NULL;
     if (why) fprintf(stderr, "[holecensus] refused: %s\n", why);
     return op_once_int_fill(&s_holecensus, why ? 0 : v);
@@ -13129,7 +13135,7 @@ int rhi_rebuild_request(rhi_device *dev, rhi_pipe_variant var, bool sync)
     dev->twins_owed = false;
     atomic_fetch_add(&s_variant_epoch, 1u);
     rb->target = var;
-    s_tex_filter_target = tex_forms_target(var.tex);
+    atomic_store(&s_tex_forms_target, tex_forms_pack(var.tex));
     rb->requests++;
     const uint32_t epoch = rhi_pipe_variant_epoch();
     t_in_rebuild = true;
@@ -15225,6 +15231,10 @@ void rhi_destroy_pipeline(rhi_device *dev, rhi_pipeline *pipe)
     if (staged) twins_prune(dev);
 }
 
+int rhi_bound_tex_filter(const rhi_device *dev) { return dev->cur_filter; }
+
+uint32_t rhi_bind_calls(const rhi_device *dev) { return dev->bind_calls; }
+
 bool rhi_pipeline_forms_same(const rhi_pipeline *pipe, int a, int b) { return pipe->at[a] == pipe->at[b]; }
 
 void rhi_bind_pipeline(rhi_device *dev, rhi_pipeline *pipe) { rhi_bind_pipeline_form(dev, pipe, 0); }
@@ -15236,6 +15246,8 @@ void rhi_bind_pipeline_form(rhi_device *dev, rhi_pipeline *pipe, int form)
     dev->null_binds += c->pipeline == VK_NULL_HANDLE;
     dev->cur_layout = c->layout; /* for bind_vram / push_constants */
     dev->cur_pc_stages = c->pc_stages;
+    dev->cur_filter = c->filter;
+    dev->bind_calls++;
     dev->cur_depth_rev = dev->depth_rev[pipe->desc.depth_class];
     vkCmdBindPipeline(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS, c->pipeline);
     /* A pipeline holding depth bias static invalidates the dynamic value, so
