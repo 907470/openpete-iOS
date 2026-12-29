@@ -96,6 +96,7 @@ typedef enum {
     HT_X_NONE = 0, HT_X_FRAME_LIMIT, HT_X_BK2_END, HT_X_PSXTRACE_EOF,
     HT_X_PSXTRACE_DIVERGENCE, HT_X_PSXTRACE_ERROR, HT_X_USER_QUIT,
     HT_X_GAME_RETURNED, HT_X_RECORD_FRAMES, HT_X_MAX_RUNTIME, HT_X_OTHER,
+    HT_X_DEVICE_LOST,
 } host_trace_exit_t;
 
 /* Teardown steps, in the order run_host_loop runs them. A conditional step

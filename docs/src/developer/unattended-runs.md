@@ -125,7 +125,7 @@ Defined in `core/include/openpete.h`.
 | Code | Meaning |
 |---|---|
 | 0 | Clean termination (frame limit, SDL quit). |
-| 1 | Panic, crash, or watchdog timeout. |
+| 1 | Panic, crash, watchdog timeout, or a lost graphics device (`reason=device-lost`). |
 | 2 | State divergence against the golden - the oracle gate's verdict. |
 | 3 | Setup error: unknown flag, disc not found, a disc this game cannot boot (another region's release), or under `OPENPETE_DISC_BUILD_REFUSE=1` any disc build that is not supported. |
 | 64 | The card guard refused a card path in the per-user card directory (`OPENPETE_CARD_GUARD`); a gate harness's SKIP. |

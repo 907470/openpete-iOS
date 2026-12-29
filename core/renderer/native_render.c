@@ -6811,7 +6811,7 @@ static void nr_ahead_end(rhi_device *dev)
  * a teardown the driver answers takes under a second. */
 #define NR_LOST_EXIT_MS 5000u
 
-/** @brief Tell the player the graphics device was lost, then request the clean shutdown.
+/** @brief Log that the graphics device was lost, then request the clean shutdown that names the loss.
  *
  * The RHI calls it once, on the first unrecoverable device loss; its own
  * lines before it name the call that reported the loss and how far the GPU
@@ -6820,7 +6820,7 @@ static void nr_on_device_lost(void)
 {
     OPL_ERROR_F("native", "the graphics device stopped responding; closing %s",
                 openpete_error_ref(OP_E_GPU_LOST));
-    openpete_request_shutdown();
+    openpete_request_shutdown_device_lost();
 }
 
 /** @brief Parse the --hide-classes list into s_hide_cls.

@@ -185,6 +185,10 @@ int run_mute_baseline(void);
  * @return true once a shutdown was requested. */
 bool run_shutdown_flagged(void);
 
+/** @brief Return whether a shutdown was requested because the graphics device is lost (openpete_request_shutdown_device_lost).
+ * @return true once the device was reported lost. */
+bool run_device_lost(void);
+
 /** @brief Count one host-loop iteration on the sim heartbeat the pump's liveness check reads. */
 void run_sim_heartbeat(void);
 

@@ -40,7 +40,8 @@ PRESENT = ["none", "canon-inline", "canon-eager", "canon-lag", "intermediate", "
 RA = ["none", "speculated", "adopted", "left"]
 VERDICT = ["none", "strict", "late", "probe", "shed"]
 EXIT = ["", "frame-limit", "bk2-end", "psxtrace-eof", "psxtrace-divergence", "psxtrace-error",
-        "user-quit", "game-returned", "record-frames", "max-runtime-seconds", "other"]
+        "user-quit", "game-returned", "record-frames", "max-runtime-seconds", "other",
+        "device-lost"]
 FLAGS = ["sim_due", "unlock_entry", "ovr_claimed", "rewound", "yield", "ticked", "eager",
          "interp_cap", "inter_rex", "predictor", "did_present", "paused", "step_one",
          "unlock_tail", "vclock", "spine", "eager_live", "native_inter"]

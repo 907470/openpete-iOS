@@ -1225,9 +1225,15 @@ int  openpete_run(const openpete_options_t* opts);
  *
  * Sets the cooperative flag the host loop polls once per iteration, so
  * teardown runs through the normal drain instead of exiting from inside a
- * scene. Callers include the settings menu's exit row and the RHI on an
- * unrecoverable device loss. */
+ * scene. Callers include the settings menu's exit row. */
 void openpete_request_shutdown(void);
+
+/** @brief Ask for a clean shutdown because the graphics device is lost, from any thread.
+ *
+ * The run then ends with the reason "device-lost" and OPENPETE_EXIT_PANIC
+ * in place of "user-quit" and OPENPETE_EXIT_OK, and the player is told once
+ * the host loop has ended (OP_E_GPU_LOST). */
+void openpete_request_shutdown_device_lost(void);
 
 /** @brief End the process as the quit key does: withdraw a pending return to the launcher, then request the shutdown.
  *

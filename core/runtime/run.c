@@ -203,6 +203,33 @@ static atomic_int g_shutdown_requested = 0;
 /* Sets g_shutdown_requested; documented at the declaration. */
 void openpete_request_shutdown(void) { g_shutdown_requested = 1; }
 
+/* Set before g_shutdown_requested by openpete_request_shutdown_device_lost,
+ * so a reader that sees the request sees its cause. */
+static atomic_int g_device_lost = 0;
+
+/* Documented at the declaration in openpete.h. */
+void openpete_request_shutdown_device_lost(void)
+{
+    g_device_lost = 1;
+    openpete_request_shutdown();
+}
+
+/* Documented at the declaration in run_internal.h. */
+bool run_device_lost(void) { return g_device_lost != 0; }
+
+/** @brief Tell the player that a lost graphics device ended the run; does nothing for any other end.
+ *
+ * openpete_fatal_message blocks until its box is closed, so it is called
+ * once the host loop has ended or is given up. Under the thread split that is
+ * before the renderer's teardown, whose time is limited when the driver does
+ * not answer. */
+static void device_lost_tell(void)
+{
+    if (!run_device_lost()) return;
+    openpete_fatal_message(OP_E_GPU_LOST, "OpenPete lost the graphics card",
+                           "The graphics card stopped responding and the game was closed.");
+}
+
 /* Documented at the declaration in openpete.h. */
 void openpete_quit(void)
 {
@@ -2526,6 +2553,7 @@ static int run_recomp_fiber(const openpete_options_t* opts) OP_REQUIRES(sim) {
     }
     rc = run_host_loop(opts);
     host_trace_finish();
+    device_lost_tell();
     openpete_ticker_stop();   /* the loop's threads are joined; nothing reads the clock now */
     return rc;
 }
@@ -2618,6 +2646,7 @@ static void sim_liveness_check(sim_liveness_t* L)
                 "(heartbeat %d, request %llu ms ago%s): forcing exit", grace, hb,
                 (unsigned long long)(now - L->quit_req_ms),
                 SDL_GetAtomicInt(&g_sim_teardown) ? ", in teardown" : "");
+    device_lost_tell();
     openpete_log_file_sync();
     _exit(OPENPETE_EXIT_PANIC);
 }
@@ -2778,6 +2807,7 @@ static int run_split_threaded(const openpete_options_t* opts) OP_REQUIRES(sim)
     if (s_psyx_gl_ctx)
         SDL_GL_MakeCurrent(s_psyx_gl_win, s_psyx_gl_ctx);
     openpete_stall_monitor_stop();   /* its clock reads must not overlap SDL_Quit */
+    device_lost_tell();
     openpete_native_render_shutdown();
     openpete_disc_cache_shutdown();
     PsyX_Shutdown();

@@ -869,8 +869,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # Vulkan device creation failing before vkCreateDevice: a missing ICD
     # under --headless capture, and the offscreen video driver's missing
     # VK_EXT_headless_surface when windowed. Each run tears the partial
-    # device down without a fault and continues on its fallback (rc 0).
-    # About 10 s. Exit 64 = no binary or disc.
+    # device down without a fault and continues on its fallback (rc 0). A
+    # device lost at its first submit ends the run with reason device-lost
+    # and code 1. About 15 s. Exit 64 = no binary or disc.
     add_test(NAME vk_create_failure
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_create_failure.sh
                      --build-dir=${CMAKE_BINARY_DIR})

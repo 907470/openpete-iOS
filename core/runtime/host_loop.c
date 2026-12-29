@@ -515,7 +515,7 @@ const char* host_exit_reason(const host_session_t* S) OP_REQUIRES(sim)
     const openpete_options_t* opts = S->opts;
     soak_level_rows_tick();
     const char* trace = psxtrace_exit_reason(opts);
-    if (run_shutdown_flagged()) return "user-quit";
+    if (run_shutdown_flagged()) return run_device_lost() ? "device-lost" : "user-quit";
     if (trace) return trace;
     if (g_game.done) return "game-returned";
     const char* soak = soak_stop_reason();
@@ -772,6 +772,14 @@ static void host_pace_tail(host_session_t* S, host_iter_t* it) OP_REQUIRES(sim)
 #endif
 }
 
+/** @brief Return the exit code of a loop that ended: a refused OPENPETE_SOAK_STOP is a setup error, a lost graphics device a panic, whatever reason ended the loop.
+ * @return One of OPENPETE_EXIT_*. */
+static int loop_exit_code(void) OP_REQUIRES(sim)
+{
+    if (soak_stop_refused()) return OPENPETE_EXIT_SETUP_ERROR;
+    return run_device_lost() ? OPENPETE_EXIT_PANIC : OPENPETE_EXIT_OK;
+}
+
 /* Documented at the declaration in host_loop_internal.h. */
 int run_host_loop(const openpete_options_t* opts) OP_REQUIRES(sim)
 {
@@ -801,7 +809,7 @@ int run_host_loop(const openpete_options_t* opts) OP_REQUIRES(sim)
     }
 
     host_trace_loop_end(S.exit_reason);
-    return host_session_close(&S, soak_stop_refused() ? OPENPETE_EXIT_SETUP_ERROR : OPENPETE_EXIT_OK);
+    return host_session_close(&S, loop_exit_code());
 }
 
 #endif /* OPENPETE_HAS_PSYCROSS */
