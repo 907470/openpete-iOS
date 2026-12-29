@@ -144,11 +144,13 @@ static int table_read(const char *s, size_t n, nr_filter_plan *out)
     return 1;
 }
 
-int nr_filter_plan_table(const char *text, unsigned vbl, nr_filter_plan *out)
+int nr_filter_plan_table(const char *text, unsigned vbl, unsigned still, nr_filter_plan *out)
 {
     nr_filter_plan at = { .tex = { 0 } };
     for (int first = 1; text; first = 0) {
         unsigned from = 0;
+        const int paused = !first && *text == 'p';
+        text += paused;
         if (!first) {
             char *eq = NULL;
             from = (unsigned)strtoul(text, &eq, 10);
@@ -158,7 +160,7 @@ int nr_filter_plan_table(const char *text, unsigned vbl, nr_filter_plan *out)
         const size_t n = strcspn(text, ";");
         nr_filter_plan p;
         if (!table_read(text, n, &p)) return 0;
-        if (first || vbl >= from) at = p;
+        if (first || (paused ? still : vbl) >= from) at = p;
         text = text[n] ? text + n + 1 : NULL;
     }
     *out = at;

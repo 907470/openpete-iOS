@@ -40,32 +40,36 @@ int main(void)
     hold("nearest everywhere", &p, N, N, N, 1);
     p = nr_filter_plan_one(B);
     hold("bilinear everywhere has no plain form", &p, B, B, B, 2);
-    static const struct { const char *text; unsigned vbl; int terrain, moby, rest; unsigned used; } k_ok[] = {
-        { "terrain:bilinear", 0, B, N, N, 3 },
-        { "terrain:bilinear,moby:nearest", 0, B, N, N, 3 },
-        { "any:bilinear", 0, B, B, B, 2 },
-        { "moby:nearest,any:bilinear", 0, B, N, B, 3 },
-        { "terrain:bilinear,moby:3sf", 0, B, F, N, 7 },
-        { "terrain:3sf,moby:bilinear,any:3sf", 0, F, B, F, 6 },
-        { "any:bilinear;2000=terrain:bilinear;3000=any:nearest", 1999, B, B, B, 2 },
-        { "any:bilinear;2000=terrain:bilinear;3000=any:nearest", 2000, B, N, N, 3 },
-        { "any:bilinear;2000=terrain:bilinear;3000=any:nearest", 9000, N, N, N, 1 },
+    static const struct { const char *text; unsigned vbl, still; int terrain, moby, rest; unsigned used; } k_ok[] = {
+        { "terrain:bilinear", 0, 0, B, N, N, 3 },
+        { "terrain:bilinear,moby:nearest", 0, 0, B, N, N, 3 },
+        { "any:bilinear", 0, 0, B, B, B, 2 },
+        { "moby:nearest,any:bilinear", 0, 0, B, N, B, 3 },
+        { "terrain:bilinear,moby:3sf", 0, 0, B, F, N, 7 },
+        { "terrain:3sf,moby:bilinear,any:3sf", 0, 0, F, B, F, 6 },
+        { "any:bilinear;2000=terrain:bilinear;3000=any:nearest", 1999, 0, B, B, B, 2 },
+        { "any:bilinear;2000=terrain:bilinear;3000=any:nearest", 2000, 0, B, N, N, 3 },
+        { "any:bilinear;2000=terrain:bilinear;3000=any:nearest", 9000, 0, N, N, N, 1 },
+        { "any:nearest;p20=terrain:bilinear;2000=any:bilinear", 1999, 19, N, N, N, 1 },
+        { "any:nearest;p20=terrain:bilinear;2000=any:bilinear", 1999, 20, B, N, N, 3 },
+        { "any:nearest;p20=terrain:bilinear;2000=any:bilinear", 1999, 0, N, N, N, 1 },
+        { "any:nearest;p20=terrain:bilinear;2000=any:bilinear", 2000, 20, B, B, B, 2 },
     };
     for (size_t i = 0; i < sizeof k_ok / sizeof k_ok[0]; i++) {
         memset(&p, 0xFF, sizeof p);
-        if (!nr_filter_plan_table(k_ok[i].text, k_ok[i].vbl, &p)) { printf("FAIL: refused: %s\n", k_ok[i].text); s_bad = 1; continue; }
+        if (!nr_filter_plan_table(k_ok[i].text, k_ok[i].vbl, k_ok[i].still, &p)) { printf("FAIL: refused: %s\n", k_ok[i].text); s_bad = 1; continue; }
         hold(k_ok[i].text, &p, k_ok[i].terrain, k_ok[i].moby, k_ok[i].rest, k_ok[i].used);
     }
     static const char *const k_no[] = { "", "terrain", "terrain:", "sky:bilinear", "portal:bilinear", "moby:soft",
         "moby:bilinear,", "moby:bilinear,moby:nearest", "any:bilinear,any:nearest", "any:bilinear;terrain:bilinear",
-        "any:bilinear;x=any:nearest", "any:bilinear;5=" };
+        "any:bilinear;x=any:nearest", "any:bilinear;5=", "any:bilinear;p=any:nearest", "p5=any:bilinear" };
     for (size_t i = 0; i < sizeof k_no / sizeof k_no[0]; i++)
-        if (nr_filter_plan_table(k_no[i], 0, &p)) { printf("FAIL: taken: \"%s\"\n", k_no[i]); s_bad = 1; }
+        if (nr_filter_plan_table(k_no[i], 0, 0, &p)) { printf("FAIL: taken: \"%s\"\n", k_no[i]); s_bad = 1; }
     /* Every channel its own filter: seven forms and no plain one. */
-    if (!nr_filter_plan_table("terrain:3s,moby:3sf,player:3sc,flame:3sd,particle:3sp,shadow:3sr,tracer:3su", 0, &p) ||
+    if (!nr_filter_plan_table("terrain:3s,moby:3sf,player:3sc,flame:3sd,particle:3sp,shadow:3sr,tracer:3su", 0, 0, &p) ||
         p.tex.used != 0xFE) { printf("FAIL: seven filters (used %#x)\n", p.tex.used); s_bad = 1; }
     char text[64];
-    (void)nr_filter_plan_table("moby:3sf,terrain:bilinear", 0, &p);
+    (void)nr_filter_plan_table("moby:3sf,terrain:bilinear", 0, 0, &p);
     nr_filter_plan_text(&p, text, sizeof text);
     if (strcmp(text, "moby:harness form,terrain:bilinear") != 0) { printf("FAIL: text \"%s\"\n", text); s_bad = 1; }
     nr_filter_plan_text(&p, text, 12);   /* a short buffer is cut, not overrun */

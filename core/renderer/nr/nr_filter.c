@@ -7,6 +7,7 @@
 #include "openpete_fiber.h"      /* openpete_feed_key_now */
 #include "openpete_live_latch.h"
 #include "openpete_log.h"
+#include "openpete_mod_api.h"   /* OP_CHAN_* */
 #include "openpete_native_render.h"
 #include "rhi.h"
 
@@ -75,13 +76,14 @@ static const char *table_text(void)
 
 /** @brief Return the plan to draw: the harness table's at this VBL, else one filter for every surface.
  * @param filter The filter without a table.
+ * @param still The presents since the first at this VBL.
  * @return The plan. */
-static nr_filter_plan plan_now(int filter)
+static nr_filter_plan plan_now(int filter, unsigned still)
 {
     static _Atomic(int) told;   /* thread-roles: a warning's one-shot latch, any thread */
     const char *t = table_text();
     nr_filter_plan p;
-    if (t && nr_filter_plan_table(t, openpete_feed_key_now(), &p)) return p;
+    if (t && nr_filter_plan_table(t, openpete_feed_key_now(), still, &p)) return p;
     if (t && !atomic_exchange(&told, 1))
         OPL_WARN_F("native", "OPENPETE_FILTER_CHANNELS=%s is no table of channel:filter; ignored", t);
     return nr_filter_plan_one(filter);
@@ -99,13 +101,13 @@ static int tex_filter_boot(const openpete_options_t *opts)
     return tex_filter_of(opts->texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR);
 }
 
-rhi_tex_forms nr_filter_of_options(const openpete_options_t *opts) { return plan_now(tex_filter_boot(opts)).tex; }
+rhi_tex_forms nr_filter_of_options(const openpete_options_t *opts) { return plan_now(tex_filter_boot(opts), 0).tex; }
 
 void nr_filter_boot(const openpete_options_t *opts)
 {
     const int filter = tex_filter_boot(opts);
     op_live_set(&s_texfilter_want, filter);
-    const nr_filter_plan p = plan_now(filter);
+    const nr_filter_plan p = plan_now(filter, 0);
     s_drawn = s_asked = s_queued = nr_filter_plan_word(&p);
     rhi_set_tex_forms(p.tex);
     char text[160];
@@ -116,7 +118,11 @@ void nr_filter_boot(const openpete_options_t *opts)
 
 void nr_filter_latch(void)
 {
-    const nr_filter_plan p = plan_now(op_live_get(&s_texfilter_want));
+    static _Atomic(unsigned) s_vbl, s_still;   /* thread-roles: the presenting thread's */
+    const unsigned vbl = openpete_feed_key_now();
+    s_still = s_vbl == vbl ? s_still + 1u : 0u;
+    s_vbl = vbl;
+    const nr_filter_plan p = plan_now(op_live_get(&s_texfilter_want), s_still);
     s_queued = nr_filter_plan_word(&p);
     s_noting = table_text() != NULL;
 }
@@ -171,7 +177,7 @@ nr_filter_plan nr_filter_drawn(void)
 void openpete_native_set_texture_filter(int bilinear) {
     const int filter = tex_filter_of(bilinear);
     op_live_set(&s_texfilter_want, filter);
-    rhi_announce_tex_forms(plan_now(filter).tex);
+    rhi_announce_tex_forms(plan_now(filter, 0).tex);
 }
 
 int openpete_native_get_texture_filter(void) {
@@ -198,6 +204,21 @@ void nr_filter_note_tri(uint32_t tag, int filter, int blended, int bare)
     count_add(tag, filter, TRIS, 1);
     count_add(tag, filter, BLENDED, blended != 0);
     count_add(tag, filter, BARE, bare != 0);
+}
+
+uint32_t nr_filter_planted_tag(uint32_t tag)
+{
+#ifndef OPENPETE_HIDE_DEBUG_FLAGS
+    static _Atomic int on = -1;     /* thread-roles: a first-use latch, any thread */
+    static _Atomic unsigned mobys;  /* thread-roles: a harness count, any thread */
+    if (atomic_load_explicit(&on, memory_order_relaxed) < 0) {
+        const char *e = op_envrow_get("OPENPETE_FILTER_TAG_PLANT");
+        atomic_store_explicit(&on, e && *e == '1', memory_order_relaxed);
+    }
+    if (atomic_load_explicit(&on, memory_order_relaxed) && tag >> 28 == OP_CHAN_MOBY && atomic_fetch_add(&mobys, 1u) & 1u)
+        return (tag & 0x0FFFFFFFu) | (uint32_t)OP_CHAN_PARTICLE << 28;
+#endif
+    return tag;
 }
 
 void nr_filter_note_present(uint32_t draws, uint32_t binds)

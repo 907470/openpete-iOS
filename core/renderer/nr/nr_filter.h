@@ -84,6 +84,14 @@ void nr_filter_note_run(uint32_t tag, int filter);
  * @param bare Nonzero when it has no texel bound, with which every filter picks the nearest texel. */
 void nr_filter_note_tri(uint32_t tag, int filter, int blended, int bare);
 
+/** @brief Return the tag a feeder's triangles get: its own, or under OPENPETE_FILTER_TAG_PLANT=1 the particles' for every second moby.
+ *
+ * Mobys of one class then share their material across two kinds of surface,
+ * which the games' own scenes do not. A distribution build reads no plant.
+ * @param tag The feeder's tag.
+ * @return The tag. */
+uint32_t nr_filter_planted_tag(uint32_t tag);
+
 /** @brief Count a present's draw calls and pipeline binds for the same line.
  * @param draws The draw calls.
  * @param binds The binds. */

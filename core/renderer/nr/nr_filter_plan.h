@@ -65,14 +65,17 @@ nr_filter_plan nr_filter_plan_one(int filter);
  *
  * The text is one table, or several divided by semicolons, each after the
  * first led by the VBL it holds from: `terrain:bilinear,moby:nearest` or
- * `any:bilinear;2000=terrain:bilinear`. An entry is a channel and a filter
+ * `any:bilinear;2000=terrain:bilinear`. One led by `p<n>` holds from the n-th
+ * present after the first at one VBL, which a paused run reaches, until the
+ * VBL moves on. The last one that holds is the plan. An entry is a channel and a filter
  * (nr_filter_named); `any` is every channel the table does not name, wherever
  * it stands. A channel no entry covers draws nearest.
  * @param text The text.
  * @param vbl The VBL, as --screenshot-on-frame counts them (openpete_feed_key_now).
+ * @param still The presents since the first at this VBL.
  * @param out Receives the plan.
  * @return 1, or 0 with @p out untouched when the text is not such a table. */
-int nr_filter_plan_table(const char *text, unsigned vbl, nr_filter_plan *out);
+int nr_filter_plan_table(const char *text, unsigned vbl, unsigned still, nr_filter_plan *out);
 
 /** @brief Write a plan for the log: the filter's name when every surface has one, else each filtered channel with its filter.
  * @param p The plan.

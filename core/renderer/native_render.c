@@ -903,7 +903,7 @@ static int      s_tag_tint = -1;  /* OPENPETE_TAG_TINT: tint colours by tag */
 static int      s_tag_split_env = -1;   /* OPENPETE_TAG_SPLIT: force key join */
 static int      s_tag_split_ext = 0;    /* armed by registered selectors */
 
-void openpete_native_scene_set_tag(uint32_t tag) { s_cur_tag = tag; }
+void openpete_native_scene_set_tag(uint32_t tag) { s_cur_tag = nr_filter_planted_tag(tag); }
 /* Sticky host-added origin (see openpete_native_scene_set_host_added). */
 static int s_cur_host_added;
 void openpete_native_scene_set_host_added(int on) { s_cur_host_added = on ? 1 : 0; }

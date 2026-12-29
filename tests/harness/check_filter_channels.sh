@@ -18,14 +18,24 @@
 #   switch             bilinear; from F the terrain alone; from F+6 bilinear again
 #   hold               nearest; from F+2 bilinear, the plant holding the change
 #                      up for two captures by a twin and two by the compiles
+#   moby               bilinear on the mobys alone, throughout
+#   mixhold            as hold, from the terrain alone to the mobys alone
+#   turn               the mobys alone; from F+2 the terrain alone
 # Pass:
 #   any = on at every capture, with the same pipelines;
 #   switch = ground from F, = on from F+6, to the byte; the first change compiles
 #   something, the second nothing;
-#   hold = near while it is held, = on from the capture after the swap.
-# Engagement: near, on and ground differ from one another by at least 500
-# pixels; the material drew in every leg; the plant held four captures; no
-# textured triangle of a filtered pipeline is without a channel.
+#   hold = near while it is held, = on from the capture after the swap;
+#   mixhold = ground, then = moby;
+#   turn = moby at F, = ground from F+4: the terrain's neighbour table, which the
+#   mobys' filter does not ask for, is built at the terrain build after the
+#   change. At F+2 the ground may still keep the lines between its tiles:
+#   printed, not judged.
+# Engagement: near, on and ground differ from one another, and ground from
+# moby, by at least 500 pixels; the material drew in every leg; the plant
+# held four captures of each hold leg; no textured triangle of a filtered
+# pipeline is without a channel, and the mobys, the material's among them, drew
+# through the filters of their table.
 #
 # Usage: tests/harness/check_filter_channels.sh [--game SLUG] [--out DIR] [--leg-only]
 #   --leg-only judges the captures DIR holds already.
@@ -90,6 +100,9 @@ if [ "$RUN" = 1 ]; then
     leg any nearest OPENPETE_FILTER_CHANNELS=any:bilinear
     leg switch nearest "OPENPETE_FILTER_CHANNELS=any:bilinear;$F=terrain:bilinear;$((F + 6))=any:bilinear"
     leg hold nearest "OPENPETE_FILTER_CHANNELS=any:nearest;$((F + 2))=any:bilinear" OPENPETE_FILTER_HOLD_PLANT=2,2
+    leg moby nearest OPENPETE_FILTER_CHANNELS=moby:bilinear
+    leg mixhold nearest "OPENPETE_FILTER_CHANNELS=terrain:bilinear;$((F + 2))=moby:bilinear" OPENPETE_FILTER_HOLD_PLANT=2,2
+    leg turn nearest "OPENPETE_FILTER_CHANNELS=moby:bilinear;$((F + 2))=terrain:bilinear"
 fi
 [ "$fail" = 0 ] || exit 1
 
@@ -121,7 +134,7 @@ def say(ok, text):
     bad |= not ok
 
 
-for a, b in (("near", "on"), ("near", "ground"), ("on", "ground")):
+for a, b in (("near", "on"), ("near", "ground"), ("on", "ground"), ("ground", "moby")):
     n = min(px(a, b, v) for v in caps)
     say(n >= 500, f"{a} against {b}: at least {n} px differ at a capture (engagement, 500)")
 
@@ -142,23 +155,29 @@ say(not any(d), f"switch against ground, then on: {d} px")
 say(len(swaps) == 2 and swaps[0][1] > 0 and swaps[1][1] == 0,
     "switch: (pipelines rebuilt, compiles, objects held) at the two changes: " + ", ".join(map(str, swaps)))
 
-held = re.findall(r"filter-hold-plant: present (\d+) held, (.*)", log("hold"))
-say([h[1] for h in held] == ["twin out"] * 2 + ["in flight"] * 2, f"hold: the plant held {len(held)} captures")
-last = first + 2 + 2 * len(held)      # the capture that swaps
-d = [px("hold", "near", v) for v in caps if v < last]
-say(not any(d), f"hold against near while held: {d} px")
-d = [px("hold", "on", v) for v in caps if v > last]
-say(bool(d) and not any(d), f"hold against on after the swap: {d} px")
+for t, old, new in (("hold", "near", "on"), ("mixhold", "ground", "moby")):
+    held = re.findall(r"filter-hold-plant: present (\d+) held, (.*)", log(t))
+    say([h[1] for h in held] == ["twin out"] * 2 + ["in flight"] * 2, f"{t}: the plant held {len(held)} captures")
+    last = first + 2 + 2 * len(held)      # the capture that swaps
+    d = [px(t, old, v) for v in caps if v < last]
+    say(not any(d), f"{t} against {old} while held: {d} px")
+    d = [px(t, new, v) for v in caps if v > last]
+    say(bool(d) and not any(d), f"{t} against {new} after the swap: {d} px")
 
-for t in ("ground", "any", "switch", "hold"):
+d = [px("turn", "ground" if v > first else "moby", v) for v in caps]
+say(not d[0] and not any(d[2:]), f"turn against moby, then ground: {d} px, the second not judged")
+
+MOBYS = {"ground": {"0"}, "any": {"7"}, "moby": {"7"}}      # the filters the mobys, the material's among them, may draw with
+for t in ("ground", "any", "moby", "switch", "hold", "mixhold", "turn"):
     m = re.search(r"filter-channels: (composes=\d+ draws=\d+ binds=\d+)", log(t))
     ch = re.findall(r"filter-channel: (\S+) filter=(\d+) runs=(\d+) tris=(\d+)", log(t))
     loose = sum(int(x[3]) for x in ch if x[0] in ("untagged", "other"))
-    say(m is not None and len(ch) > 1 and loose == 0,
+    mobys = {x[1] for x in ch if x[0] == "moby"}
+    say(m is not None and len(ch) > 1 and loose == 0 and mobys == MOBYS.get(t, {"0", "7"}),
         f"{t}: {m and m[1]}; {loose} textured triangles without a channel; " +
         " ".join(f"{c}/{f}:{r}r/{n}t" for c, f, r, n in ch))
 drew = {t: sum(int(n) for n in re.findall(r"^\[material-census\] +\d+ mat-fx-fog [^|]*\| (\d+)", log(t), re.M))
-        for t in ("near", "on", "ground", "any", "switch", "hold")}
+        for t in ("near", "on", "ground", "any", "moby", "switch", "hold", "mixhold", "turn")}
 say(all(drew.values()) and "compile FAILED" not in log("on"),
     "draws with the material: " + ", ".join(f"{t} {n}" for t, n in drew.items()))
 sys.exit(1 if bad else 0)
