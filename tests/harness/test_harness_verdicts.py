@@ -73,6 +73,20 @@ class Mutants(unittest.TestCase):
         self.assertEqual(self.noticed("weak and {}[1]", "self.assertFalse(weak)"), "test_1.py")
         self.assertRegex(self.noticed("weak and {}[1]"), r"nobody \(test_0.py exit 1: FAILED \(errors=1\)\)")
 
+    def test_three_outcomes(self):
+        """A mutant noticed by an assertion, one that only crashes a test and one that nothing notices are counted apart."""
+        ends = [oracle_mutants.outcome(self.noticed(body)) for body in ("self.assertFalse(weak)", "weak and {}[1]", "pass")]
+        self.assertEqual(ends, ["noticed", "ERROR ONLY", "UNNOTICED"])
+
+    def test_an_unknown_name_is_refused(self):
+        """A word no mutant carries ends the run before a test, also beside one that is known."""
+        for words in (["no such mutant"], [oracle_mutants.BY_HAND[0][0], "no such mutant"]):
+            said = io.StringIO()
+            with unittest.mock.patch.object(sys, "argv", ["oracle_mutants.py", *words]), contextlib.redirect_stderr(said), \
+                    unittest.mock.patch.object(oracle_mutants, "copy_tree", side_effect=AssertionError("a run began")):
+                self.assertEqual(oracle_mutants.main(), 2)
+            self.assertIn("no mutant is called no such mutant", said.getvalue())
+
     def test_an_exception_before_the_assertion(self):
         """The assertion of a later case of the same test still notices."""
         self.assertEqual(self.noticed("weak and {}[1]\n    def test_b(self):\n        self.assertNotIn('= 2', open('tools/x.py').read())"), "test_0.py")
@@ -103,6 +117,7 @@ class LevelMemory(unittest.TestCase):
                 if there:
                     self.golden(golden)
             with unittest.mock.patch.multiple(level_memory, ROOT=root, gate=gate), unittest.mock.patch.object(hostenv, "sandbox"), \
+                 unittest.mock.patch.object(level_memory.oracle_goldens, "own_set", lambda game, name: root / f"tests/golden/{game}/ares" / name), \
                  unittest.mock.patch.dict(os.environ, OPENPETE_BIN="openpete"), unittest.mock.patch.object(sys, "argv", ["x", "spyro-1", "spyro-2"]):
                 self.assertEqual((row(), calls), (64, []))
                 self.golden(second)

@@ -15,10 +15,14 @@ in the file fails the run, so the list follows the code.
 A mutant is noticed when an assertion of a test fails, and fails again with
 its case run alone, since a loaded machine fails one too. A test that is
 killed, does not start or ends in an exception has compared nothing: the next
-test is asked, and a mutant with no other end is not noticed.
+test is asked. A mutant with no other end is counted apart as ERROR ONLY: it
+breaks the program or a test instead of weakening a check, and is to be planted
+so that the program runs and is only wrong.
 
-Exit 0 when every mutant is noticed, 2 when one is not. No game runs."""
+Exit 0 when every mutant is noticed by an assertion, else 2; 2 also for a WORD
+that no mutant's name holds. No game runs."""
 import argparse
+import collections
 import concurrent.futures
 import re
 import shutil
@@ -150,7 +154,7 @@ BY_HAND = [
     ("a stop may be anywhere", JUDGE, "if int(record) != run.records or int(frame) + 1 != run.records or", "if"),
     ("a stop's reason need not agree", JUDGE, 'run.log) != [f"{reason} at frame', 'run.log)[:0] != [][:0] and [f"{reason} at frame'),
     ("the schedule's failure need not be said", JUDGE, "    if schedule and run.log.count", "    if False and run.log.count"),
-    ("the text of a stop is not stored", REPLAY, "    if stops:\n", "    if False:\n"),
+    ("the text of a stop is not stored", REPLAY, '= "; ".join(stops)\n', '= "stopped"\n'),
     ("a region may reach past the end", JUDGE, "< max(run.records, 0)", "< 1 << 30"),
     ("music starts are not summed", JUDGE, '("music starts", streams, ', '("music starts", len(re.findall(r"music: stream start: ", run.log)), '),
     ("a staging mismatch passes", JUDGE, "check\\(s\\), 0 mismatch", "check\\(s\\), \\d+ mismatch"),
@@ -224,7 +228,7 @@ BY_HAND = [
     ("a short run reads PASS", JUDGE, "PASS if run.complete else TRUNCATED", "PASS"),
     ("VACUOUS outranks FAIL", JUDGE, "verdict = FAIL if FAIL in levels else VACUOUS if levels else clean", "verdict = VACUOUS if VACUOUS in levels else FAIL if levels else clean"),
     ("an unknown field passes", JUDGE, "    if names - set(FIELDS):", "    if False:"),
-    ("a missing field passes", JUDGE, "    if set(FIELDS) - names:", "    if False:"),
+    ("a missing field passes", JUDGE, "    if set(FIELDS) - names:", "    for name in set(FIELDS) - names:\n        data[name] = FIELDS[name][0]()\n    if False:"),
     ("a row more passes", LISTS, 'out += [f"{cls}: in the run and not listed: {row}" for row in left]', "pass"),
     ("a row less passes", LISTS, 'out.append(f"{cls}: listed and not in the run: {row}")', "pass"),
     ("a region of a short run is not owed", LISTS, "        if records is not None and cls == \"counts\":", '        if records is not None and cls in ("counts", "regions"):'),
@@ -246,7 +250,7 @@ BY_HAND = [
     ("a gap in the numbers is accepted", SOUND, "        if gapless and number != len(seen):", "        if False:"),
     ("a lost last row is accepted", SOUND, "    if not said or int(said[1]) not in (calls, calls + skipped):", "    if not said:"),
     ("a file without its count is accepted", SOUND, "    if not said or int(said[1]) not in", "    if said and int(said[1]) not in"),
-    ("a malformed row is accepted", SOUND, "        if not form.fullmatch(text):", "        if not form.match(text):"),
+    ("a malformed row is accepted", SOUND, "        if not form.fullmatch(text):", "        text = (form.match(text) or [text])[0]\n        if not form.fullmatch(text):"),
     ("a short hash is accepted", SOUND, '"h": r"[0-9a-f]{16}"', '"h": r"[0-9a-f]+"'),
     ("a tick of - is accepted", SOUND, '"d": r"-?\\d+", "x"', '"d": r"-?\\d+|-", "x"'),
     ("a changed golden is accepted", "tools/reference/golden_manifest.py", "if was[name] != are[name]]", "if False]"),
@@ -255,7 +259,7 @@ BY_HAND = [
     ("a configuration passes", INPUTS, "|OPENPETE_CONFIG|", "|"),
     ("another boot timing passes", INPUTS, "|OPENPETE_SCHED_BOOT_OWN|", "|"),
     ("an escape is not told", INPUTS, '                ALLOWED+=("$k=${!k}: $reason") ;;', "                ;;"),
-    ("an added variable is not named", INPUTS, '            *) WITH+=("$k=${!k}") ;;', "            *) ;;"),
+    ("an added variable is not named", INPUTS, '            *) WITH+=("$k=${!k}") ;;', '            *) [[ "$k" != OPENPETE_BIOS_SHA256 ]] || WITH+=("$k=${!k}") ;;'),
     ("an added flag is not named", INPUTS, '        WITH+=("$a")\n', ""),
     ("the log's level passes", INPUTS, "            OPENPETE_LOG|OPENPETE_LOG_FILE|", "            OPENPETE_LOG_FILE|"),
     ("a log level flag passes", INPUTS, "|--log-level|", "|"),
@@ -353,8 +357,10 @@ def by_code():
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=0"))
         elif field in ("card_left", "card_reference", "tolerated", "sector_filled", "replay"):
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=-"))
-        elif field in ("allowed", "with"):
+        elif field == "allowed":
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=[]"))
+        elif field == "with":       # the console image stays: every verdict of the tests names it, and they take it out
+            out.append((f"gate forgets {field}", GATE, asked[0], asked[0].replace("| json_lines", "| grep '^OPENPETE_BIOS_SHA256=' | json_lines")))
     return out
 
 
@@ -412,14 +418,24 @@ def run(mutant, base):
     return name, "nobody" + (f" ({'; '.join(ends)})" if ends else "")
 
 
+def outcome(by):
+    """Return which of three ways a mutant ended, from what run() says noticed it: an assertion, an error alone, nothing."""
+    return "noticed" if by.startswith("test_") else "ERROR ONLY" if by.startswith("nobody (") else "UNNOTICED"
+
+
 def main():
     """Run the mutants and return the exit code."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-j", type=int, default=2, metavar="N", help="mutants at once (default 2)")
     ap.add_argument("words", nargs="*")
     a = ap.parse_args()
-    mutants = [m for m in by_code() + BY_HAND if not a.words or any(w in m[0] for w in a.words)]
-    bad = 0
+    known = by_code() + BY_HAND
+    strange = [w for w in a.words if not any(w in m[0] for m in known)]
+    if strange:
+        print(f"oracle_mutants: no mutant is called {', '.join(strange)}", file=sys.stderr)
+        return 2
+    mutants = [m for m in known if not a.words or any(w in m[0] for w in a.words)]
+    ends = collections.Counter()
     with tempfile.TemporaryDirectory(prefix="oracle-mutants-") as d:
         base = Path(d) / "base"
         base.mkdir()
@@ -429,12 +445,11 @@ def main():
                 print(f"oracle_mutants: {test} fails on the unchanged copy", file=sys.stderr)
                 return 2
         with concurrent.futures.ThreadPoolExecutor(a.j) as pool:
-            for name, noticed in pool.map(lambda m: run(m, base), mutants):
-                good = noticed.startswith("test_")
-                bad += not good
-                print(f"{'noticed  ' if good else 'UNNOTICED'} {name}: {noticed}", flush=True)
-    print(f"oracle_mutants: {len(mutants) - bad} of {len(mutants)} noticed")
-    return 2 if bad else 0
+            for name, by in pool.map(lambda m: run(m, base), mutants):
+                ends[outcome(by)] += 1
+                print(f"{outcome(by):10} {name}: {by}", flush=True)
+    print(f"oracle_mutants: of {len(mutants)}, {ends['noticed']} noticed by an assertion, {ends['ERROR ONLY']} ended in an error alone, {ends['UNNOTICED']} noticed by nothing")
+    return 2 if ends["noticed"] != len(mutants) else 0
 
 
 if __name__ == "__main__":

@@ -91,6 +91,15 @@ def alive(pid):
         return False
 
 
+def code_of(run):
+    """Return the exit code of the process RUN, or words that no code equals when it had to be killed after 30 seconds."""
+    try:
+        return run.wait(30)
+    except subprocess.TimeoutExpired:
+        run.kill()
+        return "still there after 30 s"
+
+
 class Gate(identity.GoldenIdentity):
     """The gate itself on a run that is healthy or has one fault."""
 
@@ -263,7 +272,7 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
             said = [run.stdout.readline().strip() for _ in range(2 if script == deaf else 1)]
             child = next(line for line in said if line.isdigit())
             run.send_signal(number)
-            self.assertEqual(run.wait(30), code, (number, script))
+            self.assertEqual(code_of(run), code, (number, script))
             run.stdout.close()
             self.assertFalse(child != "0" and alive(child), (number, script))
             self.assertEqual(f"ended from outside: signal {number}," in log.read_text(), code > 128, (number, script))
@@ -271,13 +280,19 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
     def test_a_signal_before_the_launcher_is_ready(self):
         """A signal the program sends as its first act, the loss of the launcher's output, and a log that takes no more leave no program behind."""
         tool, log = ROOT / "tools/run_to_its_end.py", self.dir / "end.log"
+        # At the worst moment there is, whatever the machine's load: the program runs, and nobody passes a signal on yet.
+        code = ("import os, signal, sys; sys.path.insert(0, 'tools'); from run_to_its_end import Group\n"
+                "group = Group(['sleep', '20'], None); os.kill(os.getpid(), signal.SIGTERM); group.take_signals(); group.ended(); print(group.stopped)")
+        run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, stdout=subprocess.PIPE, text=True, timeout=40)
+        self.assertEqual((run.returncode, run.stdout), (0, "143\n"))
         for _ in range(20):
             run = subprocess.run([sys.executable, tool, log, "1", "sh", "-c", 'echo $$; kill -TERM "$PPID"; exec sleep 60'], stdout=subprocess.PIPE, text=True, timeout=40)
-            self.assertEqual((run.returncode, alive(run.stdout.strip())), (143, False))
+            self.assertEqual(run.returncode, 143)   # first: a launcher that died too early has handed on no number
+            self.assertFalse(alive(run.stdout.strip()))
         run = subprocess.Popen([sys.executable, tool, log, "1", "sh", "-c", "echo $$; for i in $(seq 400); do sleep 0.05; echo x; done"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         child = run.stdout.readline().strip()
         run.stdout.close()
-        self.assertEqual((run.wait(30), alive(child), run.stderr.read()), (143, False, ""))
+        self.assertEqual((code_of(run), alive(child), run.stderr.read()), (143, False, ""))
         run.stderr.close()
         run = subprocess.run([sys.executable, tool, "/dev/full", "1", "sh", "-c", f"echo $$ > '{self.dir}/child'; echo x; exec sleep 60"], stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, timeout=40)
@@ -290,7 +305,7 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         child = run.stdout.readline().strip()
         run.stdout.close()
         run.send_signal(signal.SIGTERM)
-        self.assertEqual((run.wait(30), alive(child), run.stderr.read()), (143, False, ""))
+        self.assertEqual((code_of(run), alive(child), run.stderr.read()), (143, False, ""))
         run.stderr.close()
 
     @unittest.skipUnless(os.path.exists("/proc/self/schedstat"), "the system does not say how long a thread waited for a core")
@@ -350,7 +365,7 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
             run.send_signal(signal.SIGTERM)
         try:
             for name, log, run, child in runs:
-                self.assertEqual(run.wait(30), 143, name)
+                self.assertEqual(code_of(run), 143, name)
                 self.assertIn(b"ended from outside: signal 15,", log.read_bytes()[-200:], name)
                 self.assertEqual(alive(child), name == "away", name)
         finally:
@@ -785,6 +800,7 @@ print("C:" + path.replace("/", chr(92)) if mode == "-w" else path[2:].replace(ch
                 was = path.read_bytes()
                 code, printed, _ = self.run_gate(self.healthy("card"), more=more, game="spyro-2", env={knob: str(path)})
                 self.assertEqual(code, 2, f"{knob} {path}")
+                self.assertTrue(path.exists(), f"{knob} {path} is gone")
                 self.assertEqual(path.read_bytes() if path != self.dir / "recipe.conf" else was, was, f"{knob} {path}")
                 self.assertRegex(printed, "is an input of the row|exists and is no verdict")
         # The same file under another name is the same file.
