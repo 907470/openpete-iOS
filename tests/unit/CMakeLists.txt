@@ -1885,8 +1885,10 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     # texture filter (core/rhi/shaders/psx_tap_form.glsl): every profile with
     # filters of each kind, under a material and without one, and every stage of
     # the engine that draws filtered faces (core/mods/mod_filter_stages.h), put
-    # together as the engine does and compiled against the staged SDK. POSIX
-    # only (mkdtemp).
+    # together as the engine does and compiled against the staged SDK. Pixels
+    # drawn on the host hold the filters that see no texel against the engine's
+    # bilinear and against the colours worked out from the rules. POSIX only
+    # (mkdtemp).
     if(NOT WIN32)
         add_executable(mod_filter_module_test
             mod_filter_module_test.c
@@ -1902,12 +1904,13 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         target_include_directories(mod_filter_module_test SYSTEM PRIVATE
             ${CMAKE_BINARY_DIR}/third_party/glslang/include)
         target_link_libraries(mod_filter_module_test PRIVATE
-            glslang glslang-default-resource-limits)
+            glslang glslang-default-resource-limits m)
         set_target_properties(mod_filter_module_test PROPERTIES C_STANDARD 99)
         add_dependencies(mod_filter_module_test spyro1_sdk_stage)
         add_test(NAME mod_filter_module
                  COMMAND mod_filter_module_test ${_shader_dir}/sdk
-                         ${CMAKE_BINARY_DIR}/core/rhi/shaders "${_spirv_val}")
+                         ${CMAKE_BINARY_DIR}/core/rhi/shaders
+                         ${CMAKE_SOURCE_DIR}/mods "${_spirv_val}")
         set_tests_properties(mod_filter_module PROPERTIES LABELS "mods")
     endif()
 

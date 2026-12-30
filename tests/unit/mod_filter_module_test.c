@@ -27,10 +27,21 @@
  * class is the one of its texels, though divisions err, and no texel is read past
  * the image.
  *
- * Usage: mod_filter_module_test <sdk-dir> <engine-spv-dir> [<spirv-val>]
+ * A filter that sees no texel draws in place of the engine's bilinear
+ * (psx_filter_mix.glsl). On the ground, on a walked face and on a drop shadow the
+ * bilinear filter of mods/filter-example, also times a number, draws every pixel as
+ * the engine's own module does, reads the images as often on each, and has as many
+ * instructions that read one; weights that leave no sum whatever the texels draw what
+ * weights of 0 draw (mod_filter_same.h); and the colours of mods/n64-three-point and
+ * of filters with weights under 0, or without a sum on some pixels, are those the
+ * rules give (mod_filter_straight.h).
+ *
+ * Usage: mod_filter_module_test <sdk-dir> <engine-spv-dir> <mods-dir> [<spirv-val>]
  * Exit 0 when all of it holds, 1 otherwise. */
 #include "mod_filter_stages.h"
 #include "mod_filter_face.h"
+#include "mod_filter_same.h"
+#include "mod_filter_straight.h"
 #include "mod_glsl.h"
 #include "mod_spv_reflect.h"
 
@@ -54,15 +65,19 @@ typedef struct {
     double      hold;       /* 0 for none */
 } filter_t;
 
+/* The weights of the bilinear filter, ahead of what a filter below does with them. */
+#define BILINEAR_TEXT \
+    "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n" \
+    "{\n" \
+    "    for (int i = 0; i < 4; i++) {\n" \
+    "        at[i] = ivec2(i & 1, i >> 1);\n" \
+    "        w[i] = ((i & 1) == 0 ? 1.0 - f.x : f.x) * (i < 2 ? 1.0 - f.y : f.y);\n" \
+    "    }\n"
+
 static const filter_t k_filters[] = {
+    { .name = "plain", .footprint = FOOT_2X2, .picks = 4, .sees = SEES_NOTHING, .text = BILINEAR_TEXT "}\n" },
     { .name = "nothing", .footprint = FOOT_2X2, .picks = 4, .sees = SEES_NOTHING, .light = 1,
-      .text = "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n"
-              "{\n"
-              "    for (int i = 0; i < 4; i++) {\n"
-              "        at[i] = ivec2(i & 1, i >> 1);\n"
-              "        w[i] = ((i & 1) == 0 ? 1.0 - f.x : f.x) * (i < 2 ? 1.0 - f.y : f.y);\n"
-              "    }\n"
-              "}\n" },
+      .text = BILINEAR_TEXT "}\n" },
     { .name = "ring", .footprint = FOOT_4X4, .picks = 16, .sees = SEES_TEXELS, .hold = 0.5,
       .text = "float flt_a_(float d) { return max(1.0 - 0.5 * abs(d), 0.0); }\n"
               "void op_filter(OpTexel t[OP_TEXELS], vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n"
@@ -260,16 +275,20 @@ static void check_module(bench_t* b, size_t profile, const filter_t* f, int mate
     judge(b, k_profiles[profile].name, f, material, loops, w, n, log);
 }
 
-/** @brief Compile and check a stage of the engine with a filter: its source as it is staged, everything else ahead of it.
+/** @brief Compile a stage of the engine with a filter: its source as it is staged, everything else ahead of it.
  *
- * @param b The test; its counts move.
+ * @param b Where to compile.
  * @param s The stage.
  * @param f The filter.
- * @param loops Whether the passes stay loops. */
-static void check_stage(bench_t* b, const openpete_mod_filter_stage_t* s, const filter_t* f, int loops) {
-    char defines[1024], preamble[1280], path[512], log[128];
-    uint32_t* w = NULL;
-    snprintf(log, sizeof log, "%s/module.log", b->dir);
+ * @param loops Whether the passes stay loops.
+ * @param words Receives the module.
+ * @param log Receives the path of the compiler's log.
+ * @param cap Its size.
+ * @return The word count, 0 on failure. */
+static size_t stage_compile(const bench_t* b, const openpete_mod_filter_stage_t* s, const filter_t* f, int loops, uint32_t** words,
+                            char* log, size_t cap) {
+    char defines[1024], preamble[1280], path[512];
+    snprintf(log, cap, "%s/module.log", b->dir);
     remove(log);
     filter_defines(f, 0, loops, defines, sizeof defines);
     snprintf(preamble, sizeof preamble, "%s%s", s->defines, defines);
@@ -281,10 +300,247 @@ static void check_stage(bench_t* b, const openpete_mod_filter_stage_t* s, const 
     openpete_mod_glsl_input_init(&in, source, OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, path, b->sdk);
     in.preamble = preamble;
     const size_t n = source && put == 0
-        ? openpete_mod_glsl_compile(&in, NULL, log, &w) : 0;
+        ? openpete_mod_glsl_compile(&in, NULL, log, words) : 0;
+    free(source);
+    return n;
+}
+
+/** @brief Compile and check a stage of the engine with a filter.
+ *
+ * @param b The test; its counts move.
+ * @param s The stage.
+ * @param f The filter.
+ * @param loops Whether the passes stay loops. */
+static void check_stage(bench_t* b, const openpete_mod_filter_stage_t* s, const filter_t* f, int loops) {
+    char log[128];
+    uint32_t* w = NULL;
+    const size_t n = stage_compile(b, s, f, loops, &w, log, sizeof log);
     for (int select = 0; select < 3 && strcmp(s->stock, "psx_scene.frag.spv") == 0; select++) check_drawn(b, s->stock, f, w, n, select);
     judge(b, s->stock, f, 0, loops, w, n, log);
-    free(source);
+}
+
+/* The stages a filter in place is drawn on, and the engine's own module of each. */
+static const struct { const char *stock, *engine; uint32_t kinds; } k_places[SAME_STAGES] = {
+    [SAME_SCENE]  = { "psx_scene.frag.spv",        "psx_scene_filt.frag.spv",        SAME_OF_SCENE },
+    [SAME_GROUND] = { "terrain.frag.spv",          "terrain.frag.spv",               SAME_OF_GROUND },
+    [SAME_SHADOW] = { "shadow_decal_tex.frag.spv", "shadow_decal_tex_filt.frag.spv", SAME_OF_SHADOW },
+};
+enum { PLACE_PIXELS = 1500, ODD_PIXELS = 400, STRAIGHT_PIXELS = 2500 };
+
+/* The bilinear weights times a number: the engine's picture. */
+static const char* const k_scaled[] = {
+    BILINEAR_TEXT "    for (int i = 0; i < 4; i++) w[i] = -w[i];\n}\n",
+    BILINEAR_TEXT "    for (int i = 0; i < 4; i++) w[i] *= 536870912.0;\n}\n",           /* 2^29 */
+    BILINEAR_TEXT "    for (int i = 0; i < 4; i++) w[i] *= 8.0779357e-28;\n}\n",         /* 2^-90 */
+};
+
+/* Weights that leave no sum on any pixel. */
+static const char k_zero[] = "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS]) { }\n";
+static const struct { const char *text, *spent; } k_odd[] = {
+    { BILINEAR_TEXT "    w[2] = (f.x - f.x) / (f.y - f.y);\n}\n", NULL },
+    { BILINEAR_TEXT "    w[1] = 1.0 / (f.x - f.x);\n}\n", NULL },
+    { BILINEAR_TEXT "    w[3] = 3e9;\n}\n", NULL },
+    { BILINEAR_TEXT "    for (int i = 0; i < 4; i++) { at[i] = ivec2(0, 1); w[i] = (i & 1) == 0 ? 0.5 : -0.5; }\n}\n", NULL },
+    { "int flt_left_ = 0;\n" BILINEAR_TEXT "    flt_left_ = -1;\n}\n", "flt_left_ < 0" },
+};
+
+/** @brief Give the weights of mods/n64-three-point (straight_weights_t). */
+static void weights_n64(const double f[2], double v[4]) {
+    const int beyond = f[0] + f[1] > 1.0;
+    v[0] = beyond ? 0.0 : 1.0 - f[0] - f[1];
+    v[1] = beyond ? 1.0 - f[1] : f[0];
+    v[2] = beyond ? 1.0 - f[0] : f[1];
+    v[3] = beyond ? f[0] + f[1] - 1.0 : 0.0;
+}
+
+/** @brief Give the bilinear weights stretched about a quarter, some of them under 0 (straight_weights_t). */
+static void weights_lobe(const double f[2], double v[4]) {
+    for (int i = 0; i < 4; i++) v[i] = (i & 1 ? f[0] : 1.0 - f[0]) * (i >> 1 ? f[1] : 1.0 - f[1]) * 5.0 - 1.0;
+}
+
+/** @brief Give no weight (straight_weights_t). */
+static void weights_zero(const double f[2], double v[4]) {
+    (void)f;
+    for (int i = 0; i < 4; i++) v[i] = 0.0;
+}
+
+/** @brief Give two weights that cancel where both their texels count (straight_weights_t). */
+static void weights_cancel(const double f[2], double v[4]) {
+    (void)f;
+    v[0] = 0.5;
+    v[1] = -0.5;
+    v[2] = v[3] = 0.0;
+}
+
+/** @brief Give bilinear weights times 2^-99, whose sizes pass 1e-30 only where most of them count (straight_weights_t). */
+static void weights_tiny(const double f[2], double v[4]) {
+    for (int i = 0; i < 4; i++) v[i] = (i & 1 ? f[0] : 1.0 - f[0]) * (i >> 1 ? f[1] : 1.0 - f[1]) * ldexp(1.0, -99);
+}
+
+/* Filters held against the rules; the first one's text is a mod's. */
+static const struct { const char *name, *text; int picks; straight_weights_t* weights; } k_straight[] = {
+    { "n64-three-point", NULL, 3, weights_n64 },
+    { "weights under 0", BILINEAR_TEXT "    for (int i = 0; i < 4; i++) w[i] = w[i] * 5.0 - 1.0;\n}\n", 4, weights_lobe },
+    { "weights of 0", k_zero, 4, weights_zero },
+    { "two that cancel", "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n"
+                         "{ w[0] = 0.5; at[1] = ivec2(1, 0); w[1] = -0.5; }\n", 4, weights_cancel },
+    { "bilinear times 2^-99", BILINEAR_TEXT "    for (int i = 0; i < 4; i++) w[i] *= 1.5777218e-30;\n}\n", 4, weights_tiny },
+};
+
+/** @brief Read a module of the engine's build.
+ *
+ * @param dir The directory of its .spv files.
+ * @param name The file.
+ * @param n Receives the word count, 0 when it cannot be read.
+ * @return The malloc'd words, or NULL. */
+static uint32_t* engine_module(const char* dir, const char* name, size_t* n) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    FILE* f = fopen(path, "rb");
+    *n = 0;
+    if (!f) return NULL;
+    const long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : 0;
+    rewind(f);
+    uint32_t* w = size > 0 ? (uint32_t*)malloc((size_t)size) : NULL;
+    if (w && fread(w, 1, (size_t)size, f) == (size_t)size) *n = (size_t)size / 4u;
+    fclose(f);
+    return w;
+}
+
+/** @brief Compile a filter without t into a stage.
+ *
+ * @param b The test; a failed compile is counted.
+ * @param stage SAME_*.
+ * @param text The filter's text.
+ * @param picks How many places it returns.
+ * @param spent Its OP_FILTER_SPENT, NULL for none.
+ * @param words Receives the module.
+ * @return The word count, 0 on failure. */
+static size_t place_compile(bench_t* b, int stage, const char* text, int picks, const char* spent, uint32_t** words) {
+    const filter_t f = { .name = "in place", .text = text, .spent = spent, .footprint = FOOT_2X2, .picks = picks, .sees = SEES_NOTHING };
+    char log[128];
+    *words = NULL;
+    const size_t n = stage_compile(b, openpete_mod_filter_stage_find(k_places[stage].stock), &f, 0, words, log, sizeof log);
+    b->modules++;
+    if (!n) { b->failed++; printf("FAIL %s with a filter in place does not compile:\n%s\n", k_places[stage].stock, text); }
+    return n;
+}
+
+/** @brief Count the instructions of a module that read an image. */
+static int image_reads(const uint32_t* w, size_t n) {
+    int reads = 0;
+    for (size_t i = 5; i < n; i += w[i] >> 16) reads += (w[i] & 0xFFFFu) >= 87 && (w[i] & 0xFFFFu) <= 98;   /* samples, a fetch, gathers, a read */
+    return reads;
+}
+
+/** @brief Compile a filter, draw pixels with it and with another module of the stage, and count a pixel that differs as a failure.
+ *
+ * @param b The test; its counts move.
+ * @param stage SAME_*.
+ * @param text The filter's text.
+ * @param spent Its OP_FILTER_SPENT, NULL for none.
+ * @param w The other module.
+ * @param n Its word count.
+ * @param pixels How many.
+ * @param t Receives the counts.
+ * @return How many instructions of its module read an image. */
+static int check_same(bench_t* b, int stage, const char* text, const char* spent, uint32_t* w, size_t n, int pixels, same_t* t) {
+    uint32_t* own = NULL;
+    memset(t, 0, sizeof *t);
+    const size_t len = place_compile(b, stage, text, 4, spent, &own);
+    if (!len) return 0;
+    const int sites = image_reads(own, len);
+    same_compare(w, n, own, len, stage, pixels, t);
+    free(own);
+    b->drawn++;
+    if (t->differ == 0 && t->reads == 0 && t->stopped == 0 && t->drawn > 0) return sites;
+    b->failed++;
+    printf("FAIL %s: of %d pixels drawn %d differ, %d read the images another number of times, %d stopped%s%s; the filter:\n%s\n", k_places[stage].stock,
+           t->drawn, t->differ, t->reads, t->stopped, t->why ? ", " : "", t->why ? t->why : "", text);
+    return sites;
+}
+
+/** @brief Check a stage's filters in place against the engine's module and against one another.
+ *
+ * @param b The test; its counts move.
+ * @param stage SAME_*.
+ * @param dir The directory of the engine's .spv files.
+ * @param smooth The text of mods/filter-example. */
+static void check_place(bench_t* b, int stage, const char* dir, const char* smooth) {
+    size_t n;
+    same_t t;
+    uint32_t* engine = engine_module(dir, k_places[stage].engine, &n);
+    if (!n) { b->failed++; printf("FAIL %s/%s cannot be read\n", dir, k_places[stage].engine); return; }
+    const int sites = check_same(b, stage, smooth, NULL, engine, n, PLACE_PIXELS, &t), stock = image_reads(engine, n);
+    if (sites != stock) {
+        b->failed++;
+        printf("FAIL %s: %d instructions read an image under a filter in place, %d in the engine's module\n", k_places[stage].stock, sites, stock);
+    }
+    for (int k = 0; k < SAME_KINDS; k++) {
+        if (!(k_places[stage].kinds >> k & 1u) || t.seen[k]) continue;
+        b->failed++;
+        printf("FAIL %s: no pixel %s was drawn\n", k_places[stage].stock, k_same_kinds[k]);
+    }
+    for (size_t k = 0; k < sizeof k_scaled / sizeof k_scaled[0]; k++) check_same(b, stage, k_scaled[k], NULL, engine, n, ODD_PIXELS, &t);
+    free(engine);
+    uint32_t* zero = NULL;
+    n = place_compile(b, stage, k_zero, 4, NULL, &zero);
+    for (size_t k = 0; n && k < sizeof k_odd / sizeof k_odd[0]; k++) check_same(b, stage, k_odd[k].text, k_odd[k].spent, zero, n, ODD_PIXELS, &t);
+    free(zero);
+}
+
+/** @brief Check a stage's filters in place against the rules, and that each kind of pixel came up.
+ *
+ * @param b The test; its counts move.
+ * @param stage SAME_GROUND or SAME_SCENE.
+ * @param n64 The text of mods/n64-three-point. */
+static void check_straight(bench_t* b, int stage, const char* n64) {
+    const uint32_t joins = 1u << STRAIGHT_JOINED | 1u << STRAIGHT_JOINED_CLASS, bound = 1u << STRAIGHT_BOUNDED, full = 1u << STRAIGHT_FULL;
+    const uint32_t under = 1u << STRAIGHT_NEGATIVE | 1u << STRAIGHT_BOUND_COLOUR, none = 1u << STRAIGHT_NO_SUM;
+    const uint32_t all = ((1u << STRAIGHT_KINDS) - 1u) & ~(stage == SAME_GROUND ? bound : joins | full);
+    uint32_t came = 0;
+    for (size_t k = 0; k < sizeof k_straight / sizeof k_straight[0]; k++) {
+        straight_t s = { 0 };
+        uint32_t *w, seen = 0;
+        const size_t n = place_compile(b, stage, k_straight[k].text ? k_straight[k].text : n64, k_straight[k].picks, NULL, &w);
+        if (!n) continue;
+        straight_compare(w, n, stage, STRAIGHT_PIXELS, k_straight[k].weights, &s);
+        free(w);
+        b->drawn++;
+        for (int i = 0; i < STRAIGHT_KINDS; i++) seen |= (uint32_t)(s.seen[i] > 0) << i;
+        came |= seen;
+        /* The three-point filter by itself shows everything that weights of 0 and more can show. */
+        const uint32_t want = k == 0 ? all & ~(under | none) : 0;
+        if (s.looked && !s.wrong && !s.stopped && (seen & want) == want) continue;
+        b->failed++;
+        printf("FAIL %s, %s: %d of %d pixels are not what the rules give, %d stopped%s%s; kinds %03x, wanted %03x\n", k_places[stage].stock,
+               k_straight[k].name, s.wrong, s.looked, s.stopped, s.why ? ", " : "", s.why ? s.why : "", (unsigned)seen, (unsigned)want);
+    }
+    for (int i = 0; i < STRAIGHT_KINDS; i++)
+        if (all >> i & ~came >> i & 1u) { b->failed++; printf("FAIL %s: no pixel %s was looked at\n", k_places[stage].stock, k_straight_kinds[i]); }
+}
+
+/** @brief Check the filters that draw in place on the ground, a walked face and a drop shadow.
+ *
+ * @param b The test; its counts move.
+ * @param dir The directory of the engine's .spv files.
+ * @param mods The directory of the mods. */
+static void check_places(bench_t* b, const char* dir, const char* mods) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/filter-example/shaders/smooth.glsl", mods);
+    char* smooth = openpete_mod_glsl_read_file(path, NULL);
+    snprintf(path, sizeof path, "%s/n64-three-point/shaders/three_point.glsl", mods);
+    char* n64 = openpete_mod_glsl_read_file(path, NULL);
+    if (smooth && n64) {
+        for (int stage = 0; stage < SAME_STAGES; stage++) check_place(b, stage, dir, smooth);
+        check_straight(b, SAME_GROUND, n64);
+        check_straight(b, SAME_SCENE, n64);
+    } else {
+        b->failed++;
+        printf("FAIL %s holds no filter-example or no n64-three-point\n", mods);
+    }
+    free(smooth);
+    free(n64);
 }
 
 /** @brief Check that the list of stages has each filtered twin of the engine's build, the censuses' left out.
@@ -357,11 +613,11 @@ static void check_refusals(bench_t* b) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 3 || argc > 4) {
-        fprintf(stderr, "usage: %s <sdk-dir> <engine-spv-dir> [<spirv-val>]\n", argv[0]);
+    if (argc < 4 || argc > 5) {
+        fprintf(stderr, "usage: %s <sdk-dir> <engine-spv-dir> <mods-dir> [<spirv-val>]\n", argv[0]);
         return 1;
     }
-    bench_t b = { .sdk = argv[1], .spirv_val = argc == 4 && argv[3][0] ? argv[3] : NULL,
+    bench_t b = { .sdk = argv[1], .spirv_val = argc == 5 && argv[4][0] ? argv[4] : NULL,
                   .dir = "/tmp/mod_filter_module_test.XXXXXX" };
     if (!mkdtemp(b.dir)) { perror("mkdtemp"); return 1; }
     for (size_t p = 0; p < sizeof k_profiles / sizeof k_profiles[0]; p++)
@@ -372,6 +628,7 @@ int main(int argc, char** argv) {
             check_stage(&b, openpete_mod_filter_stage(i), &k_filters[k], (i + (int)k) & 1);
     check_list(&b, argv[2]);
     check_refusals(&b);
+    check_places(&b, argv[2], argv[3]);
     static const char* const k_left[] = { "openpete_filter_text.glsl", "module.log", "module.spv" };
     for (size_t i = 0; i < sizeof k_left / sizeof k_left[0]; i++) {
         char path[128];

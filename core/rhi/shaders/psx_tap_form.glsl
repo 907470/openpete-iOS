@@ -51,8 +51,7 @@
 #define OP_FOOT_2X2 0
 #define OP_FOOT_4X4 1
 #define OP_FOOT_5X5 2
-#define OP_SEES_NOTHING 0
-#define OP_SEES_TEXELS 1
+#include "psx_filter_mix.glsl"
 
 #if !defined(OP_FILTER_FOOTPRINT) || !defined(OP_FILTER_SEES) || !defined(OP_PICKS)
 #error "a filter's module needs OP_FILTER_FOOTPRINT, OP_FILTER_SEES and OP_PICKS"
@@ -74,9 +73,6 @@
 #endif
 #if OP_FILTER_TURNED && (OP_FILTER_FOOTPRINT != OP_FOOT_5X5 || OP_FILTER_SEES == OP_SEES_NOTHING)
 #error "OP_FILTER_TURNED goes with the footprint 5x5 alone"
-#endif
-#ifndef OP_FILTER_LIGHT
-#define OP_FILTER_LIGHT 0
 #endif
 #if OP_FILTER_LIGHT
 #define OP_FORM_POWER_ 2.2
@@ -445,13 +441,29 @@ vec4 op_form_weights_(vec2 f, vec2 px)
     return numbers ? v : vec4(0.0);
 }
 
-#if OP_FORM_STOCK
-/* A face no material stands on, under a filter without t. The texels that are on
- * are summed by the filter's weights as the texture holds them; then the sum
- * takes fog and light and is bounded, the order of the engine's own filtered
- * stages (OP_FORM_LATE_; a sum in another light takes texels that have both).
- * Where the weights leave no sum, the pixel takes the texel that is on nearest
- * to the one under it, the first among equals. */
+#if OP_FORM_IN_PLACE_
+/* psx_filter_mix.glsl. Where the weights leave no sum, all of it goes to one tap:
+ * of those that count and have a weight, a bilinear one or the filter's, the one
+ * nearest to the tap under the pixel, the first among equals. */
+vec4 op_form_mix_(vec4 w, vec4 on, vec2 f)
+{
+    const vec4 v = op_form_weights_(f, op_form_px_) * on;
+    if (op_form_sane_(v.x + v.y + v.z + v.w, abs(v.x) + abs(v.y) + abs(v.z) + abs(v.w))) return v;
+    const ivec2 u = op_form_under_(f);
+    int best = 99, pick = 0;
+    for (int i = 0; i < 4; i++) {
+        const int d = 4 * (((i & 1) ^ u.x) + ((i >> 1) ^ u.y)) + i;
+        if ((w[i] > 0.0 || v[i] != 0.0) && d < best) { best = d; pick = i; }
+    }
+    return vec4(equal(ivec4(0, 1, 2, 3), ivec4(pick)));
+}
+#elif OP_FORM_STOCK
+/* A face no material stands on, under a filter without t that does not draw in
+ * place (psx_filter_mix.glsl): in a stage of the engine one that sums its texels as
+ * light, in a module of a material's header any. The texels that are on take fog
+ * and light first, and the filter's weights sum them. Where the weights leave no
+ * sum, the pixel takes the texel that is on nearest to the one under it, the first
+ * among equals. */
 vec4 op_form_runs_(bool filt, uint counts, vec2 f, vec2 px, int near, bool past, bool blended, bool cover, out float cov)
 {
     cov = 1.0;
@@ -493,11 +505,7 @@ vec4 op_form_runs_(bool filt, uint counts, vec2 f, vec2 px, int near, bool past,
 #endif
     vec4 sum = vec4(0.0);
     vec3 sum2 = vec3(0.0), c, c2;
-#if OP_FORM_LATE_
-#define OP_M_(i, x, y) c = op_form_texel_(e[i], c2); sum += vec4(c, 1.0) * v[i]; sum2 += c2 * v[i];
-#else
 #define OP_M_(i, x, y) op_form_rows_(e[i], c, c2); sum += vec4(op_form_lin_(c), 1.0) * v[i]; sum2 += op_form_lin_(c2) * v[i];
-#endif
     OP_FORM_EACH_(OP_M_)
 #undef OP_M_
     const float ws = set ? q.w1 : q.w0;
@@ -509,11 +517,7 @@ vec4 op_form_runs_(bool filt, uint counts, vec2 f, vec2 px, int near, bool past,
 #endif
     c = op_form_out_(sum.rgb);
     c2 = op_form_out_(sum2);
-#if OP_FORM_LATE_
-    c = op_form_shade_(c, c2);
-#else
     c = OP_TAP_UNFADE(op_form_join_(c, c2));
-#endif
     if (own) {              /* the texel under the pixel by itself, each row bounded */
         op_form_rows_(en, c, c2);
         op_form_band_(c, c2);

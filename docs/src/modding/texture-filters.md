@@ -336,10 +336,19 @@ games. 60 pictures a second leave 16.7 ms.
 With the power profile at balanced, the dearest of the four takes 20.1 ms,
 still over.
 
-The small example filters on the same machine at balanced, in the first
-minutes, at one of the dear places in Spyro 1: `sharp-bilinear` 11.3 ms,
-`n64-three-point` 10.7, the built-in bilinear 8.8, nearest 7.1. The graphics
-chip ran at a third of its highest clock there.
+A filter with `sees = "nothing"` costs far less: the engine draws with its own
+bilinear and takes only the weights from you. The same machine at balanced, in
+the first minutes, at a dear place in Spyro 1 and at the start of a level in
+Spyro 3, the graphics chip at a third of its highest clock:
+
+| filter | Spyro 1 | Spyro 3 |
+|---|---|---|
+| built-in bilinear | 9.1 ms | 8.0 ms |
+| `filter-example`, the same picture | 9.5 ms | 8.3 ms |
+| `n64-three-point` | 9.5 ms | 8.3 ms |
+| `sharp-bilinear` | 9.9 ms | 8.8 ms |
+
+That holds with `sum = "plain"`, and where no mod's material covers the surface.
 
 On a character a material counts less, since it covers less of the picture.
 One of the heaviest skins there is, at balanced: about 10 ms in play with

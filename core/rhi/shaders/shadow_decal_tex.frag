@@ -98,7 +98,8 @@ uint sample_word(int u, int v)
 #define OP_FS_CLUT_X clut_x()
 #define OP_FS_CLUT_Y clut_y()
 #include "psx_tap_form_stage.glsl"
-#else
+#endif
+#if !defined(OP_FILTER_FORM) || OP_FORM_IN_PLACE_
 #undef OP_SF_LIT
 #define OP_SF_LIT(rgb, sf, col) rgb     /* no fog band */
 #endif

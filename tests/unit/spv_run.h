@@ -18,6 +18,7 @@
 
 #define SR_MEM (1u << 20)      /* numbers of all variables */
 #define SR_STEPS 5000000u      /* instructions of one run  */
+#define SR_OPEN 1200u          /* elements of an array whose length the module leaves open */
 
 typedef struct { uint32_t at, n; uint32_t* v; } sr_id_t;   /* a definition's word; numbers of its type or value */
 
@@ -30,6 +31,7 @@ struct spv_run {
     uint32_t* mem;
     const char* stop;      /* why the run ended early, NULL when it did not */
     int      killed;       /* it ended in a discard */
+    uint32_t reads;        /* reads of images, a gather one */
     int      ulp;          /* how far each quotient lies from the exact one, in units in the last place */
     uint32_t (*texel)(spv_run_t* r, int32_t x, int32_t y);   /* a word of the images of whole numbers, NULL for none */
 };
@@ -59,7 +61,7 @@ static uint32_t sr_member(spv_run_t* r, uint32_t type, uint32_t k, uint32_t* ski
         for (uint32_t j = 0; j < k; j++) *skip += r->id[t[2 + j]].n;
         return t[2 + k];
     }
-    const uint32_t count = op == 28 ? sr_v(r, t[3])[0] : op == 23 || op == 24 ? t[3] : 0;
+    const uint32_t count = op == 28 ? sr_v(r, t[3])[0] : op == 29 ? SR_OPEN : op == 23 || op == 24 ? t[3] : 0;
     if (k >= count) { sr_stop(r, "an index past the end"); return 0; }
     *skip = k * r->id[t[2]].n;
     return t[2];
@@ -257,11 +259,17 @@ static void sr_vectors(const spv_run_t* r, const uint32_t* w, uint32_t* v) {
     for (uint32_t k = 0; k < n; k++) v[k] = op == 142 ? sr_u(sr_f(a[k]) * sr_f(b[0])) : sr_dot(&a[k], n, b, of);   /* by a number, a matrix by a vector, a dot product */
 }
 
+/** @brief The cross product of two vectors of three numbers. */
+static void sr_cross(const uint32_t* a, const uint32_t* b, uint32_t* v) {
+    for (uint32_t k = 0; k < 3; k++) v[k] = sr_u(sr_f(a[(k + 1) % 3]) * sr_f(b[(k + 2) % 3]) - sr_f(a[(k + 2) % 3]) * sr_f(b[(k + 1) % 3]));
+}
+
 /** @brief Work out an instruction number by number. */
 static void sr_numbers(spv_run_t* r, const uint32_t* w, uint32_t* v) {
     const uint32_t op = w[0] & 0xFFFFu, wc = w[0] >> 16, first = op == 12 ? 5 : 3;
     const uint32_t *a = sr_v(r, w[first]), *b = wc > first + 1 ? sr_v(r, w[first + 1]) : a, *c = wc > first + 2 ? sr_v(r, w[first + 2]) : a;
     if (op == 12 && (w[4] == 66 || w[4] == 67)) { v[0] = sr_u(sr_length(a, w[4] == 67 ? b : NULL, r->id[w[first]].n)); return; }
+    if (op == 12 && w[4] == 68) { sr_cross(a, b, v); return; }
     const uint32_t one = op == 169 && r->id[w[3]].n == 1;   /* one condition for whole values */
     const uint32_t all = op == 202 || op == 203;            /* one place for all fields */
     for (uint32_t k = 0; k < r->id[w[2]].n; k++) v[k] = op == 12 ? sr_ext(r, w[4], a[k], b[k], c[k]) : sr_number(r, op, a[one ? 0 : k], b[all ? 0 : k], c[all ? 0 : k]);
@@ -271,7 +279,18 @@ static void sr_numbers(spv_run_t* r, const uint32_t* w, uint32_t* v) {
 static void sr_fetch(spv_run_t* r, const uint32_t* w, uint32_t* v) {
     const uint32_t* at = sr_v(r, w[4]);
     memset(v, 0, r->id[w[2]].n * 4u);
+    r->reads++;
     if (r->texel && (*sr_def(r, sr_def(r, w[1])[2]) & 0xFFFFu) == 21) v[0] = r->texel(r, (int32_t)at[0], (int32_t)at[1]);
+}
+
+/** @brief Read the four words round a place of an image of whole numbers of 1024 by 1024, a coordinate past it held to its edge. */
+static void sr_gather(spv_run_t* r, const uint32_t* w, uint32_t* v) {
+    static const int k_x[] = { 0, 1, 1, 0 }, k_y[] = { 1, 1, 0, 0 };
+    const uint32_t* at = sr_v(r, w[4]);
+    r->reads++;
+    const float x = floorf(sr_f(at[0]) * 1024.0f - 0.5f), y = floorf(sr_f(at[1]) * 1024.0f - 0.5f);
+    for (int k = 0; k < 4; k++)
+        v[k] = r->texel ? r->texel(r, (int32_t)fminf(fmaxf(x + (float)k_x[k], 0.0f), 1023.0f), (int32_t)fminf(fmaxf(y + (float)k_y[k], 0.0f), 1023.0f)) : 0;
 }
 
 /** @brief Run one instruction that is no branch and no call.
@@ -286,6 +305,7 @@ static void sr_plain(spv_run_t* r, const uint32_t* w, uint32_t* v, uint32_t from
     case 44: case 79: case 80: sr_construct(r, w, v); break;
     case 81: case 82: sr_fixed(r, w, v); break;
     case 95: sr_fetch(r, w, v); break;
+    case 96: sr_gather(r, w, v); break;
     case 142: case 145: case 148: case 154: case 155: sr_vectors(r, w, v); break;
     case 245:
         for (uint32_t k = 3; k + 1 < w[0] >> 16; k += 2)
@@ -348,7 +368,7 @@ static void sr_function(spv_run_t* r, uint32_t fn, const uint32_t* call, uint32_
 /** @brief Return the place in the memory of the global variable with a debug name, or -1. */
 static long sr_global(const spv_run_t* r, const char* name) {
     for (size_t i = 5; i < r->n; i += r->w[i] >> 16)
-        if ((r->w[i] & 0xFFFFu) == 5 && strcmp((const char*)&r->w[i + 2], name) == 0 && (*sr_def(r, r->w[i + 1]) & 0xFFFFu) == 59) return (long)sr_v(r, r->w[i + 1])[0];
+        if ((r->w[i] & 0xFFFFu) == 5 && strcmp((const char*)&r->w[i + 2], name) == 0 && (*sr_def(r, r->w[i + 1]) & 0xFFFFu) == 59 && sr_v(r, r->w[i + 1])) return (long)sr_v(r, r->w[i + 1])[0];
     return -1;
 }
 
@@ -360,6 +380,7 @@ static void sr_type(spv_run_t* r, const uint32_t* w, uint32_t at) {
     case 20: case 21: case 22: case 32: d->n = 1; break;
     case 23: case 24: d->n = r->id[w[2]].n * w[3]; break;
     case 28: d->n = r->id[w[2]].n * sr_v(r, w[3])[0]; break;
+    case 29: d->n = r->id[w[2]].n * SR_OPEN; break;
     case 30: for (uint32_t k = 2; k < w[0] >> 16; k++) d->n += r->id[w[k]].n; break;
     default: break;
     }

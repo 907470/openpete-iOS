@@ -173,6 +173,7 @@ vec4 ter_decode555(uint p)
 #define OP_FILTER_DECODE ter_decode555
 #define OP_FILTER_VRAM u_vram
 #include "psx_filter.glsl"
+#include "psx_filter_mix.glsl"
 
 /* The tile bound vTexBlock carries: lo the page-relative origin of the
  * 32-texel block holding the face's unscrolled tile; ring 0 for an
@@ -1091,7 +1092,11 @@ float ter_one_counts(uint e, int stp)
  * not read by itself, else the nearest texel's. The nearest texel, when it is a tap, weighs about a quarter or more, so the
  * weights sum to 0 only where it is not one; the colour is then its own. A
  * gather repeats the image's last column where a tap lies past it, and the
- * stock path's fetch does not, so a quad that reaches past it is fetched. */
+ * stock path's fetch does not, so a quad that reaches past it is fetched.
+ *
+ * The weights of a mod's filter in place (psx_filter_mix.glsl) stand in the sum
+ * alone: class, coverage and which taps count stay the bilinear ones'. A face
+ * without a bound has its nearest texel alone, and the filter is not asked. */
 vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool lad, int lrow,
                    float lfrac, bool blended)
 {
@@ -1141,10 +1146,23 @@ vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool l
         w *= vec4(ter_one_counts(a.x, stp), ter_one_counts(a.y, stp), ter_one_counts(a.z, stp), ter_one_counts(a.w, stp));
         alpha = 1.0 - 0.5 * float((en >> 15) & 1u);
     }
+#if OP_FORM_IN_PLACE_
+    const bool alone = !(w.x + w.y + w.z + w.w > 0.0);
+    if (o.art && !alone) {
+        const int cl = blended ? int(cover ? alpha < 0.0 : alpha == 0.5) : -1;
+        w = op_form_mix_(w, vec4(ter_one_counts(a.x, cl), ter_one_counts(a.y, cl), ter_one_counts(a.z, cl), ter_one_counts(a.w, cl)), fract(o.q));
+    }
+#endif
     const float ws = w.x + w.y + w.z + w.w;
     vec3 c = (ter_one_colour(a.x, lf) * w.x + ter_one_colour(a.y, lf) * w.y + ter_one_colour(a.z, lf) * w.z
               + ter_one_colour(a.w, lf) * w.w) / ws;
+#if OP_FORM_IN_PLACE_
+    /* Not bounded here: under a negative weight the sum can pass 1, and light
+     * under 1 brings it back. ter_stock_shade bounds the lit colour. */
+    if (alone) c = ter_one_colour(en, lf);
+#else
     c = ws > 0.0 ? clamp(c, 0.0, 1.0) : ter_one_colour(en, lf);
+#endif
     return vec4(c, alpha);
 }
 #endif

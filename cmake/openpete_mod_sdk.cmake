@@ -73,6 +73,7 @@ set(OPENPETE_MOD_SDK_SHADERS
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_run.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_filter_counts_n.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_filter_mix.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_ground.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_scene.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_stage.glsl

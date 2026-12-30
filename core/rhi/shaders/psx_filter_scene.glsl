@@ -48,6 +48,7 @@
 /* The coverage of a blended fragment; the terrain's own switch stays off. */
 #define OP_TER_COVER_OFF
 #include "terrain_cover.glsl"
+#include "psx_filter_mix.glsl"
 
 /* The draw's texture page and CLUT origins and its texel depth. */
 #ifndef OP_SF_PAGE
@@ -183,6 +184,9 @@ vec4 op_sf_counts(ivec2 t, int near)
 #ifdef OP_FILTER_FORM
 vec2 op_sf_f_;      /* op_sf_taps' place between the four, for a mod's filter to weigh the same taps by */
 #endif
+#if OP_FORM_IN_PLACE_
+vec4 op_sf_k_;      /* 1 for each of op_sf_taps' four that the bound keeps */
+#endif
 vec4 op_sf_taps(vec2 uv, ivec2 ti, out ivec2 t, out int near)
 {
     const vec2 q = uv - 0.5, f = fract(q);
@@ -194,7 +198,12 @@ vec4 op_sf_taps(vec2 uv, ivec2 ti, out ivec2 t, out int near)
     near = d.x + 2 * d.y;
     OP_SF_WRAP(t);
     const vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+#if OP_FORM_IN_PLACE_
+    op_sf_k_ = OP_SCENE_FILTER != OP_SF_FREE ? op_sf_counts(t, near) : vec4(1.0);
+    return w * op_sf_k_;
+#else
     return OP_SCENE_FILTER != OP_SF_FREE ? w * op_sf_counts(t, near) : w;
+#endif
 }
 
 /* The CLUT entries of the four taps in row r0 (e0) and in the row dr from it
@@ -237,7 +246,10 @@ vec3 op_sf_sum(uvec4 e, vec4 w)
  * row's stands. A face on the per-pixel ladder (op_sf_lad), which is never in
  * that band, reads the ladder row and, at a fraction above 0, the next one
  * the same way, and c is the two mixed by the fraction. The weights come
- * first, so that the bound's edge functions are dead before the texel reads. */
+ * first, so that the bound's edge functions are dead before the texel reads. The
+ * weights of a mod's filter in place (psx_filter_mix.glsl) stand in the sum alone:
+ * class, coverage and which taps count stay the bilinear ones'. Under a negative
+ * weight c and c2 can lie outside 0 to 1; the stage bounds the lit colour. */
 OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
 {
     OpSceneTexel o;
@@ -280,7 +292,16 @@ OpSceneTexel op_sf_shade(vec2 uv, ivec2 ti, float alpha)
         w *= vec4(notEqual(e0, uvec4(0u)));
         if (OP_SCENE_BLEND != 0) w *= vec4(equal(e0 >> 15, uvec4(en >> 15)));
     }
-#ifdef OP_SF_WALK
+#if OP_FORM_IN_PLACE_
+    if (w.x + w.y + w.z + w.w > 0.0) {
+        vec4 on = op_sf_k_ * vec4(notEqual(e0, uvec4(0u)));
+        if (OP_SCENE_BLEND != 0) on *= vec4(equal(e0 >> 15, uvec4(a == 0.5 ? 1u : 0u)));
+        w = op_form_mix_(w, on, op_sf_f_);
+        w /= w.x + w.y + w.z + w.w;
+    } else {
+        w = vec4(equal(ivec4(0, 1, 2, 3), ivec4(near)));
+    }
+#elif defined(OP_SF_WALK)
     /* The nearest texel counts for nothing there, and no other tap may be left. */
     const float sum = w.x + w.y + w.z + w.w;
     w = sum > 0.0 ? w / sum : vec4(equal(ivec4(0, 1, 2, 3), ivec4(near)));
@@ -329,9 +350,14 @@ vec4 op_sf_paint(vec2 uv, ivec2 ti, float alpha)
 
 /* What a stage calls: OP_SF_QUAD(uv) ahead of every discard, OP_SF_TEXEL for the
  * filtered texel, and OP_SF_LIT for its colour where rgb is the one after fog and
- * modulation. With a mod's filter psx_tap_form_stage.glsl defines the three. */
-#ifndef OP_FILTER_FORM
+ * modulation. With a mod's filter that does not draw in place (psx_filter_mix.glsl)
+ * psx_tap_form_stage.glsl defines the three. */
+#if OP_FORM_IN_PLACE_
+#define OP_SF_QUAD(uv) op_form_px_init_(uv)
+#elif !defined(OP_FILTER_FORM)
 #define OP_SF_QUAD(uv)
+#endif
+#if OP_FORM_IN_PLACE_ || !defined(OP_FILTER_FORM)
 #define OP_SF_TEXEL(uv, ti, alpha) op_sf_shade(uv, ti, alpha)
 #define OP_SF_LIT(rgb, sf, col) op_sf_band(rgb, sf.c2, col)
 #endif

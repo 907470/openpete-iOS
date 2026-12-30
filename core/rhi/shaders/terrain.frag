@@ -6,7 +6,10 @@
 #if !OP_FORM_STOCK
 #error "a stage of the engine draws no material: OP_FORM_STOCK is 1"
 #endif
+#include "psx_filter_mix.glsl"
+#if !OP_FORM_IN_PLACE_
 #define OP_TER_COVER_APART 1
+#endif
 #define OP_TAP_MAX 5
 #define OP_TAP_FADE(c) (c)
 #define OP_TAP_UNFADE(c) (c)
@@ -25,6 +28,11 @@ layout(location = 0) out vec4 outColor;
 /* The colour of a face without a filter. */
 vec4 op_tap_base_() { return ter_stock_shade(); }
 #include "psx_tap_form.glsl"
+#define TER_FORM_QUAD() op_form_px_init_(vUV / vQ)
+#if OP_FORM_IN_PLACE_
+/* ter_one_shade draws with the filter (psx_filter_mix.glsl). */
+#define TER_FORM_SHADE() ter_stock_shade()
+#else
 #include "psx_tap_form_ground.glsl"
 
 /* ter_stock_shade with the filter of the mod. */
@@ -35,8 +43,8 @@ vec4 ter_form_shade()
     if (TER_COVER) c = ((vMat.x >> 21) & 3u) == 1u ? vec4(c.rgb, c.a * cov) : vec4(c.rgb * cov, c.a);
     return c;
 }
-#define TER_FORM_QUAD() op_form_px_init_(vUV / vQ)
 #define TER_FORM_SHADE() ter_form_shade()
+#endif
 #else
 #define TER_FORM_QUAD()
 #define TER_FORM_SHADE() ter_stock_shade()
