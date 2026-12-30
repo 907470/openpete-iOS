@@ -2994,8 +2994,7 @@ set(_corner_spv)
 foreach(_stage vert frag)
     set(_spv ${CMAKE_CURRENT_BINARY_DIR}/texel_corner.${_stage}.spv)
     add_custom_command(OUTPUT ${_spv}
-        COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.3
-                -I${CMAKE_SOURCE_DIR}/core/rhi/shaders
+        COMMAND ${GLSLANG_VALIDATOR} -V -I${CMAKE_SOURCE_DIR}/core/rhi/shaders
                 ${CMAKE_CURRENT_SOURCE_DIR}/texel_corner.${_stage} -o ${_spv}
         DEPENDS texel_corner.${_stage}
                 ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_texel.glsl
