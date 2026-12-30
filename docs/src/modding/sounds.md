@@ -115,7 +115,8 @@ counts; with an unmodified dump loaded, `verify_bad` is 0.
 ## A mod's own sounds
 
 `assets/sfx/own/<name>.wav` holds sounds played host-side with
-`api->sfx_play(self, "<name>", gain)`. That directory is not scanned for
+`api->sfx_play(self, "<name>", gain)`, from the mod's folder or, when it has no
+such file, from the files its [prepare step](prepare.md) made. That directory is not scanned for
 replacements.
 
 Example: `declarative-example` (one symbolic file among its assets, no

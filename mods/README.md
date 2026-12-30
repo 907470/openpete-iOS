@@ -11,9 +11,9 @@ Mods are native programs. A mod's C compiles into the game process and
 runs with its privileges; there is no sandbox and no signing. Install
 only mods you trust. A mod with no `src/` directory never loads code.
 
-Mods must not ship data derived from a Spyro disc. Ship a generator that
-derives the assets from the player's own disc; `recolored-artisans`
-(source tree only) shows the pattern.
+Mods must not ship data derived from a Spyro disc. A mod makes such files
+from the player's own disc in its prepare step
+(`docs/src/modding/prepare.md`).
 
 ## Documentation
 

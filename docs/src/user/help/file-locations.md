@@ -2,7 +2,8 @@
 
 `openpete --config-report`<!-- id: flag:--config-report --> prints
 the config files, the save target and the `cards`, `states`, `logs`,
-`library`, `mods`, `assets`, `bk2`, `screenshots` and `bugreports` folders as
+`library`, `mods`, `assets`, `bk2`, `screenshots`, `bugreports` and `prepared`
+folders as
 this install resolves them, then exits. `cache` lies beside `logs`.
 
 ## What OpenPete writes
@@ -19,6 +20,7 @@ this install resolves them, then exits. `cache` lies beside `logs`.
 | `cache/` | the graphics pipeline cache and the game page's pictures, one folder per game; safe to delete, rebuilt on the next start |
 | `library/` | your ingested disc image and the game code compiled from it |
 | `mods/` | installed mods ([Mods](../customizing/mods.md)) |
+| `prepared/` | files that [mods made from your disc](../customizing/mods.md#files-made-from-your-disc), one folder per mod and game; safe to delete while no game runs, made again on the next start with the mod |
 | `assets/` | your texture, music and sound packs |
 | `bk2/` | [input recordings](glossary.md#input-recording) |
 | `screenshots/` | PNGs saved with ++f12++ |
@@ -38,7 +40,7 @@ program's folder is not writable, per-user is used and the log says so.
 
     ```
     openpete.toml  gamecontrollerdb.txt  openpete-devui.ini  update-check.toml
-    cards\  states\  logs\  cache\  library\  mods\  assets\  bk2\  screenshots\  bugreports\
+    cards\  states\  logs\  cache\  library\  mods\  prepared\  assets\  bk2\  screenshots\  bugreports\
     ```
 
     Two per-user files are also read in this layout, and nothing writes
@@ -52,7 +54,7 @@ program's folder is not writable, per-user is used and the log says so.
     %APPDATA%\openpete\                     openpete.toml, gamecontrollerdb.txt
     %LOCALAPPDATA%\openpete\               openpete-devui.ini, update-check.toml
     %LOCALAPPDATA%\openpete\cards\  states\  logs\  cache\
-    %LOCALAPPDATA%\openpete\library\  mods\  assets\  bk2\  screenshots\  bugreports\
+    %LOCALAPPDATA%\openpete\library\  mods\  prepared\  assets\  bk2\  screenshots\  bugreports\
     ```
 
 === "Linux AppImage"
@@ -62,7 +64,7 @@ program's folder is not writable, per-user is used and the log says so.
     ```
     ~/.config/openpete/         openpete.toml, gamecontrollerdb.txt
     ~/.local/state/openpete/    openpete-devui.ini, update-check.toml, cards/  states/  logs/  cache/
-    ~/.local/share/openpete/    library/  mods/  assets/  bk2/  screenshots/  bugreports/
+    ~/.local/share/openpete/    library/  mods/  prepared/  assets/  bk2/  screenshots/  bugreports/
     ```
 
     `$XDG_CONFIG_HOME`, `$XDG_STATE_HOME` and `$XDG_DATA_HOME` replace the
@@ -71,8 +73,8 @@ program's folder is not writable, per-user is used and the log says so.
 === "Linux tar.xz"
 
     Per-user is the default, with the same folders as the AppImage. A
-    `library/`, `mods/`, `assets/`, `bk2/`, `screenshots/` or `bugreports/` folder that
-    already exists next to the program, and is writable, is used in place
+    `library/`, `mods/`, `prepared/`, `assets/`, `bk2/`, `screenshots/` or
+    `bugreports/` folder that already exists next to the program, and is writable, is used in place
     of the per-user one.
 
     With `portable = true` in the `openpete.toml` next to the program,

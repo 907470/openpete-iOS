@@ -152,7 +152,9 @@ Rows declare the mod's settings. The engine renders them in the M
 overlay's Mods tab as checkboxes, sliders, inputs, and combo boxes,
 grouped and tooltipped. Apply writes the edit into `config.toml` with
 comments preserved and reloads the mod at the next tick boundary, so the
-entry point re-reads the values through `api->config_*`. A mod shipped as
+entry point re-reads the values through `api->config_*`. An edit to a key that
+[`[prepare]`](#prepare) lists waits until the files for it are made
+([Settings that take part](prepare.md#settings-that-take-part)). A mod shipped as
 a prebuilt object without `src/` is reloaded the same way.
 
 ``` toml
@@ -204,19 +206,9 @@ The texture filters a mod brings and the kinds of surface that take them:
 
 ### `[prepare]`
 
-A mod whose sources export `openpete_mod_prepare` (`openpete_mod_prepare.h`)
-turns the player's disc into files once, when the game starts or the mod is
-switched on, and reads
-them through [`api->prepared_dir`](reference/api.md#api-prepared_dir) at
-entry. The block names what that step reads; a call for anything it does
-not name is refused and fails the step. The files are made again when one
-of the named inputs changes. In a running game the step works beside it: a mod
-that is switched on enters when its files are there, and a `config` key changed
-in the Mods tab is saved and takes effect when the files for its new value are.
-Until then, and when the step fails, the running mod keeps its settings and its
-files; a notice on the screen says when a setting was not saved. A block without the export, the export
-without the block, a key that is not in the example below, or a block in a
-manifest whose `api` is below 14 disables the mod.
+The block belongs to a mod whose sources export `openpete_mod_prepare`, a step
+that turns the player's disc into files before the mod runs. It names what the
+step reads. [Prepare step](prepare.md) describes the step, with an example.
 
 ``` toml
 [prepare]
@@ -228,55 +220,41 @@ required = true                        # false: the mod also enters when the ste
 verify   = false                       # true: check the files' contents at every start
 ```
 
-A name in `discs` is the running game or stands in `requires_games` or
-`optional_games`. The list replaces the default, so a step that also reads the
-running game's disc names that game too. Only `.c` files directly in `src/` are
-compiled.
+Every key is optional, and an empty block is enough. A block without the
+export, the export without the block, a key that is not in this list, a value of
+the wrong type, or a block in a manifest whose `api` is below 14 disables the
+mod.
 
-`files` replaces the default too: with `files = ["data/*.png"]` an edit to a
-source no longer makes the files again. Keep `"src/**"` in the list; the log
-warns when a compiled source matches no pattern. `*` and `?` stand for part of
-one name, `**` for any number of folders.
+`files`, `config` and `discs` are the step's inputs: the files are
+[made again](prepare.md#when-the-files-are-made-again) when one of them changes,
+and a call of the step for anything else is refused and fails it.
+
+**`files`.** The list replaces the default: with `files = ["data/*.png"]` an
+edit to a source no longer makes the files again. The log warns when a compiled
+source matches no pattern. `*` and `?` stand for part of one name, `**` for any
+number of folders. `files = ["**"]` takes in `config.toml` and `mod.toml`, so
+that a change of any setting makes the files again.
 
 No pattern matches a name that starts with a dot or ends in `~`, which editors
 use for files of their own (a name that ends in `.c` is matched all the same),
-or a file more than 16 folders deep. `api->file_read` refuses such a path, and a
-pattern that spells one fails the step. `files = ["**"]` takes in `config.toml` and
-`mod.toml`, so that a change of any setting makes the files again.
+or a file more than 16 folders deep. `file_read` refuses such a path, and a
+pattern that spells one fails the step.
 
-A mod whose step failed stays off for the session, with every mod that
-depends on it, and its row in the Mods tab says why. When the step runs next
-depends on how it ended:
+**`discs`.** Each name is the running game or stands in `requires_games` or
+`optional_games`. The list replaces the default, so a step that also reads the
+running game's disc names that game too.
 
-| The step | It runs again |
-| --- | --- |
-| returned `OPENPETE_MOD_PREPARE_FAILED`, or made a call the manifest does not allow | once an input or the openpete version changes |
-| returned `OPENPETE_MOD_PREPARE_RETRY`, or could not read or write a file | at the next start, or when the mod is switched on |
-| was skipped by the player, or the game was closed or Windows shut down while it ran | at the next start, or when the mod is switched on |
-| ended the game: it crashed, or the game was ended by force while it ran | once an input or the openpete version changes |
+**`required`.** A mod whose [step failed](prepare.md#when-the-step-fails) stays
+off, with every mod that depends on it, and its row in the Mods tab says why.
+With `required = false` it enters without files, whatever kept the step from
+making them, and [`prepared_dir`](reference/api.md#api-prepared_dir) returns
+NULL. Switching the mod off and on in the Mods tab runs the step again.
 
-A mod that stays off can also be switched on in the Mods tab, which runs the
-step again whatever the reason was.
-
-With `required = false` the mod enters without files whatever kept the step
-from making them, and `prepared_dir` returns NULL. Its row in the Mods tab says
-why. Switching it off and on there runs the step again. A setting whose step
-fails is not saved while the mod has its files. A mod that runs without files takes every setting.
-
-What the step writes under `assets/` and `shaders/` is found as if it lay in the
-mod's folder: textures, sounds, tracks, level data, the shaders of
-`shader_register`, `[[material]]` and `[[filter]]`, and what those include.
-`[[level]]` files are not. A file of the same path in the mod's folder is used in
-place of a made one, for an asset in `assets/<game>/` first and then in
-`assets/`, and the load logs a line that names both. With the block, both
-of those directories are searched; without it, `assets/` is searched only when there is no
-`assets/<game>/`. A file under any other path the mod opens itself, below
-`prepared_dir`.
-
-The step has 2 seconds to return once `api->cancelled` says 1, which happens
-when the player skips it or quits. It returns `OPENPETE_MOD_PREPARE_RETRY` then;
-the engine ignores the value. A step that takes longer is given up: its
-next call does not return.
+**Assets.** With the block, a mod's assets are looked for in `assets/<game>/`,
+then in `assets/`, then among the made files. Without it, `assets/` is searched
+only when there is no `assets/<game>/`. A shader and what it includes are looked
+for in the mod's folder, then among the made files. `[[level]]` files are read
+from the mod's folder alone.
 
 ## config.toml
 

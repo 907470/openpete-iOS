@@ -29,8 +29,9 @@ names and addresses are generated from it, so a name in
 - Two tiers, freely mixed: declarative (manifest + files, no ABI) and code
   (`src/*.c` compiled on the player's machine at boot against `sdk/`).
 - A mod must not ship disc-derived bytes (models, textures, sounds, WADs,
-  overlays, patches whose plaintext is game data). Ship a generator that
-  writes them into `assets/` from the player's own disc.
+  overlays, patches whose plaintext is game data). Make them from the player's
+  own disc in a prepare step (`openpete_mod_prepare.h`, `[prepare]` in
+  `mod.toml`).
 
 ## 2. Layout and enabling
 

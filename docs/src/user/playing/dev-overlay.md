@@ -266,8 +266,8 @@ first custom level in name order <!-- id: knob:custom_level -->. See
 
 ### Files a mod makes
 
-A mod can make files from your own disc, once for each game. While it does,
-its row has a bar and a **Cancel** button in place of the checkbox. The game
+A mod can make files from your own disc, such as models or sounds, once for
+each game. While it does, its row reads **Making files** and has a bar and a **Cancel** button in place of the checkbox. The game
 goes on. The mod is switched on, or its changed setting is saved, when the
 files are ready. When they cannot be made, the row says why.
 

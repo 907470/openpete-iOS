@@ -67,7 +67,7 @@ that uses an id below 100 keeps its default too, unless its contract file
 declares that id. In a vertex stage the engine sets 0, 1 and 6.
 
 To ship without source, place `<path>.spv` where no source sits beside
-it (a source that the mod's [prepare step](manifest.md#prepare) makes does not
+it (a source that the mod's [prepare step](prepare.md) makes does not
 count), with a `<path>.spv.ihash` sidecar holding the interface hash of the
 SDK it was built against. The module is the one the engine built from the
 source: for `shaders/crt.frag` the file

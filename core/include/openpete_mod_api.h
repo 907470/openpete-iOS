@@ -1100,7 +1100,8 @@ typedef struct openpete_mod_api {
     /**
      * @brief Register a GLSL shader by path relative to the mod directory.
      *
-     * The extension selects the stage (e.g. "shaders/crt.frag"). The
+     * A path the mod's folder does not hold is looked for among the files
+     * the mod's prepare step made (`prepared_dir`). The extension selects the stage (e.g. "shaders/crt.frag"). The
      * engine compiles it to SPIR-V on load (in-process glslang, Vulkan
      * 1.0 dialect), cached by content hash under `.build/shaders/`. A
      * prebuilt `<path>.spv` next to a missing source loads instead if a
@@ -1170,10 +1171,11 @@ typedef struct openpete_mod_api {
                        const void* adpcm_body, uint32_t len,
                        uint16_t pitch);
     /**
-     * @brief Play `assets/sfx/own/<name>.wav` from this mod's directory as
-     *        a host-side one-shot.
+     * @brief Play this mod's `assets/sfx/own/<name>.wav` as a host-side
+     *        one-shot.
      *
-     * Never routed through the SPU, so it is legal from tick and present
+     * The file is the one in the mod's folder, else the one the mod's
+     * prepare step made (`prepared_dir`). Never routed through the SPU, so it is legal from tick and present
      * hooks. A WAV is decoded on its first play and the buffer is then
      * retained for the rest of the session; the cache has no eviction,
      * so a mod that plays many distinct files holds all of them.
@@ -2356,10 +2358,12 @@ typedef struct openpete_mod_api {
      * @brief Return the directory of the files the mod's prepare step wrote.
      *
      * The files are complete when `openpete_mod_entry` runs. The mod reads
-     * them and changes none.
-     * @return An absolute path, valid until the mod is reloaded, or NULL for
-     *         a mod without a `[prepare]` block and for one with
-     *         `required = false` whose step failed.
+     * them and changes none. The engine finds those under `assets/` and
+     * `shaders/` by itself, after the mod's own folder.
+     * @return An absolute path without a slash at the end, in UTF-8, which
+     *         `fopen` takes on every platform, valid until the mod is
+     *         reloaded; or NULL for a mod without a `[prepare]` block and for
+     *         one with `required = false` that runs without files.
      * @since api 14
      */
     const char* (*prepared_dir)(openpete_mod_t* self);
