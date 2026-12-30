@@ -20,11 +20,6 @@ verifying a PSYQ thunk writes what the real PSYQ library writes. The
 PSX oracle names the first divergent tick and region; this names
 the bytes.
 
-The reference module now takes the same single-shot dump
-(`-dump-ram-at-anchor`), and `scripts/check_ram_diff.sh` runs both sides
-and classifies the diff (see `psx-oracle.md`, "Whole-RAM diff at
-an anchor"); the PCSX-Redux path below is the forensic fallback.
-
 Companion to [gte-trace-vs-reference](gte-trace-vs-reference.md), which
 verifies GTE math rather than whole-RAM state.
 

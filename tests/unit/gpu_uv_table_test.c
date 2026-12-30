@@ -2,8 +2,7 @@
  * table of the texel the PSX GPU reads at each pixel of a textured triangle
  * and sprite.
  *
- * The table (data/gpu-uv/uv.texels, written by
- * tools/gpu_blackbox/measure_uv.py) holds triangle cases (T, the vertices in
+ * The table (data/gpu-uv/uv.texels) holds triangle cases (T, the vertices in
  * GP0 order) and sprite cases (S x y w h u v), each followed by runs of drawn
  * pixels with their texel coordinates (R y x n U V; U and V are the first
  * value then the steps between neighbours mod 256, d*r for r equal steps).

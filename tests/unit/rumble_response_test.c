@@ -1,6 +1,5 @@
 /* rumble_response_test - the motor intensity per actuator byte against the
- * measured reference table (data/rumble-response/reference.tsv, written by
- * tools/rumble_response_measure.py).
+ * measured reference table (data/rumble-response/reference.tsv).
  *
  * Every byte of each motor of openpete_rumble_response, the intensity the
  * program ships, is compared with the table bit for bit, as IEEE-754

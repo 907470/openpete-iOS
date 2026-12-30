@@ -83,7 +83,7 @@ the libgte closure); a regeneration repeats them.
 
 `manifest/` holds `psyq.toml`, `psyq_names.toml`, `forced_entries/` (entry
 points the recompiler's scanner misses), `asm_dispatch_targets/`,
-`ram_diff_expect.toml` for `scripts/check_ram_diff.sh`, and two manifests
+`ram_diff_expect.toml`, the RAM that is no gameplay state, and two manifests
 the build compiles into the game's build record when present:
 `gameplay_state_regions.toml` (the oracle's rows, [step 6](#6-running)) and
 `disc_boot_order.toml`, the disc cache loader's boot-order profile,
@@ -232,9 +232,6 @@ one and continues, which enumerates the untranslated surface in one run.
 `scripts/psyq_stub_census.sh <game>` selects the stubs as weak (`W`)
 symbols of the executable, which none is since the stubs compile once as
 strong symbols, so it reports no stub.
-
-`scripts/check_ram_diff.sh <game>` compares whole RAM against the reference emulator at
-an anchor, under the game's oracle golden when it exists.
 
 The oracle gate is per game. `games/<game>/manifest/gameplay_state_regions.toml`
 lists the rows the golden hashes (derived from the link map by

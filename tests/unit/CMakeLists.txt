@@ -243,7 +243,7 @@ add_test(NAME line_quad_test COMMAND line_quad_test)
 
 # gpu_line_table_test - psx_gpu_line_pixels against the measured table of the
 # pixels the PSX GPU draws for every line within 64 px of a start pixel,
-# data/gpu-line/line.pixels (tools/gpu_blackbox/measure_lines.py).
+# data/gpu-line/line.pixels.
 add_executable(gpu_line_table_test gpu_line_table_test.c psx_gpu_line.c)
 set_target_properties(gpu_line_table_test PROPERTIES C_STANDARD 99)
 add_test(NAME gpu_line_table_test COMMAND gpu_line_table_test
@@ -251,7 +251,7 @@ add_test(NAME gpu_line_table_test COMMAND gpu_line_table_test
 
 # gpu_uv_table_test - psx_uv_plane_setup against the measured table of the
 # texel the PSX GPU reads at each pixel of a textured triangle or sprite,
-# data/gpu-uv/uv.texels (tools/gpu_blackbox/measure_uv.py).
+# data/gpu-uv/uv.texels.
 add_executable(gpu_uv_table_test gpu_uv_table_test.c
     ${CMAKE_SOURCE_DIR}/games/common/renderer/psx_uv.c)
 target_include_directories(gpu_uv_table_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common)
@@ -991,8 +991,7 @@ add_test(NAME vibration_test COMMAND vibration_test)
 
 # rumble_response_test - the motor intensity per actuator byte,
 # openpete_rumble_response (a fitted cubic), against the measured table
-# data/rumble-response/ (tools/rumble_response_measure.py), with two
-# known-wrong curves the comparator must reject. SDL-free.
+# data/rumble-response/, with two known-wrong curves the comparator must reject. SDL-free.
 add_executable(rumble_response_test
     rumble_response_test.c
     ${CMAKE_SOURCE_DIR}/core/input/rumble_response.c)
@@ -2870,8 +2869,7 @@ add_test(NAME spual_voice_start_test COMMAND spual_voice_start_test)
 # spu_envelope_test - the SPU level generators of PsyX_SPUEnvelope.cpp (a
 # voice's ADSR envelope, its ENVX, and the volume-register sweeps) against
 # the reference's measured levels, every 44.1 kHz boundary of every case of
-# tests/unit/data/spu-envelope/reference.env (tools/spu_envelope_measure.py),
-# with no case exempt. spu_envelope_test_wrong builds the test with every
+# tests/unit/data/spu-envelope/reference.env, with no case exempt. spu_envelope_test_wrong builds the test with every
 # attack tick off by one, which must report an attack case as mismatching.
 foreach(_spu_env_variant test test_wrong)
     add_executable(spu_envelope_${_spu_env_variant} spu_envelope_test.cpp

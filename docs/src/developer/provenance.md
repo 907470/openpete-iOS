@@ -60,9 +60,10 @@ earlier code that followed it:
 | SPU voice envelope, `third_party/PsyCross/src/audio/PsyX_SPUEnvelope.cpp` | `tests/unit/data/spu-envelope/reference.env` | `tools/spu_envelope_measure.py`, `tools/spu_envelope_probe/` |
 | analog stick response, `core/input/stick_response.c` | `tests/unit/data/stick-response/console.runs` | `tools/stick_response_measure.py` |
 
-Each table's header states the method, the reference's applied head and the
-command that regenerates it byte for byte; a unit test checks the code
-against the table.
+Each table's header states the method and the reference's applied head; a unit
+test checks the code against the table. The measurements were taken on the
+earlier reference, which is not run any more. An instrument named above that is
+not in the tree stands in this repository's commit `d849cd38f`.
 
 Method. The work is split between two parties.
 

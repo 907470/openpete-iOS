@@ -1,14 +1,12 @@
-# The texel the reference GPU reads at each pixel of a textured triangle or sprite: a measurement,
-# not a derivation. Taken by tools/gpu_blackbox/measure_uv.py: a PS-EXE (tools/gpu_blackbox/probe.c)
-# booted in the oracle reference test binary (build
+# The texel the earlier reference's GPU reads at each pixel of a textured triangle or sprite: a measurement,
+# not a derivation. Taken once, by a PS-EXE
+# booted in that reference's test binary (build
 # 3b91a21ba3e2559d67f743cd062f4d38e515de63), software GPU renderer, uploads two 15-bit texture pages whose
 # texels encode their own (u, v), draws each case on both (GP0 0x25 raw-texture opaque triangle, or
 # GP0 0x65 raw-texture sprite after GP0 0xE1; texture window none, drawing area (0, 0)-(1023, 511),
 # offset 0, no dither) and reads VRAM back (GP0 0xC0); main RAM is dumped at the end (reference -ram-dump-at).
-# Re-measure these cases and compare (openpete checkout root, a few minutes):
-#   tools/gpu_blackbox/measure_uv.py WORKDIR --verify tests/unit/data/gpu-uv/uv.texels
-# Regenerate from a new census: tools/gpu_blackbox/measure_uv.py WORKDIR --census <logs> (the logs'
-# [uvc] lines: each textured 2D triangle fed to the texel selection in ui_sprite.c, as source, draw-mode
+# The programs that took it: docs/src/developer/provenance.md. Its cases come from a census (the
+# [uvc] lines of openpete's log: each textured 2D triangle fed to the texel selection in ui_sprite.c, as source, draw-mode
 # bits 11-13, texture window word, vertex 0's u v, vertices 1 and 2 relative to vertex 0 with u v, @vertex 0).
 # Cases: 14285 census triangles and 127 census sprites (the textured 2D the three games fed over their
 # attract demos and menu, inventory, dialogue, atlas, guidebook and credits movies, moved to near (32, 16)
