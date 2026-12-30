@@ -1000,6 +1000,9 @@ void mark_take(const std::string& dir, const std::string& name) {
 }
 
 /** @brief Delete what no process needs; the caller holds the exclusive lock.
+ *
+ * Windows deletes no object copy that is loaded, and one stays loaded until
+ * its process ends: a copy that stays is no fault, and a later clean takes it.
  * @param dir The mod and game's directory.
  * @param keep The key16 this process needs, kept beside the last ones used; NULL deletes everything. */
 void clean(const std::string& dir, const char* keep) {
@@ -1012,14 +1015,16 @@ void clean(const std::string& dir, const char* keep) {
     if (keep) kept.insert(keep);
     for (const Gen& gen : c.usable)
         if (!kept.count(gen.key16)) c.generations.push_back(gen.name);
-    size_t left = 0;
+    size_t left = 0, copies = 0;
     for (const std::string& name : c.generations) {
         if (keep) mark_take(dir, name);
         left += gen_delete(dir + "/" + name) ? 0 : 1;
     }
     for (const auto& [key16, name] : c.failures)
         if (!kept.count(key16)) c.trash.push_back(name);
-    for (const std::string& name : c.trash) left += op_remove_tree((dir + "/" + name).c_str()) == 0 ? 0 : 1;
+    for (const std::string& name : c.trash)
+        if (op_remove_tree((dir + "/" + name).c_str()) != 0) ++(object_parse(name) ? copies : left);
+    if (copies) OPL_INFO_F("mods", "%s: %zu copies of the mod's code are loaded and stay until a later start with the mod", dir.c_str(), copies);
     if (left) OPL_WARN_F("mods", "%s: %zu old entries could not be deleted", dir.c_str(), left);
 }
 
@@ -1587,18 +1592,22 @@ int openpete_prep_remove(const char* root, const char* mod_id, const char* game)
     openpete_paths_unlock(lock);
     place->verified.clear();
     place->damaged.clear();
-    names.erase(std::remove(names.begin(), names.end(), ".lock"), names.end());
+    names.erase(std::remove_if(names.begin(), names.end(), [](const std::string& n) { return n == ".lock" || object_parse(n); }), names.end());
     return listed && names.empty() ? 0 : -1;
 }
 
 namespace {
 
-/** @brief Add up the sizes of the files below a directory; a link counts nothing and is not followed. */
+/** @brief Add up the sizes of the files below a mod and game's directory; a link counts nothing and is not followed, nor does an object copy. */
 uint64_t tree_bytes(const std::string& dir) {
     uint64_t sum = 0;
     std::error_code ec;
     for (fs::recursive_directory_iterator it(op_fs_path(dir), ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code one;
+        if (it.depth() == 0 && object_parse(it->path().filename().string())) {
+            it.disable_recursion_pending();
+            continue;
+        }
         if (it->symlink_status(one).type() != fs::file_type::regular || one) continue;
         const uint64_t size = (uint64_t)it->file_size(one);
         if (!one) sum += size;

@@ -1028,6 +1028,35 @@ static void check_sizes() {
 #endif
 }
 
+/** @brief A copy of a mod's object that cannot be deleted, as one that is loaded on Windows, is no result that stays: Delete succeeds, the sizes leave it out, and a later clean takes it. */
+static void check_loaded_copy() {
+    const std::string place = s_root + "/held-mod/spyro-1", copy = place + "/obj-1";
+    const auto remove = [] { return openpete_prep_remove(s_root.c_str(), "held-mod", "spyro-1"); };
+    put(place + "/.lock", "");
+    put(place + "/" + std::string(16, 'a') + "-1/files/a.bin", "1");
+    put(copy + "/held-mod.so", "code");
+#ifdef _WIN32
+    const HANDLE h = CreateFileW(op_fs_path(copy + "/held-mod.so").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const bool held = h != INVALID_HANDLE_VALUE;
+#else
+    fs::permissions(op_fs_path(copy), fs::perms(0555));
+    const bool held = getuid() != 0;
+#endif
+    check(remove() == 0, "Delete beside a loaded copy of the mod's object");
+    if (held) check(names(place) == std::set<std::string>{".lock", "obj-1"}, "leaves the copy alone");
+    uint64_t sum = 0;
+    openpete_prep_sizes(s_root.c_str(), [](void* user, const char* mod, const char*, uint64_t bytes) {
+        if (!std::strcmp(mod, "held-mod")) *static_cast<uint64_t*>(user) += bytes;
+    }, &sum);
+    check(sum == 0, "whose size is not shown");
+#ifdef _WIN32
+    CloseHandle(h);
+#else
+    if (held) fs::permissions(op_fs_path(copy), fs::perms(0755));
+#endif
+    check(remove() == 0 && names(place) == std::set<std::string>{".lock"}, "and a later clean takes it");
+}
+
 /** @brief Run the checks, or a child's steps. */
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
@@ -1047,6 +1076,7 @@ int main(int argc, char** argv) {
     check_failures();
     check_clean();
     check_sizes();
+    check_loaded_copy();
     check_processes();
     check_unfinished();
     check_every_step("die");

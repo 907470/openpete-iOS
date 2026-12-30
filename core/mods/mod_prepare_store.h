@@ -277,11 +277,12 @@ int openpete_prep_disc_hashes(void);
 
 /** @brief Delete everything stored for one mod and game.
  *
- * The caller has made sure that this process uses none of it.
+ * The caller has made sure that this process uses none of it. A copy of the
+ * mod's object that is still loaded can stay on Windows, for a later clean.
  * @param root The store's directory.
  * @param mod_id The mod, installed or not.
  * @param game The game.
- * @return 0 when nothing is left, 1 when another process or a run of this one uses it, -1 when something could not be deleted. */
+ * @return 0 when no result is left, 1 when another process or a run of this one uses it, -1 when something could not be deleted. */
 int openpete_prep_remove(const char* root, const char* mod_id, const char* game);
 
 /** Receives what one mod and game take: the ids are the names of their directories. */
@@ -289,7 +290,8 @@ typedef void (*openpete_prep_size_fn)(void* user, const char* mod_id, const char
 
 /** @brief Add up the sizes of everything stored, mod by mod and game by game, without opening a file.
  *
- * A mod and game with nothing but empty files or a lock are left out, and so is a link.
+ * A mod and game with nothing but empty files, a lock or copies of the mod's
+ * object are left out, and so is a link.
  * @param root The store's directory; one that is missing holds nothing.
  * @param row Called once for each mod and game, in no order.
  * @param user Passed to @p row. */
