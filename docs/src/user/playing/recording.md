@@ -19,6 +19,10 @@ input to PATH. With no PATH it writes `<timestamp>.bk2` (for example
 ([File locations](../help/file-locations.md)). Recording stops when the
 program exits.
 
+When PATH cannot be written, because its folder is missing or read-only, a
+notification says so at the start and the movie goes to the bk2 folder under
+the same file name; the log names the full path.
+
 Beside the movie it writes `<movie>.args`, the launch flags of the recorded
 run minus the `--bk2` flags, so a replay starts the same way. Settings that
 came from `openpete.toml` are not in it.

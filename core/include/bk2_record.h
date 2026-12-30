@@ -34,16 +34,21 @@ extern "C" {
 
 /** @brief Begin recording the input log from its current end into a .bk2 at finalize.
  *
- * Must be paired with bk2_record_finalize. The path is copied and used at
- * finalize; the file is not opened until then. A guest discontinuity
+ * Must be paired with bk2_record_finalize. The path is copied and the movie
+ * written there at finalize; here a temporary file is created beside it and
+ * removed. When that fails (a missing or read-only folder, a path that is a
+ * directory) the movie goes to the bk2 data folder under the same file name,
+ * numbered when a file there has it. A guest discontinuity
  * handler is registered so a savestate load finalizes the movie.
  * @param path Output .bk2 path.
  * @param args_sidecar Written verbatim to "<path>.args" at finalize, so
  *        `--bk2 <path>` re-applies the launch flags the caller built it
  *        from; NULL writes no sidecar. Copied; a failed copy skips the
  *        sidecar.
- * @return 0 on success; -1 when recording is already active or the path
- *         cannot be copied, with the reason logged. */
+ * @return 0 when the movie goes to @p path; 1 when it goes to the bk2 data
+ *         folder instead (logged with the path); -1 when recording is
+ *         already active, neither place can be written or the path cannot
+ *         be copied, with the reason logged. */
 int  bk2_record_begin(const char* path, const char* args_sidecar);
 
 /** @brief Note the pad writes a just-logged entry's yield took, with player 1's pad at each, and log its pad transitions while recording.
@@ -107,7 +112,8 @@ int bk2_record_window_zip(int start_idx, unsigned group_base, void** zip, size_t
  * is nonzero), Input Log.txt, Input Groups.txt, and, when any recorded VBL had a second port
  * present, SyncSettings.json declaring two DualShock ports; the args
  * sidecar is written before the zip. Recording ends on every path, so the
- * call is safe from an exit path. Holds input_log_lock while it reads the
+ * call is safe from an exit path. A movie its path no longer takes is
+ * written to the bk2 data folder. Holds input_log_lock while it reads the
  * log and the recorder's rows, so a finalize on another thread waits out
  * an append and its note in flight.
  * @return 0 on success or when recording is not active; -1 on an

@@ -27,6 +27,7 @@
 #include "openpete_fiber.h"      /* openpete_cd_load_delay */
 #include "openpete_input_log.h"
 #include "openpete_log.h"
+#include "openpete_paths.h"
 
 #include "miniz.h"
 
@@ -34,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* PSX pad bit -> digital-position index (matches kBk2P1DigitalMask in
  * bk2_movie.c). Position 16 (MODE) is never set. */
@@ -104,15 +106,71 @@ static void bk2_record_on_guest_discontinuity(void) {
     (void)bk2_record_finalize();
 }
 
+/** @brief Test whether a movie can be written at a path, by creating and removing the temporary the finalize writes through.
+ *
+ * A file already at the path is left as it is.
+ * @param path The .bk2 path.
+ * @return 1 when it can, 0 when the path names a directory or its folder is missing or not writable (errno says which). */
+static int movie_path_writable(const char* path) {
+    struct stat st;
+    if (stat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR) {
+        errno = EISDIR;
+        return 0;
+    }
+    op_atomic_file_t af;
+    if (op_atomic_file_open_ex(&af, path, OP_ATOMIC_NOSYNC | OP_ATOMIC_QUIET) != 0) return 0;
+    op_atomic_file_abort(&af);
+    return 1;
+}
+
+/** @brief Name a movie in the bk2 data folder after a path that cannot be written.
+ *
+ * The path's own file name with a .bk2 ending, "-2", "-3" and so on added
+ * before the ending until no file has it, so no other movie is replaced.
+ * @param path The path that failed.
+ * @return The new path, for the caller to free(), or NULL when the folder does not resolve or cannot be written either. */
+static char* movie_fallback_path(const char* path) {
+    char dir[OP_ATOMIC_PATH_MAX], leaf[OP_ATOMIC_PATH_MAX], out[OP_ATOMIC_PATH_MAX];
+    struct stat st;
+    if (openpete_paths_data_dir("bk2", dir, sizeof dir, 1) != 0) return NULL;
+    const char* name = path;
+    for (const char* c = path; *c; c++)
+        if (*c == '/' || *c == '\\') name = c + 1;
+    size_t stem = strlen(name);
+    if (stem > 4 && strcmp(name + stem - 4, ".bk2") == 0) stem -= 4;
+    if (stem == 0) { name = "recording"; stem = strlen(name); }
+    for (int n = 1; n < 1000; n++) {
+        char tail[16] = ".bk2";
+        if (n > 1) snprintf(tail, sizeof tail, "-%d.bk2", n);
+        if (stem + sizeof tail > sizeof leaf) return NULL;
+        memcpy(leaf, name, stem);
+        memcpy(leaf + stem, tail, sizeof tail);
+        openpete_paths_join(out, sizeof out, dir, leaf);
+        if (stat(out, &st) == 0) continue;
+        return movie_path_writable(out) ? strdup(out) : NULL;
+    }
+    return NULL;
+}
+
 int bk2_record_begin(const char* path, const char* args_sidecar) {
     if (s_rec.active) {
         OPL_ERROR_F("bk2-record", "begin called twice");
         return -1;
     }
     (void)openpete_on_guest_discontinuity(bk2_record_on_guest_discontinuity);
-    s_rec.path = strdup(path);
+    int moved = 0;
+    if (movie_path_writable(path)) {
+        s_rec.path = strdup(path);
+    } else {
+        const int why = errno;
+        s_rec.path = movie_fallback_path(path);
+        moved = 1;
+        OPL_ERROR_F("bk2-record", "cannot write %s: %s; %s%s", path, strerror(why),
+                    s_rec.path ? "the movie goes to " : "the bk2 folder cannot be written either, nothing is recorded",
+                    s_rec.path ? s_rec.path : "");
+    }
     if (!s_rec.path) {
-        OPL_ERROR_F("bk2-record", "out of memory at begin");
+        if (!moved) OPL_ERROR_F("bk2-record", "out of memory at begin");
         memset(&s_rec, 0, sizeof(s_rec));
         return -1;
     }
@@ -123,8 +181,8 @@ int bk2_record_begin(const char* path, const char* args_sidecar) {
     s_rec.start_idx = input_log_count();
     s_rec.active = 1;
     s_rec.prev_bits = 0xFFFF;  /* all released */
-    OPL_INFO_F("bk2-record", "recording to %s", path);
-    return 0;
+    OPL_INFO_F("bk2-record", "recording to %s", s_rec.path);
+    return moved;
 }
 
 /** @brief Replace "<bk2_path>.args" with the sidecar content atomically (synced).
@@ -618,8 +676,27 @@ int bk2_record_window_zip(int start_idx, unsigned group_base, void** zip, size_t
     return 0;
 }
 
+/** @brief Write a finished movie and its launch-args sidecar at a path.
+ *
+ * The sidecar goes first, so a movie on disk always has the sidecar it was
+ * recorded under (`--bk2 <path>` reads it on replay). The archive replaces
+ * the file in one rename, so a failed or interrupted write leaves the
+ * previous movie whole.
+ * @param path The .bk2 path.
+ * @param zbuf The archive.
+ * @param zlen Its length.
+ * @return 0 when the movie was written, else -1 (logged). */
+static int write_movie(const char* path, const void* zbuf, size_t zlen) {
+    if (s_rec.args) write_args_sidecar(path, s_rec.args);
+    if (op_atomic_write_file(path, zbuf, zlen) == 0) return 0;
+    OPL_ERROR_F("bk2-record", "cannot write %s", path);
+    return -1;
+}
+
 /** @brief Write the recorded window of the input log as a .bk2 zip and end recording; the caller holds input_log_lock.
  *
+ * A path that took a file when the recording began and takes none now (a
+ * drive unplugged, a folder removed) sends the movie to the bk2 data folder.
  * @return 0 on success or when recording is not active; -1 on an
  *         allocation or write failure, with the reason logged. */
 static int rec_write_and_end(void) {
@@ -638,20 +715,16 @@ static int rec_write_and_end(void) {
         return -1;
     }
 
-    /* The launch-args sidecar goes first, so a movie on disk always has the
-     * sidecar it was recorded under (`--bk2 <path>` reads it on replay). */
-    if (s_rec.args)
-        write_args_sidecar(s_rec.path, s_rec.args);
-
-    /* The finished archive replaces the file in one rename, so a failed or
-     * interrupted write leaves the previous movie whole. */
-    int rc = 0;
-    if (op_atomic_write_file(s_rec.path, zbuf, zlen) != 0) {
-        OPL_ERROR_F("bk2-record", "cannot write %s", s_rec.path);
-        rc = -1;
-    } else {
-        OPL_INFO_F("bk2-record", "wrote %zu frames to %s", line_count, s_rec.path);
+    int rc = write_movie(s_rec.path, zbuf, zlen);
+    if (rc != 0) {
+        char* other = movie_fallback_path(s_rec.path);
+        if (other) {
+            free(s_rec.path);
+            s_rec.path = other;
+            rc = write_movie(other, zbuf, zlen);
+        }
     }
+    if (rc == 0) OPL_INFO_F("bk2-record", "wrote %zu frames to %s", line_count, s_rec.path);
     mz_free(zbuf);
     rec_reset();
     return rc;

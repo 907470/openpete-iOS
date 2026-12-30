@@ -151,7 +151,8 @@ static int open_hash_log(host_session_t* S) OP_REQUIRES(sim)
  *
  * The recorder buffers in memory and writes the file at close, so a
  * SIGTERM against the run still produces a usable movie; a hang-watchdog
- * exit skips close, so the crash exit-flush writes the movie there. The
+ * exit skips close, so the crash exit-flush writes the movie there. A path
+ * that takes no file is replaced at the start and a toast says so. The
  * load delay is constant for the run (the option, else the game's
  * default) and is resolved before the movie load so a movie recorded under
  * another value is refused up front.
@@ -161,10 +162,14 @@ static int open_bk2(host_session_t* S) OP_REQUIRES(sim)
 {
     const openpete_options_t* opts = S->opts;
     if (opts->bk2_record_path && *opts->bk2_record_path) {
-        if (bk2_record_begin(opts->bk2_record_path, opts->bk2_record_args) != 0) {
+        const int rec = bk2_record_begin(opts->bk2_record_path, opts->bk2_record_args);
+        if (rec < 0) {
             S->exit_reason = "setup-bk2-record";
             return -1;
         }
+        if (rec > 0)
+            openpete_osd_notify("host", "bk2.record", 15000,
+                                "MOVIE FOLDER NOT WRITABLE - SAVING TO THE BK2 FOLDER");
         S->bk2.recording = true;
         openpete_crash_set_exit_flush(OP_EXIT_FLUSH_RECORD, bk2_record_exit_flush);
     }

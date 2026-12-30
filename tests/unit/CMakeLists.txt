@@ -15,10 +15,14 @@ cmake_language(DEFER CALL openpete_label_directory_tests unit)
 add_executable(bk2_movie_test
     bk2_movie_test.c
     ${CMAKE_SOURCE_DIR}/core/record/bk2_movie.c
+    ${CMAKE_SOURCE_DIR}/core/record/bk2_record.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c
     ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c)
 target_include_directories(bk2_movie_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/third_party/SDL/include
     ${CMAKE_SOURCE_DIR}/third_party/miniz)
 set_target_properties(bk2_movie_test PROPERTIES C_STANDARD 99)
 add_test(NAME bk2_movie_test COMMAND bk2_movie_test)

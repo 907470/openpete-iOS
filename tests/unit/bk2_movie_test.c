@@ -1,12 +1,28 @@
 /* tests/unit/bk2_movie_test.c - exercises bk2_movie_parse_log on an
  * inline Octoshock-style Input Log. Avoids a real .bk2 in CI by skipping
- * the zip layer (bk2_movie_load just unwraps a zip into the same blob). */
+ * the zip layer (bk2_movie_load just unwraps a zip into the same blob).
+ *
+ * test_record_path records two VBLs with bk2_record.c, over stubs of the
+ * input log and the bk2 data folder, to a folder that takes no file, and
+ * loads the movie back from where it went. */
 
 #include "bk2_movie.h"
+#include "bk2_record.h"
+#include "openpete_atomic_file.h"
+#include "openpete_discontinuity.h"
+#include "openpete_input_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#define make_dir(p) _mkdir(p)
+#else
+#define make_dir(p) mkdir(p, 0755)
+#endif
 
 #define CHECK(cond, msg) do {                                      \
     if (!(cond)) {                                                 \
@@ -165,6 +181,103 @@ static int test_group_row(void) {
     return 0;
 }
 
+static char s_root[600];                 /* the scratch directory; s_root/bk2 is the data folder */
+static openpete_input_rec_t s_rec_row;   /* every entry of the stub input log */
+static int  s_log_n;                     /* its entry count */
+int openpete_cd_load_delay;
+/** @brief Input log stub: an empty port. */
+void input_port_clear(openpete_input_port_t* p) { memset(p, 0, sizeof *p); p->bits = 0xFFFF; memset(p->axes, 128, sizeof p->axes); }
+/** @brief Input log stub: the entries record_to appended. */
+int input_log_count(void) { return s_log_n; }
+/** @brief Input log stub. */
+const openpete_input_rec_t* input_log_get(int idx) { return idx >= 0 && idx < s_log_n ? &s_rec_row : NULL; }
+/** @brief Input log stub: one thread. */
+void input_log_lock(void) {}
+/** @brief Input log stub: one thread. */
+void input_log_unlock(void) {}
+/** @brief Discontinuity registry stub: no savestate is loaded. */
+int openpete_on_guest_discontinuity(openpete_discontinuity_fn fn) { (void)fn; return 0; }
+/** @brief Paths stub: `<scratch>/<leaf>`. */
+int openpete_paths_data_dir(const char* leaf, char* out, size_t cap, int create) {
+    snprintf(out, cap, "%s/%s", s_root, leaf);
+    if (create) (void)make_dir(out);
+    return 0;
+}
+/** @brief Paths stub: `<dir>/<leaf>`. */
+void openpete_paths_join(char* out, size_t cap, const char* dir, const char* leaf) {
+    snprintf(out, cap, "%s/%s", dir, leaf);
+}
+
+/** @brief Return the frame count of the movie at s_root/rel, or -1 when none loads; the movie and its sidecar are deleted. */
+static int take_movie(const char* rel) {
+    char p[800];
+    bk2_movie_t m;
+    snprintf(p, sizeof p, "%s/%s", s_root, rel);
+    const int n = bk2_movie_load(p, &m) == 0 ? (int)m.frame_count : -1;
+    if (n >= 0) bk2_movie_free(&m);
+    remove(p);
+    snprintf(p, sizeof p, "%s/%s.args", s_root, rel);
+    remove(p);
+    return n;
+}
+
+/** @brief Record two entries of one pad write each to s_root/rel, removing the folder s_root/gone before the finalize when asked.
+ * @param rel The path asked for, under s_root.
+ * @param unplug Nonzero to remove s_root/gone between the begin and the finalize.
+ * @param end Receives bk2_record_finalize's result.
+ * @return bk2_record_begin's result. */
+static int record_to(const char* rel, int unplug, int* end) {
+    char p[800];
+    bk2_pad_write_t pad = { .bits = 0xBFFF, .axes = { 128, 128, 128, 128 } };
+    snprintf(p, sizeof p, "%s/%s", s_root, rel);
+    const int rc = bk2_record_begin(p, "--mute 1\n");
+    for (unsigned k = 0; rc >= 0 && k < 2; k++, s_log_n++) bk2_record_note(s_log_n, 1u, (unsigned)s_log_n, (unsigned)s_log_n, 0u, &pad);
+    if (unplug) { char g[700]; snprintf(g, sizeof g, "%s/gone", s_root); (void)rmdir(g); }
+    *end = rc < 0 ? -1 : bk2_record_finalize();
+    (void)pad;
+    return rc;
+}
+
+/** @brief A movie whose folder takes no file is announced at the begin and written to the bk2 data folder. */
+static int test_record_path(void) {
+    const char* tmp = getenv("TMPDIR");
+    char p[800];
+    int end;
+    snprintf(s_root, sizeof s_root, "%s/bk2_movie_test.%ld", tmp && *tmp ? tmp : "/tmp", (long)getpid());
+    CHECK(make_dir(s_root) == 0, "no scratch directory");
+    snprintf(p, sizeof p, "%s/bk2", s_root);
+    (void)make_dir(p);
+    snprintf(p, sizeof p, "%s/gone", s_root);
+    (void)make_dir(p);
+    for (int i = 0; i < OPENPETE_PAD_SLOTS; i++) input_port_clear(&s_rec_row.port[i]);
+
+    CHECK(record_to("run.bk2", 0, &end) == 0 && end == 0, "a path that can be written is kept");
+    CHECK(take_movie("run.bk2") == 2, "the movie is at the path asked for");
+
+    CHECK(record_to("missing/run.bk2", 0, &end) == 1, "a missing folder is not reported at the begin");
+    CHECK(end == 0 && take_movie("bk2/run.bk2") == 2, "a movie to a missing folder is lost");
+
+    snprintf(p, sizeof p, "%s/bk2/run.bk2", s_root);
+    CHECK(op_atomic_write_file(p, "mine", 4) == 0, "no older movie");
+    CHECK(record_to("missing/run.bk2", 0, &end) == 1 && end == 0 && take_movie("bk2/run-2.bk2") == 2,
+          "the movie does not go beside the older one of its name");
+    FILE* f = fopen(p, "rb");
+    char got[8] = "";
+    if (f) { (void)!fread(got, 1, sizeof got - 1, f); fclose(f); }
+    CHECK(strcmp(got, "mine") == 0, "the older movie was replaced");
+    remove(p);
+
+    CHECK(record_to("bk2", 0, &end) == 1 && end == 0 && take_movie("bk2/bk2.bk2") == 2,
+          "a path that is a directory loses the movie");
+    CHECK(record_to("gone/late.bk2", 1, &end) == 0 && end == 0 && take_movie("bk2/late.bk2") == 2,
+          "a folder that goes away during the recording loses the movie");
+
+    snprintf(p, sizeof p, "%s/bk2", s_root);
+    (void)rmdir(p);
+    (void)rmdir(s_root);
+    return 0;
+}
+
 int main(void) {
     int failures = 0;
     failures += test_group_row();
@@ -172,6 +285,7 @@ int main(void) {
     failures += test_no_input();
     failures += test_lf_only();
     failures += test_analog_parse();
+    failures += test_record_path();
     if (failures) {
         fprintf(stderr, "bk2_movie_test: %d failure(s)\n", failures);
         return 1;
