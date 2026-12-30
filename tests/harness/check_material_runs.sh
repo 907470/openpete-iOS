@@ -166,8 +166,9 @@ include_leg() {
     echo '#include "body.glsl"' >> "$sh/hard.frag"
     sed -i 's#^frag .*#frag    = "shaders/hard.frag"#; s#^channel .*#channel = "player"#' "$md/mat-fx-runs/mod.toml"
     rm -f "$log"
-    # Beside the run: the edit follows the last of the four modules the material compiles.
-    ( for _ in $(seq 6000); do
+    # Beside the run, for as long as it lasts, since its start may wait for a timing window: the edit follows the last of the
+    # four modules the material compiles.
+    ( while kill -0 $$ 2>/dev/null; do
           compgen -G "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.actor.*.hash" >/dev/null && { echo "// edited" >> "$sh/body.glsl"; exit; }
           sleep 0.05
       done ) &

@@ -162,10 +162,12 @@ leg() {
     fi
     [ -n "${CARD_ARGS:-}" ] && cards=($CARD_ARGS)
     # DURING_WAIT/DURING_CMD: once the log holds DURING_WAIT, run DURING_CMD
-    # while the game runs (an edit the hot reload watches).
+    # while the game runs (an edit the hot reload watches). Its start may wait
+    # for a timing window, so the end of the leg ends the watch, not a time.
     local during=""
     if [ -n "${DURING_WAIT:-}" ]; then
-        ( for _ in $(seq 1 600); do
+        rm -f "${d:?}/rc"
+        ( while [ ! -e "$d/rc" ] && kill -0 $$ 2>/dev/null; do
               grep -q -- "$DURING_WAIT" "$d/log.txt" 2>/dev/null && { eval "$DURING_CMD"; break; }
               sleep 0.5
           done ) &
