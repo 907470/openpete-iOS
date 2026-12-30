@@ -26,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "tools"), str(ROOT / "tools/reference")]
 import hostenv  # noqa: E402
+import oracle_goldens  # noqa: E402
 
 RECORDS = 40
 ARGS = ["--entry-pc", "0x80010000", "--vsync-pc", "0x80010100"]
@@ -47,6 +48,16 @@ def linked(at: Path) -> Path:
             (at / path.name).symlink_to(path)
     shutil.copytree(ROOT / "baselines/oracle", at / "baselines/oracle")
     return at / "baselines/oracle/goldens.sha256"
+
+
+def holding(at: Path, game: str, golden: Path) -> Path:
+    """Make a checkout in the new folder AT that is this one by links and has GOLDEN's line in its own list of digests, and return it.
+
+    A test that plants a fault in a copy of a golden runs that checkout's gate on it: this one's takes no recording but
+    those it holds, and nothing here lets another through."""
+    at.mkdir()
+    oracle_goldens.pin(game, golden, linked(at))
+    return at
 
 
 def tree_id() -> str:
@@ -287,7 +298,6 @@ class GoldenIdentity(unittest.TestCase):
                 sys.argv[2:2] = ["--pins", str(self.pins)]
                 return golden_manifest.main()
 
-        import oracle_goldens
         self.assertEqual((run("write"), run("verify")), (0, 0))
         for option in ("--disc", "--bios", "--records", "--disc=x"):
             self.assertEqual((run("write", option, "x"), run("verify", option, "x")), (1, 1), option)
@@ -358,7 +368,6 @@ for f in "$WHOLE" "$WHOLE.gte" "$WHOLE.vsync"; do cp "$f" "$OUT${{f#"$WHOLE"}}";
 
     def test_a_capture_writes_its_line(self) -> None:
         """What is captured where the recipe looks has its line, in place of the one before; a capture elsewhere leaves the lines alone and says so."""
-        import oracle_goldens
         (self.dir / "set").mkdir()
         pins = self.pins
         pins.write_text("0" * 64 + "  spyro-1/g\n" + "1" * 64 + "  spyro-1/other\n")
@@ -431,7 +440,6 @@ echo other > {card}; rm -f {movie}
 
     def test_own_set(self) -> None:
         """The recipes name the set of this checkout's recorder, by its id, as the tests that read one do."""
-        import oracle_goldens
         for game in ("spyro-1", "spyro-2", "spyro-3"):
             named = subprocess.run(["bash", "-c", f"source games/{game}/oracle.conf && echo \"$GOLDEN\""], cwd=ROOT, check=True,
                                    stdout=subprocess.PIPE, text=True).stdout.strip()
@@ -440,7 +448,6 @@ echo other > {card}; rm -f {movie}
 
     def test_a_discs_digest(self) -> None:
         """A disc's digest covers its tracks, also under a cue that names them otherwise."""
-        import oracle_goldens
         was = oracle_goldens.disc_digest(self.disc)
         (self.dir / "disc.bin").write_bytes(b"other")
         self.assertNotEqual(oracle_goldens.disc_digest(self.disc), was)
@@ -496,7 +503,6 @@ echo other > {card}; rm -f {movie}
 
     def test_each_golden_has_its_line(self) -> None:
         """The committed digests are those of the goldens the recipes and the sessions name, each once, and no other; what this machine has is what they say."""
-        import oracle_goldens
         import oracle_rows
         named, sets = {}, {game: oracle_goldens.own_set(game, "soak") for game in ("spyro-2", "spyro-3")}
         for kind, name in oracle_rows.listed():

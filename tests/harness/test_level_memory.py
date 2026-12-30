@@ -7,7 +7,8 @@ real gate and the real program:
 
   sound    the golden as it is: exit 4, past the record the faults are at
   hash     a copy of the golden with one digit of one record's `.mem` hash
-           changed and its manifest renewed: exit 2 at that record
+           changed and its manifest renewed, in a checkout of links whose own
+           list of digests names it: exit 2 at that record
   piece    the first byte of each piece the sidecar names, which no region of
            the manifest holds, overwritten in openpete's RAM at that record
            (OPENPETE_PSXTRACE_POKE): exit 2 at that record
@@ -31,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "tools")]
 import hostenv  # noqa: E402
 import oracle_goldens  # noqa: E402
+import test_golden_identity as identity  # noqa: E402
 
 NAME = "psxtrace-demo-20k.bin"
 RECORD = 100
@@ -54,13 +56,13 @@ def spoiled(golden, scratch):
     return copy
 
 
-def gate(game, golden, binary, poke=None):
-    """Run the gate on the first VBLs of GOLDEN, with one byte of RAM overwritten for POKE; return its exit code and output."""
+def gate(game, golden, binary, poke=None, tree=ROOT):
+    """Run the gate of the checkout TREE on the first VBLs of GOLDEN, with one byte of RAM overwritten for POKE; return its exit code and output."""
     env = dict(os.environ, OPENPETE_BIN=binary)
     if poke:
         env.update(OPENPETE_PSXTRACE_POKE=poke, OPENPETE_ORACLE_ALLOW_KNOBS="control: a changed byte")
-    run = subprocess.run([ROOT / "tests/harness/check_psx_oracle.sh", "--game", game, "--recipe", f"games/{game}/oracle.conf",
-                          "--truncate", str(VBLS), golden], cwd=ROOT, env=env, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    run = subprocess.run([tree / "tests/harness/check_psx_oracle.sh", "--game", game, "--recipe", f"games/{game}/oracle.conf",
+                          "--truncate", str(VBLS), golden], cwd=tree, env=env, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return run.returncode, run.stdout
 
 
@@ -89,7 +91,8 @@ def main():
         compared = re.search(r"level memory: (\d+) records compared, 0 differ", printed)
         failed += judged(game, "the golden as it is", code, printed, code == 4 and compared is not None and int(compared[1]) > RECORD)
         with tempfile.TemporaryDirectory() as scratch:
-            code, printed = gate(game, spoiled(golden, Path(scratch)), binary)
+            copy = spoiled(golden, Path(scratch))
+            code, printed = gate(game, copy, binary, tree=identity.holding(Path(scratch) / "checkout", game, copy))
         failed += judged(game, f"another hash at record {RECORD}", code, printed, code == 2 and red.search(printed) is not None)
         with open(f"{golden}.mem", encoding="ascii") as sidecar:
             pieces = re.findall(r" (0x[0-9A-F]{8}):0x[0-9A-F]{8}", sidecar.readline())
