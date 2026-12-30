@@ -85,12 +85,8 @@ ROWS=(
 
 ROOT="${PG_BUILD_DIR:-build/linux-release}/cutscene-audio"
 PITCH_ROWS=("spyro-3 credits-pitch credits-cheat 9000 0.0")
-owes=()
-for row in $(python3 tools/oracle_rows.py owed cutscene "$only_game"); do   # each with its parts
-    [[ -z "$only_row" || "$row" == */"$only_row":* ]] || continue
-    owes+=("$row")
-done
-ORACLE_RUN="$(python3 tools/oracle_rows.py open "${owes[@]}")" || exit 2
+ORACLE_RUN="$(python3 tools/oracle_rows.py open --listed cutscene - ${only_game:+--game "$only_game"} ${only_row:+--row "$only_row"})" || exit 2
+ORACLE_RUN="${ORACLE_RUN%%$'\n'*}"   # the rows' names follow
 export ORACLE_RUN ORACLE_ROW
 # tell PART VERDICT WHY: print the row's line and tell it.
 tell() {

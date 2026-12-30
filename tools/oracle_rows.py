@@ -7,22 +7,24 @@ drops or ignores can come out as a pass: a part no one told is a failure.
 
   oracle_rows.py open ROW:PART,PART...
                         make a fresh folder for the run and print its path
+  oracle_rows.py open --listed KIND PART,PART... [--game G] [--part I/N] [--row NAME]
+                        the same for the rows of KIND in tests/harness/oracle_owed.txt,
+                        whose names follow on lines of their own; a cutscene's parts
+                        stand in the list
   oracle_rows.py tell DIR ROW PART VERDICT [TEXT]
                         the result of one part; a part is told once
-  oracle_rows.py ran DIR ROW CODE LOG
-                        the gate of ROW ended with CODE and printed LOG: tells the part `exit`
+  oracle_rows.py ran DIR ROW CODE LOG RECIPE
+                        the gate of ROW played RECIPE, ended with CODE and printed
+                        LOG: tells the part `exit`
   oracle_rows.py close DIR [--table LOGS]
                         print each row and return the run's exit code
-  oracle_rows.py owed KIND [GAME] [--part I/N]
-                        the rows of tests/harness/oracle_owed.txt, one a line; a
-                        cutscene's with its parts
   oracle_rows.py check [--ctest BUILD]    the list names what the tree has
   oracle_rows.py write BUILD              write the list anew
 
 A row is named GAME/NAME. The part `gate` is the verdict file of
 tests/harness/check_psx_oracle.sh, which it writes to DIR/<game>.<name>.gate.json
-(OPENPETE_ORACLE_RESULT), and `exit` holds it to the code the gate ended with; of a
-run meant to be short it is `gate=TRUNCATED`. Every other part is told. VERDICT is PASS, FAIL, VACUOUS or SKIP. A row that was told SKIP
+(OPENPETE_ORACLE_RESULT), and `exit` holds it to the code the gate ended with and to
+the recipe's game and golden; of a run meant to be short it is `gate=TRUNCATED`. Every other part is told. VERDICT is PASS, FAIL, VACUOUS or SKIP. A row that was told SKIP
 and nothing else was not run.
 
 Exit of close: 0 every row passed; 2 one failed, or a result is missing; 3 one was
@@ -48,7 +50,8 @@ HEAD = """# Every row of the oracle that is owed: the recipes, the recorded play
 VERDICTS = ("PASS", "FAIL", "VACUOUS", "SKIP")
 # The scripts whose ctest rows are listed: the gate, what starts it, and the checks on the same recordings.
 STARTS = ("check_psx_oracle.sh", "oracle_call.sh", "check_card_boot.sh", "check_cutscene_audio.sh", "check_own_timing.sh", "check_cd_head.sh",
-          "check_loop_trace.sh", "check_vbl_hold.sh", "check_subtick_ram_guard.sh", "test_level_memory.py", "test_load_regions.py")
+          "check_loop_trace.sh", "check_vbl_hold.sh", "check_subtick_ram_guard.sh", "test_level_memory.py", "test_load_regions.py",
+          "check_rebind.sh", "soak_session.py", "test_interrupt_stack.py")
 NAME = re.compile(r"[\w.-]+/[\w.-]+")
 
 
@@ -99,18 +102,21 @@ def sentence(text):
     return text.strip()
 
 
-def ran(folder, row, code, log):
-    """Tell how the gate of ROW ended: 64 is a row that was not run, for the reason in LOG; any other CODE has to be that of its verdict file."""
+def ran(folder, row, code, log, recipe):
+    """Tell how the gate of ROW ended: 64 is a row that was not run, for the reason in LOG; any other CODE has to be that of its verdict file, which has to be of the game and the golden of RECIPE."""
     if code == 64:
         why = [line for line in Path(log).read_text(errors="replace").splitlines() if line.startswith("[psx-oracle] ")]
         for part in ("gate", "exit"):
             tell(folder, row, part, "SKIP", why[0][13:] if why and part == "gate" else "")
         return
+    golden = subprocess.run(["bash", "-c", 'source "$1" >/dev/null; printf %s "$GOLDEN"', "_", recipe], capture_output=True, text=True, check=False).stdout
+    want = [code, row.partition("/")[0], golden]
     try:
-        said = json.loads(file_of(folder, row, "gate").read_text())["exit"]
+        data = json.loads(file_of(folder, row, "gate").read_text())
+        said = [data["exit"], data["game"], data["golden"]]
     except (OSError, ValueError, KeyError, TypeError):
-        said = "nothing"
-    tell(folder, row, "exit", "PASS" if said == code else "FAIL", "" if said == code else f"the gate ended with {code}, its verdict file says {said}")
+        said = ["nothing"]
+    tell(folder, row, "exit", "PASS" if said == want else "FAIL", "" if said == want else f"the gate ended with {code} on {want[1]} {golden}, its verdict file says {' '.join(map(str, said))}")
 
 
 def told(folder, row, part):
@@ -165,6 +171,15 @@ def shown(log):
     return ["/".join(f[-1]) if f and isinstance(f[-1], tuple) else f[-1] if f else "-" for f in found]
 
 
+def given(folder, row):
+    """Return what the gate says ROW was given beside its recipe, for the table."""
+    try:
+        said = json.loads(file_of(folder, row, "gate").read_text())["with"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return f" with: {' '.join(said)}" if said else ""
+
+
 def close(folder, logs=None):
     """Print each row of the run FOLDER and return its exit code."""
     try:
@@ -180,7 +195,7 @@ def close(folder, logs=None):
         count[verdict] += 1
         if logs:
             path = Path(logs) / f"{row.replace('/', '.')}.log"
-            print(f"{row:<36} {verdict:<8} " + " ".join(f"{word:<8}" for word in shown(path.read_text(errors="replace") if path.exists() else "")))
+            print(f"{row:<36} {verdict:<8} " + " ".join(f"{word:<8}" for word in shown(path.read_text(errors="replace") if path.exists() else "")) + given(folder, row))
         if not logs or verdict != "PASS":
             print(f"[rows] {row} {verdict}" + (f": {text[:400]}" if text else ""))
     print(f"[rows] {len(rows)} owed: " + ", ".join(f"{n} {v}" for v, n in count.items()))
@@ -217,11 +232,13 @@ def in_ctest(build):
     for test in said["tests"]:
         words = test.get("command", [])
         if any(word.endswith("/" + start) for word in words for start in STARTS):
-            plain = [re.sub(r"\S*/openpete$", "PROGRAM", re.sub(rf"--build-dir=\S+|{re.escape(str(ROOT))}/", "", word)) for word in words]
-            given = next((p["value"] for p in test.get("properties", []) if p["name"] == "ENVIRONMENT"), [])
-            given = [name for name in given if not name.startswith("OPENPETE_BIN=")]
-            plain[0] = re.sub(r"^\S*/(python3)[\d.]*$", r"\1", plain[0])
-            out.append(("ctest", f"{test['name']} {' '.join(w for w in [*given, *plain] if w)}"))
+            plain = [re.sub(r"\S*/openpete$", "PROGRAM", re.sub(rf"--build-dir=\S+|{re.escape(str(ROOT))}/", "", word.replace(str(Path(build).resolve()), "BUILD"))) for word in words]
+            held = {p["name"]: p["value"] for p in test.get("properties", [])}
+            given = [name for name in held.get("ENVIRONMENT", []) if not name.startswith("OPENPETE_BIN=")]
+            # Whether ctest runs the row where its label is asked for, and what it takes for a pass.
+            counts = [f"labels={';'.join(held.get('LABELS', []))}", *(f"{p}={held[p]}" for p in ("SKIP_RETURN_CODE", "DISABLED", "WILL_FAIL") if held.get(p))]
+            plain[0] = re.sub(r"^\S*/(python3|cmake)[\d.]*$", r"\1", plain[0])
+            out.append(("ctest", f"{test['name']} {' '.join(w for w in [*given, *plain] if w)} | {' '.join(counts)}"))
     return sorted(out)
 
 
@@ -243,8 +260,8 @@ def differs(have, want):
     return [f"listed and gone: {' '.join(r)}" for r in want if r not in have] + [f"not listed: {' '.join(r)}" for r in have if r not in want]
 
 
-def owed(kind, game="", part="1/1"):
-    """Return the names of the listed rows of KIND, of GAME alone, every N-th from the I-th on; raise Refused when the tree has others or none is left."""
+def owed(kind, game="", part="1/1", row=""):
+    """Return the names of the listed rows of KIND, of GAME alone, every N-th from the I-th on, and of those the ones called ROW; raise Refused when the tree has others or none is left."""
     rows = [r for r in listed() if r[0] == kind]
     found = differs(in_tree(kind), rows)
     if found:
@@ -252,30 +269,39 @@ def owed(kind, game="", part="1/1"):
     m = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", part)
     names = [name for _, name in rows if not game or name.startswith(game + "/")]
     names = names[int(m[1]) - 1::int(m[2])] if m and int(m[1]) <= int(m[2]) else []
+    names = [name for name in names if not row or name.partition(":")[0].partition("/")[2] == row]
     if not names:
-        raise Refused(f"no {kind} of {game or 'any game'} in part {part}")
+        raise Refused(f"no {kind} {row or 'at all'} of {game or 'any game'} in part {part}")
     return names
+
+
+def open_listed(kind, parts, *more):
+    """Open a run of the listed rows of KIND that MORE leaves, each owing PARTS or what the list says, and return the folder and the rows' names."""
+    asked = dict(zip(more[::2], more[1::2]))
+    if len(more) % 2 or len(asked) * 2 != len(more) or not set(asked) <= {"--game", "--part", "--row"}:
+        raise Refused(f"open --listed: {' '.join(more)}")
+    names = owed(kind, asked.get("--game", ""), asked.get("--part", "1/1"), asked.get("--row", ""))
+    rows = {name.partition(":")[0]: (name.partition(":")[2] or parts).split(",") for name in names}
+    return [open_run(rows), *rows]
 
 
 def main(argv):
     """Do what the arguments ask and return the exit code."""
     verb, *rest = argv or [""]
     try:
-        if verb == "open":
+        if verb == "open" and rest[:1] == ["--listed"] and len(rest) >= 3:
+            print("\n".join(open_listed(*rest[1:])))
+        elif verb == "open":
             rows = {r.partition(":")[0]: r.partition(":")[2].split(",") for r in rest}
             if len(rows) != len(rest):
                 raise Refused("a row stands twice")
             print(open_run(rows))
         elif verb == "tell" and len(rest) in (4, 5):
             tell(*rest)
-        elif verb == "ran" and len(rest) == 4:
-            ran(rest[0], rest[1], int(rest[2]), rest[3])
+        elif verb == "ran" and len(rest) == 5:
+            ran(rest[0], rest[1], int(rest[2]), *rest[3:])
         elif verb == "close" and (len(rest) == 1 or len(rest) == 3 and rest[1] == "--table"):
             return close(rest[0], rest[2] if len(rest) == 3 else None)
-        elif verb == "owed" and rest:
-            part = rest[rest.index("--part") + 1] if "--part" in rest else "1/1"
-            game = rest[1] if len(rest) > 1 and rest[1] != "--part" else ""
-            print("\n".join(owed(rest[0], game, part)))
         elif verb == "check" and rest[:1] in ([], ["--ctest"]):
             here = in_ctest(rest[1]) if rest else in_tree()
             found = differs(here, [r for r in listed() if (r[0] == "ctest") == bool(rest)])

@@ -147,7 +147,8 @@ print("\n".join(re.findall(r"\"([^\"]+)\"", m.group(1)) if m else []))')
         set -e
         verdict=$(grep -m1 -oE "\[psx-oracle\] verdict: .*|dry run: inputs present" "$ALLWORK/$g.log" || echo "no verdict line")
         rows+=("$(printf '%-8s rc=%-3s %s' "$g" "$rc" "$verdict")")
-        (( rc > worst )) && worst=$rc
+        # A game that failed outweighs one that was not run.
+        case $rc in 0) ;; 64) (( worst )) || worst=64 ;; *) worst=$rc ;; esac
     done
     echo "[dist-gate] ===== summary: $(basename "$ARTIFACT") ====="
     printf '[dist-gate]   %s\n' "${rows[@]}"

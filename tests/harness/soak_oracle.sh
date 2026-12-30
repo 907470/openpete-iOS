@@ -157,12 +157,9 @@ movie() {
 }
 
 if [[ "$MODE" == movie ]]; then movie; exit; fi
-if [[ $ALL -eq 1 ]]; then
-    names="$(python3 tools/oracle_rows.py owed session "$GAME" --part "$PART")" || exit 2
-    mapfile -t names <<< "$names"
-else
-    names=("$GAME/$NAME")
-fi
-RUN="$(python3 tools/oracle_rows.py open "${names[@]/%/:session}")" || exit 2
-for one in "${names[@]}"; do check "${one#*/}" "$RUN" < /dev/null; done
+which=(--part "$PART"); (( ALL )) || which=(--row "$NAME")
+names="$(python3 tools/oracle_rows.py open --listed session session --game "$GAME" "${which[@]}")" || exit 2
+mapfile -t names <<< "$names"
+RUN="${names[0]}"
+for one in "${names[@]:1}"; do check "${one#*/}" "$RUN" < /dev/null; done
 python3 tools/oracle_rows.py close "$RUN"

@@ -300,7 +300,7 @@ ref_run() {
         OPENPETE_ORACLE_LOG="$LOG" OPENPETE_ORACLE_RESULT="$ORACLE_RUN/$GAME.$ROW.gate.json" PSXTRACE_KEEP_GOING=1 \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     RC=$?
-    python3 tools/oracle_rows.py ran "$ORACLE_RUN" "$ORACLE_ROW" "$RC" "$OUT/$ROW.out"
+    python3 tools/oracle_rows.py ran "$ORACLE_RUN" "$ORACLE_ROW" "$RC" "$OUT/$ROW.out" "$RECIPE"
     (( RC != 64 )) || return 1
     same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin"
 }

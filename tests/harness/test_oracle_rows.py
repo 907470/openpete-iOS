@@ -68,10 +68,14 @@ class Close(unittest.TestCase):
                                   (["gate"], verdict_file("FAIL", 2), 2), (["gate"], verdict_file("VACUOUS", 3), 3), (["gate"], verdict_file("ALTERED", 5), 2),
                                   (["gate"], "{", 2), (["gate"], "[]", 2), (["gate"], None, 2)):
             self.assertEqual(self.ended(parts, {}, gate)[0], code, (parts, gate))
-        for ended, code in ((0, 0), (2, 2), (4, 2), (134, 2)):
+        recipe = Path(tempfile.mkdtemp()) / "r.conf"
+        self.addCleanup(shutil.rmtree, recipe.parent, True)
+        recipe.write_text("GOLDEN=g.bin\n")
+        of = {"game": "spyro-2", "golden": "g.bin"}
+        for ended, code, more in ((0, 0, of), (2, 2, of), (4, 2, of), (134, 2, of), (0, 2, {}), (0, 2, {**of, "game": "spyro-3"}), (0, 2, {**of, "golden": "other.bin"})):
             folder = rows.open_run({"spyro-2/one": ["gate", "exit"]})
-            rows.file_of(folder, "spyro-2/one", "gate").write_text(whole)
-            rows.ran(folder, "spyro-2/one", ended, os.devnull)
+            rows.file_of(folder, "spyro-2/one", "gate").write_text(verdict_file("PASS", 0, **more))
+            rows.ran(folder, "spyro-2/one", ended, os.devnull, recipe)
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(rows.close(folder), code, ended)
             shutil.rmtree(folder, True)
@@ -124,7 +128,7 @@ class Listed(unittest.TestCase):
                     shutil.copy(path, tree / f"games/{game}")
                 if game != "spyro-1":
                     shutil.copy(ROOT / f"games/{game}/bk2/soak/sessions.txt", tree / f"games/{game}/bk2/soak")
-            ask = lambda kind: subprocess.run([sys.executable, tree / "tools/oracle_rows.py", "owed", kind], capture_output=True, text=True)  # noqa: E731
+            ask = lambda kind: subprocess.run([sys.executable, tree / "tools/oracle_rows.py", "open", "--listed", kind, "part"], capture_output=True, text=True, env={**os.environ, "TMPDIR": d})  # noqa: E731
             self.assertEqual([ask(k).returncode for k in ("recipe", "session", "cutscene")], [0, 0, 0])
             (tree / "games/spyro-2/oracle-card.conf").unlink()
             (tree / "games/spyro-1/oracle-new.conf").write_text("")
@@ -144,6 +148,30 @@ class Listed(unittest.TestCase):
         self.assertEqual((sorted(x for part in parts for x in part), parts[1][:2]), (sorted(names), [names[1], names[8]]))
         for part in (f"{len(names) + 1}/{len(names) + 1}", "0/3", "4/3", "x", ""):
             self.assertRaises(rows.Refused, rows.owed, "session", "spyro-2", part)
+
+    def test_a_run_owes_what_is_listed(self):
+        """A run opened from the list owes every row of it that was asked for, a cutscene with the parts it is listed with; an option that is none, or given twice, is refused."""
+        for more, want in ((("--game", "spyro-2"), rows.owed("cutscene", "spyro-2")), (("--row", "intro", "--game", "spyro-2"), ["spyro-2/intro:recording,ring"])):
+            folder, *names = rows.open_listed("cutscene", "-", *more)
+            self.addCleanup(shutil.rmtree, folder, True)
+            owes = json.loads((Path(folder) / "owed.json").read_text())["rows"]
+            self.assertEqual(([f"{n}:{','.join(p)}" for n, p in owes.items()], names), (want, list(owes)))
+        for more in (("--row", "nobody"), ("--game",), ("--games", "spyro-2"), ("--row", "intro", "--row", "outro")):
+            self.assertRaises(rows.Refused, rows.open_listed, "cutscene", "-", *more)
+
+    def test_how_ctest_counts_a_row(self):
+        """A row that ctest does not run, counts the other way round, counts as passed when it was not run, or has under another label is another row."""
+        with tempfile.TemporaryDirectory() as d:
+            def listed(properties):
+                """Return the one row of a build whose row has PROPERTIES."""
+                (Path(d) / "CTestTestfile.cmake").write_text(f'add_test(row "{ROOT}/{GATE}")\nset_tests_properties(row PROPERTIES {properties})\n')
+                (row,) = rows.in_ctest(d)
+                return row
+            own = listed('LABELS "oracle"')
+            self.assertEqual(own, ("ctest", f"row {GATE} | labels=oracle"))
+            for other in ('LABELS "slow"', 'LABELS "oracle" DISABLED TRUE', 'LABELS "oracle" WILL_FAIL TRUE', 'LABELS "oracle" SKIP_RETURN_CODE 2'):
+                self.assertNotEqual(listed(other), own, other)
+        self.assertTrue({"live_pad", "interrupt_stack", "soak_session_again"} <= {name.split()[0] for kind, name in rows.listed() if kind == "ctest"})
 
 
 def made(tree, *paths):
@@ -172,7 +200,8 @@ class Wrappers(unittest.TestCase):
         self.addCleanup(held.cleanup)
         self.tree = Path(held.name)
         made(self.tree, "tools", "scripts/lib", "scripts/bench", "scripts/presentation-game.sh", "scripts/soak_session.py", "scripts/check_own_timing.sh", "tests/harness/soak_oracle.sh",
-             "tests/harness/check_card_boot.sh", "tests/harness/check_cutscene_audio.sh", "tests/harness/make_full_card.py", rows.LIST)
+             "tests/harness/check_card_boot.sh", "tests/harness/check_cutscene_audio.sh", "tests/harness/make_full_card.py", "tests/harness/check_cd_head.sh",
+             "tests/harness/check_vbl_hold.sh", "tests/harness/check_loop_trace.sh", rows.LIST)
         for game, serial in (("spyro-2", "SCUS-94425"), ("spyro-3", "SCUS-94467")):
             disc = self.tree / f"games/{game}/{game}/build/{serial}.cue"
             disc.parent.mkdir(parents=True)
@@ -234,7 +263,7 @@ class Wrappers(unittest.TestCase):
         (self.tree / "window").write_text("" if spoil == "nothing written" else "".join(window))
         (self.tree / "log").write_text("psxtrace: summary: records=9 frames_compared=9 not_compared=0 hash_mismatches=0\npsxtrace: verifier end: clean (hard_failed=0)\n")
         (self.tree / "games/spyro-2/oracle-card-save.conf").write_text("GOLDEN=g.bin CARD1_FIXTURE=none CARD1_END=g.bin.card1-end.mcd\n")
-        (self.tree / "verdict").write_text(verdict_file(gate, code))
+        (self.tree / "verdict").write_text(verdict_file(gate, code, game="spyro-2", golden="g.bin"))
         program(self.tree / GATE, "echo '[psx-oracle] golden missing'\n" + ("" if code == 64 else 'cp verdict "$OPENPETE_ORACLE_RESULT"\n')
                 + ("" if spoil == "no window" else 'cp window "$OPENPETE_CARD_WINDOW"\n') + 'cp log "$OPENPETE_ORACLE_LOG"; cp left.mcd "$OPENPETE_ORACLE_CARD_OUT"\n' + f"exit {code}\n")
         return self.run_it("tests/harness/check_card_boot.sh", "--row=save-ref")
@@ -262,6 +291,64 @@ class Wrappers(unittest.TestCase):
         self.assertEqual(self.run_it(check, "--row=boot")[0], 2)
         self.program.unlink()
         self.assertEqual((self.run_it(check, "--row=boot")[0], self.run_it(check, "--row=autosave")[0]), (64, 64))
+
+    def test_the_drives_head(self):
+        """check_cd_head.sh: every game's replay, control and comparison and the title's track are owed; one that was not run is no pass and no failure, and a word it does not know is one."""
+        check = "tests/harness/check_cd_head.sh"
+        for game in ("spyro-1", "spyro-2", "spyro-3"):
+            (self.tree / f"games/{game}").mkdir(exist_ok=True)
+        shutil.copytree(self.tree / "games/spyro-2/spyro-2", self.tree / "games/spyro-1/spyro-1")
+        (self.tree / "games/spyro-1/spyro-1/build/SCUS-94425.cue").rename(self.tree / "games/spyro-1/spyro-1/build/SCUS-94228.cue")
+        for game in ("spyro-1", "spyro-2", "spyro-3"):
+            (self.tree / f"games/{game}/oracle.conf").write_text(f"GOLDEN=g.bin\nDISC={next((self.tree / f'games/{game}').rglob('*.cue'))}\n")
+        program(self.program, 'touch "$OPENPETE_XA_LOG"\n')
+        program(self.tree / GATE, 'c="$(cat "code.$2")"\necho "[psx-oracle] golden missing"\n[ "$c" != 4 ] || echo \'{"records": 9}\' > "$OPENPETE_ORACLE_RESULT"\nexit "$c"\n')
+        (self.tree / "tools/getlocp_check.py").write_text("import sys\nrate = '--rate' in sys.argv\nsays = open('says').read()\n"
+                                                          "print('[getlocp] not_replayed=0 over=9 x verdict=' + ('FAIL' if rate else says))\nsys.exit(rate or says != 'PASS')\n")
+        (self.tree / "tools/xa_head_check.py").write_text("print('[xa-head] spyro-2 verdict=PASS')\n")
+        for says, codes, want in (("PASS", (4, 4, 4), 0), ("FAIL", (4, 4, 4), 2), ("PASS", (4, 64, 4), 64), ("PASS", (64, 2, 4), 2), ("PASS", (4, 4, 0), 2)):
+            (self.tree / "says").write_text(says)
+            for n, code in enumerate(codes, 1):
+                (self.tree / f"code.spyro-{n}").write_text(str(code))
+            code, printed = self.run_it(check)
+            self.assertEqual(code, want, (says, codes, printed))
+        self.assertEqual(self.run_it(check, "--games=spyro-2")[0], 2)
+
+    def test_a_held_vblank(self):
+        """check_vbl_hold.sh: a leg whose replay was not run is 64, one that said nothing 2, and a row or an option it does not know 2."""
+        check = "tests/harness/check_vbl_hold.sh"
+        for gate, want in ((64, 64), (0, 2), (2, 2)):
+            program(self.tree / GATE, f"exit {gate}\n")
+            code, printed = self.run_it(check, "--row=hold-on")
+            self.assertEqual(code, want, (gate, printed))
+        self.assertEqual([self.run_it(check, wrong)[0] for wrong in ("--row=nothing", "--rows=cadence")], [2, 2])
+        self.program.unlink()
+        self.assertEqual(self.run_it(check, "--row=cadence")[0], 64)
+
+    def test_loop_traces(self):
+        """check_loop_trace.sh: every row of the manifest is owed and held to its line; one that was not run beside one that passed is no pass, and a row or an option it does not know is 2."""
+        check = ("tests/harness/check_loop_trace.sh", "--game", "spyro-2")
+        (self.tree / "games/spyro-2/corpus").mkdir()
+        manifest = self.tree / "games/spyro-2/corpus/loop-trace.manifest"
+        manifest.write_text("one | boot | - | - | iterations\ntwo | boot | - | - | iterations\n")
+        (self.tree / "tests/golden/spyro-2").mkdir(parents=True)
+        base = self.tree / "tests/golden/spyro-2/loop-trace-baseline.tsv"
+        (self.tree / "tests/harness/looptrace.py").write_text("import sys\nprint({'digest': 'abc 9', 'counts': open('counts').read()}[sys.argv[1]])\n")
+        program(self.program, 'echo x > "$OPENPETE_LOOP_TRACE"\n')
+        for counts, second, want in (("iterations=9", "abc", 0), ("iterations=9", "abd", 2), ("iterations=0", "abc", 3)):
+            (self.tree / "counts").write_text(counts)
+            base.write_text(f"one\t0\t9\tabc\tx\ntwo\t0\t9\t{second}\tx\n")
+            code, printed = self.run_it(*check)
+            self.assertEqual(code, want, (counts, second, printed))
+        (self.tree / "counts").write_text("iterations=9")
+        base.write_text("one\t0\t9\tabc\tx\n")
+        self.assertEqual(self.run_it(*check)[0], 2)                       # a row without its line
+        self.assertEqual(self.run_it(*check, "--row", "one")[0], 0)
+        self.assertEqual([self.run_it(*check, *wrong)[0] for wrong in (("--row", "nobody"), ("--rows", "one"))], [2, 2])
+        manifest.write_text("one | boot | - | - | iterations\ntwo | bk2 | gone.bk2 | - | iterations\n")
+        self.assertEqual(self.run_it(*check)[0], 64)                      # one passed, one was not run
+        manifest.unlink()
+        self.assertEqual(self.run_it(*check)[0], 2)
 
     def test_cutscenes(self):
         """check_cutscene_audio.sh: the recording is there, whole and of this recorder before a row is played on it; the instrument's word decides."""

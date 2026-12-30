@@ -60,6 +60,8 @@ for _k in $(compgen -e | grep '^OPENPETE_ORACLE_' | grep -vxE 'OPENPETE_ORACLE_(
     echo "[psx-oracle-all] $_k is set in the environment; unset it: the rows are set up here" >&2
     exit 2
 done
+# Nor another program: which one ran would stand in no line of the table.
+[[ -z "${OPENPETE_BIN:-}" ]] || (( WIN_SMOKE )) || { echo "[psx-oracle-all] OPENPETE_BIN is set in the environment; unset it: the table is of this tree's build" >&2; exit 2; }
 # A row whose golden, binary or disc is absent fails the full table;
 # OPENPETE_ORACLE_REQUIRE=0 lets it be skipped, with exit 64.
 (( WIN_SMOKE )) || export OPENPETE_ORACLE_REQUIRE="${OPENPETE_ORACLE_REQUIRE:-1}"
@@ -67,10 +69,13 @@ PASSTHRU=("$@")
 JOBS="${OPENPETE_ORACLE_JOBS:-$(( WIN_SMOKE ? 2 : 3 ))}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "[psx-oracle-all] OPENPETE_ORACLE_JOBS=$JOBS is not a positive count" >&2; exit 2; }
 
-# The rows owed are those of the committed list, and the tree has to have the same.
-ROWS="$(python3 tools/oracle_rows.py owed recipe)" || exit 2
-(( ! WIN_SMOKE )) || ROWS="$(grep '/demo$' <<< "$ROWS")"
+# Open the run with the rows of the committed list; the tree has to have the same. The
+# gate writes its verdict into the run's folder, and tools/oracle_rows.py makes of the
+# results what this script returns.
+owes=(gate,exit); (( ! WIN_SMOKE )) || owes=(gate=TRUNCATED,exit --row demo)
+ROWS="$(python3 tools/oracle_rows.py open --listed recipe "${owes[@]}")" || exit 2
 mapfile -t ROWS <<< "$ROWS"
+RUN="${ROWS[0]}" ROWS=("${ROWS[@]:1}")
 GAMES=()
 for r in "${ROWS[@]}"; do [[ " ${GAMES[*]} " == *" ${r%%/*} "* ]] || GAMES+=("${r%%/*}"); done
 
@@ -117,15 +122,12 @@ else
     trap drop_logs EXIT
 fi
 
-# Run every row, at most JOBS gates at once. The gate writes its verdict into the
-# run's folder, and tools/oracle_rows.py makes of the results what this script returns.
-owes=gate,exit; (( ! WIN_SMOKE )) || owes=gate=TRUNCATED,exit
-RUN="$(python3 tools/oracle_rows.py open "${ROWS[@]/%/:$owes}")" || exit 2
+# Run every row, at most JOBS gates at once.
 play() {
     local g="$1" row="$2" log="$3" recipe=oracle.conf rc=0; shift 3
     [[ "$row" == demo ]] || recipe="oracle-$row.conf"
     env "OPENPETE_ORACLE_RESULT=$RUN/$g.$row.gate.json" "${env_args[@]}" tests/harness/check_psx_oracle.sh --game "$g" --recipe "games/$g/$recipe" "$@" >"$log" 2>&1 || rc=$?
-    python3 tools/oracle_rows.py ran "$RUN" "$g/$row" "$rc" "$log"
+    python3 tools/oracle_rows.py ran "$RUN" "$g/$row" "$rc" "$log" "games/$g/$recipe"
 }
 for r in "${ROWS[@]}"; do
     g="${r%%/*}" row="${r#*/}" env_args=() args=()

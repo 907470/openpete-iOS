@@ -978,10 +978,10 @@ class Callers(unittest.TestCase):
             shutil.copy(ROOT / "scripts/check_psx_oracle_all.sh", tree / "scripts")
             (tree / "tools").mkdir()
             shutil.copy(ROOT / "tools/oracle_rows.py", tree / "tools")
-            (tree / "games/spyro-9/oracle.conf").write_text("")
+            (tree / "games/spyro-9/oracle.conf").write_text("GOLDEN=g.bin\n")
             owed = tree / "tests/harness/oracle_owed.txt"
             owed.write_text("recipe spyro-9/demo\n")
-            result = "[ -z \"$V\" ] || printf '{\"verdict\":\"%s\",\"exit\":%s,\"owed\":[1],\"ran\":[1],\"findings\":[]}' $V > \"$OPENPETE_ORACLE_RESULT\"\n"
+            result = "[ -z \"$V\" ] || printf '{\"verdict\":\"%s\",\"exit\":%s,\"owed\":[1],\"ran\":[1],\"findings\":[],\"game\":\"%s\",\"golden\":\"g.bin\",\"with\":[\"OPENPETE_X=1\"]}' $V \"$2\" > \"$OPENPETE_ORACLE_RESULT\"\n"
             gate = tree / GATE
             gate.write_text("#!/bin/sh\nexit 0\n")
             gate.chmod(0o755)
@@ -993,6 +993,8 @@ class Callers(unittest.TestCase):
                 run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True,
                                      env=dict(os.environ, **{"OPENPETE_ORACLE_" + knob: "1"}))
                 self.assertEqual((run.returncode, "OPENPETE_ORACLE_" + knob in run.stderr, (tree / "started").exists()), (2, True, False))
+            run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True, env=dict(os.environ, OPENPETE_BIN="/another/openpete"))
+            self.assertEqual((run.returncode, "OPENPETE_BIN is set" in run.stderr, (tree / "started").exists()), (2, True, False), run.stderr)
             for code in CODES:
                 gate.write_text(f"#!/bin/sh\necho '[psx-oracle] verdict: PASS'\nV='PASS 0'\n{result if code != 64 else ''}exit {code}\n")
                 gate.chmod(0o755)
@@ -1011,7 +1013,7 @@ class Callers(unittest.TestCase):
                 gate.write_text(f"#!/bin/sh\necho '[psx-oracle] verdict: PASS'\nV='{v}'\n{result}exit 0\n")
                 self.assertEqual(subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True, env=dict(os.environ, TMPDIR=d)).returncode, 2, v)
             for name in ("oracle-card.conf", "oracle-card-load.conf"):
-                (tree / "games/spyro-9" / name).write_text("")
+                (tree / "games/spyro-9" / name).write_text("GOLDEN=g.bin\n")
             gate.write_text(f"#!/bin/sh\necho \"$@\" >> {tree}/calls\necho '[psx-oracle] verdict: PASS'\nV='PASS 0'\n{result}exit 0\n")
             # A recipe the list does not name, and one it names alone, end it before a row is played.
             self.assertEqual((subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], capture_output=True).returncode, (tree / "calls").exists()), (2, False))
@@ -1021,6 +1023,7 @@ class Callers(unittest.TestCase):
             run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh", "--", "--no-lod"], text=True, capture_output=True)
             rows = re.findall(r"^spyro-9/(\S+) +PASS ", run.stdout, re.M)
             self.assertEqual((run.returncode, sorted(rows)), (0, ["card", "card-load", "demo"]), run.stdout)
+            self.assertEqual(len(re.findall(r"^spyro-9/\S+ +PASS .* with: OPENPETE_X=1$", run.stdout, re.M)), 3, run.stdout)
             # Every recipe once; the caller's flags with the demo's alone.
             self.assertEqual(sorted((tree / "calls").read_text().splitlines()), [
                 "--game spyro-9 --recipe games/spyro-9/oracle-card-load.conf", "--game spyro-9 --recipe games/spyro-9/oracle-card.conf",
@@ -1052,6 +1055,14 @@ class Callers(unittest.TestCase):
         # A pad that is connected to the machine is none of the game's.
         for run in (text, (ROOT / "scripts/check_own_timing.sh").read_text()):
             self.assertRegex(run, r"--input-lock 1 ")
+
+    def test_dist_gate_of_every_game(self):
+        """The package check over every game ends red when one failed, whichever other was not run."""
+        text = (ROOT / "scripts/check_dist_first_boot.sh").read_text()
+        worst = re.search(r"^ +# A game that failed outweighs.*\n( +case \$rc in .* esac)$", text, re.M)[1]
+        for codes, want in (("0 0 0", 0), ("0 64 0", 64), ("2 64 0", 2), ("64 2 0", 2), ("64 0 1", 1), ("134 64 0", 134)):
+            said = subprocess.run(["bash", "-c", f"worst=0; for rc in {codes}; do {worst.strip()}; done; echo $worst"], capture_output=True, text=True).stdout
+            self.assertEqual(int(said), want, codes)
 
     def test_guard_and_ubsan_rows(self):
         """The RAM guard's row and the UBSan row are green on the gate's 0 alone, whatever the log says."""

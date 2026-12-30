@@ -930,14 +930,17 @@ output: every finding, or why nothing ran, and the verdict.
 
 A script that plays several rows, or judges one in several parts, works out no exit code
 of its own. It opens a run of `tools/oracle_rows.py` with what each row owes (the gate's
-verdict file and exit code, the card's commands, the card), each instrument tells its
+verdict file and exit code, the card's commands, the card), or with the rows of a kind
+the committed list has (`open --listed`), each instrument tells its
 result into the run's folder, and the script ends with `oracle_rows.py close`: 0 when
 every row owed passed in every part, 2 when one failed or a part has no result, 3 when
 one was VACUOUS, 64 when one was not run and none is red. So do
 `scripts/check_psx_oracle_all.sh`, `tests/harness/soak_oracle.sh`,
-`check_card_boot.sh`, `check_cutscene_audio.sh` and `scripts/check_own_timing.sh`.
+`check_card_boot.sh`, `check_cutscene_audio.sh`, `check_cd_head.sh`, `check_vbl_hold.sh`,
+`check_loop_trace.sh` and `scripts/check_own_timing.sh`.
 `tests/harness/oracle_owed.txt` names every recipe, session, cutscene and ctest row that
-is owed; `oracle_rows.py write BUILD` makes it from the tree and from ctest, and a row
+is owed, a ctest row with its labels and with what ctest takes for its pass
+(`SKIP_RETURN_CODE`, `DISABLED`, `WILL_FAIL`); `oracle_rows.py write BUILD` makes it from the tree and from ctest, and a row
 that is gone, or new and not listed, is refused before anything runs
 (`oracle_rows_selftest`, `oracle_rows_listed`).
 
@@ -984,7 +987,8 @@ distinguishable from a flickering one.
 
 ### Environment knobs
 
-- `OPENPETE_BIN`, `OPENPETE_DISC` - binary and disc overrides.
+- `OPENPETE_BIN`, `OPENPETE_DISC` - binary and disc overrides. The table of every
+  recipe refuses `OPENPETE_BIN`, and shows what else a row was given.
 - `OPENPETE_FRAME_LIMIT` - refused; a short run is asked for with
   `--truncate VBLS`.
 - `PSXTRACE_KEEP_GOING=1` - passes `--psxtrace-keep-going`, comparing every
