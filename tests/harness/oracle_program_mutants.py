@@ -55,9 +55,10 @@ AT = "the block of the row the fault acts at"
 STOPS = ["complaints", "exit", "records", "replay", "verifier"]
 # name, row, file, the texts changed and what each becomes, the checks that have to notice.
 MUTANTS = (
-    ("no comparison of openpete's own VSync", DEMO, THUNKS, {WAIT: "", QUERY: "", RETURN: ""}, ["own-vsync"]),
-    ("no comparison at a wait's return", DEMO, THUNKS, {RETURN: ""}, ["own-vsync"]),
-    ("no comparison of the counter from record 100 on", DEMO, THUNKS, {QUERY: EARLY + QUERY, RETURN: EARLY + RETURN}, ["own-vsync"]),
+    # On the recorded clock the SPU clock's check counts its waits against the wait returns compared, so it goes red with them.
+    ("no comparison of openpete's own VSync", DEMO, THUNKS, {WAIT: "", QUERY: "", RETURN: ""}, ["own-spu-clock", "own-vsync"]),
+    ("no comparison at a wait's return", DEMO, THUNKS, {RETURN: ""}, ["own-spu-clock", "own-vsync"]),
+    ("no comparison of the counter from record 100 on", DEMO, THUNKS, {QUERY: EARLY + QUERY, RETURN: EARLY + RETURN}, ["own-spu-clock", "own-vsync"]),
     ("one query never compared though the run goes on", DEMO, THUNKS, {QUERY: ONCE + QUERY}, ["own-vsync"]),
     # One share of the period in 10,000 is some 270 samples over that recording.
     *((f"the SPU's own period is {name}", PLAYED, THUNKS, {PERIOD: PERIOD.replace("527722650", str(period))}, ["own-spu-clock"])
