@@ -448,12 +448,12 @@ void render_paths_canon_snapshot(void) {
  * capture, before any is stamped (openpete_native_scene_note_game_capture).
  *
  * A scene a runahead speculation opens drops the intervals and marks but
- * keeps the epoch: the producers gated to the committed tick's render
- * (spyro_native_canon_capture_open) stamp no speculative capture, so a new
- * epoch would leave their committed captures stale at the canonical present
- * that follows the rollback, and the re-extract would drop every moby and
- * the player. Producers that capture on every render replace their set
- * within the epoch.
+ * keeps the epoch: one canonical present closes it over the committed render
+ * and the speculated ones. Producers that capture on every render replace
+ * their set within the epoch. One gated to the committed tick's render
+ * (spyro_native_canon_capture_open) stamps no speculative capture, so a new
+ * epoch would leave its committed capture stale at that present and the
+ * re-extract would drop it.
  * @param frame The VBL stamp of the scene being opened. */
 static void render_paths_superseded(unsigned frame) {
     int w = 0;

@@ -1,6 +1,8 @@
 #ifndef SPYRO_RENDERER_INTERP_REGIONS_H
 #define SPYRO_RENDERER_INTERP_REGIONS_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,7 +21,8 @@ extern "C" {
  * entries of the same class, which is stable across the halves and blind to
  * other classes' traffic. A moby outside the pool keys by its address. The
  * capture walk and the shaded-path consumers both call it, so their keys
- * agree.
+ * agree. On a present under --runahead the key is the one the newest object
+ * capture took the record under (game_interp_captured_key).
  * @param m The moby's guest address.
  * @return The key. */
 uint32_t game_interp_moby_key(uint32_t m);

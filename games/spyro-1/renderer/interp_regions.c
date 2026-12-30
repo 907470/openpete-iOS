@@ -25,6 +25,8 @@
 #include "openpete_interp.h"
 #include "openpete_env_rows.h"
 #include "openpete_interp_objs.h"
+#include "openpete.h"             /* openpete_runahead_get */
+#include "openpete_subtick_view.h" /* openpete_subtick_view_active */
 #include "renderer/interp_regions_gen.h"
 #include "openpete_psx.h"          /* openpete_psx_to_host_span */
 #include "interp_regions.h"
@@ -167,8 +169,12 @@ static uint32_t hud_same_class_ordinal(uint32_t top, uint32_t ord, uint16_t cls)
     return n;
 }
 
-/* Identities tried in the order renderer/interp_regions.h lists them. */
-uint32_t game_interp_moby_key(uint32_t m) {
+/** @brief Derive a moby's interp key from guest memory.
+ *
+ * Identities are tried in the order renderer/interp_regions.h lists them.
+ * @param m The moby's guest address.
+ * @return The key. */
+static uint32_t moby_key_derive(uint32_t m) OP_REQUIRES(sim) {
     /* Credits letters: (class, record index, generation). The roll's draw
      * (func_credits_8007BFD0) allocates one HUD-pool moby per CreditsLetter
      * record in record order, so a same-class pool ordinal would rename every
@@ -215,7 +221,7 @@ uint32_t game_interp_moby_key(uint32_t m) {
      * screen Y, which draw.c writes as 198 - yOffset with no other term, AND the
      * class the source slot recorded. Two gems cannot satisfy all three. */
     {
-        static int s_fly = -1;
+        static int s_fly OP_GUARDED_BY(sim) = -1;
         if (s_fly < 0) { const char* e = op_envrow_get("OPENPETE_GEM_FLYOUT_KEY"); s_fly = (e && *e) ? (*e != '0') : 1; }
         const uint8_t* mh0 = s_fly ? (const uint8_t*)openpete_psx_to_host_span(m, MOBY_STRIDE) : NULL;
         uint16_t cls0 = 0; if (mh0) memcpy(&cls0, mh0 + 0x36, 2);
@@ -280,6 +286,18 @@ uint32_t game_interp_moby_key(uint32_t m) {
     return m;
 }
 
+/* A led present: the pool, its top word and the fly-out sources in guest
+ * memory are the committed tick's, so the key is the one the record was
+ * captured under. */
+uint32_t game_interp_moby_key(uint32_t m) {
+    OP_ROLE_ASSERT(sim);
+    if (openpete_runahead_get() > 0 && openpete_subtick_view_active()) {
+        uint32_t captured;
+        if (game_interp_captured_key(m, &captured)) return captured;
+    }
+    return moby_key_derive(m);
+}
+
 extern unsigned openpete_frame;
 
 /** @brief Read a guest word through a bounds-checked span; 0 when it does not map. */
@@ -315,6 +333,7 @@ static void capture_glow_owner_mobys(void) OP_REQUIRES(sim) {
  * (game_credits_track) that the game_interp_moby_key calls below read. */
 static void spyro_interp_extra_pools(void) OP_REQUIRES(sim) {
     game_interp_hud_batch_begin();   /* HUD pool keys below read one table */
+    spyro_native_note_tick_camera();
 
     /* Static 3D HUD icons (g_Hud.m_Mobys[12]) - stride-0x58 Mobys OUTSIDE
      * g_LevelMobys. They spin (m_Rotation @ +0x44); capture them so the sub-tick

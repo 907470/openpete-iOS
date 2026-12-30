@@ -149,6 +149,16 @@ void game_interp_stage_captured_pool(uint32_t base, uint32_t n, uint32_t stride,
  * walk's time, one line per call. */
 void game_interp_stage_captured_mobys(void) OP_REQUIRES(sim);
 
+/** @brief The interp key the newest object capture took the moby record at an address under.
+ *
+ * A key derived from guest memory (a pool ordinal, a source fingerprint) is
+ * not derivable after a runahead rollback; the capture's own is. Valid on a
+ * present that ran game_interp_stage_captured_mobys, for its whole length.
+ * @param addr The record's PSX address.
+ * @param key Receives the key; may be NULL.
+ * @return 1 when the capture took a moby record at @p addr, else 0. */
+int game_interp_captured_key(uint32_t addr, uint32_t* key) OP_REQUIRES_SHARED(sim);
+
 /** @brief Open the draw-time moby stash for the current canonical-render epoch.
  *
  * A game's draw hook calls this, then game_interp_moby_stash_put per moby the

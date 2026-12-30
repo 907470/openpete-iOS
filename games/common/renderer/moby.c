@@ -466,14 +466,15 @@ static uint8_t* s_canon_spec_prev = s_canon_spec_buf[1];  /* the capture a later
 static uint32_t s_canon_spec_epoch = 0;   /* canonical-render epoch at capture (freshness gate) */
 static uint32_t s_canon_spec_prev_epoch = 0;
 static int     s_canon_spec_valid = 0;
+static unsigned s_canon_spec_vbl OP_GUARDED_BY(sim);   /* the scene's VBL at capture */
 static int     s_held_scratch = 0;        /* the game staged tick N-1's scratch (moby_native_held_scratch) */
-/** @brief Copies the specular scratch window at the canonical moby hook for the sub-tick SPEC bracket. */
+/** @brief Copies the specular scratch window at the canonical moby hook for the sub-tick SPEC bracket.
+ *
+ * Every render copies it, a speculated one included, as every render's
+ * regular pass clears s_canon_spec_valid: a render whose regular pass cleared
+ * it and whose specular pass could not set it again would leave its specular
+ * mobys out of every sub-tick present. */
 static void moby_native_capture_spec_scratch(void) OP_REQUIRES(sim) {
-    /* Runahead: a speculative fire must not stamp or overwrite the canonical
-     * SPEC capture - the stamp would be the uncommitted epoch and the SPEC
-     * pass would skip on every intermediate present, strobing specular
-     * mobys. */
-    if (!spyro_native_canon_capture_open()) return;
     if (!SPEC_SCR_LEN || SPEC_SCR_LEN > SPEC_SCR_MAX) return;
     const void* h = openpete_subtick_host_span(moby_game.scratch + SPEC_SCR_LO, SPEC_SCR_LEN);
     if (!h) return;
@@ -485,6 +486,13 @@ static void moby_native_capture_spec_scratch(void) OP_REQUIRES(sim) {
     memcpy(s_canon_spec, h, SPEC_SCR_LEN);
     s_canon_spec_valid = 1;
     s_canon_spec_epoch = epoch;
+    s_canon_spec_vbl = openpete_native_scene_game_frame();
+}
+
+void moby_native_spec_retire_unshown(void) OP_REQUIRES(sim) {
+    if (openpete_runahead_get() > 0 && s_canon_spec_epoch == spyro_native_canon_epoch_stamp() &&
+        s_canon_spec_vbl != openpete_native_scene_game_frame())
+        s_canon_spec_valid = 0;
 }
 
 /** @brief The specular scratch a sub-tick pass replays, tick N-1's on a held cut.
@@ -4158,6 +4166,31 @@ static int moby_run_once_hidden(CPUState* cpu, uint32_t m, unsigned cls) {
  * set. Extends s_recs[]/s_proj[]; build_walk_tris then walks the union.
  * Inert at 4:3 without --no-lod. */
 static uint32_t s_specq_moby[MAX_RECORDS]; static int s_specq_n;   /* last SPEC-pass moby set */
+static int trail_reveals(uint32_t m) OP_REQUIRES(sim);
+
+/** @brief Whether the specular pass of the picture being built draws a moby, by the set of the last specular pass.
+ *
+ * A render without a specular pass leaves the set of an earlier one standing.
+ * Under --runahead a sub-tick present counts the set only while its specular
+ * replay is shown.
+ * @param m The Moby address.
+ * @return 1 when the pass draws the moby, else 0. */
+static int specq_has(uint32_t m) {
+    if (s_in_reextract && openpete_runahead_get() > 0 && !moby_spec_shown()) return 0;
+    for (int k = 0; k < s_specq_n; k++) if (s_specq_moby[k] == m) return 1;
+    return 0;
+}
+
+/** @brief Whether a moby alive in guest memory is dead or gone in the tick a sub-tick present shows.
+ *
+ * Under --runahead guest memory is the committed tick's while the present
+ * shows the led one, and the newest object capture took every live moby of
+ * the led array.
+ * @param m The Moby address.
+ * @return 1 when the led tick lacks the moby, else 0; 0 on a canonical pass. */
+static int moby_led_gone(uint32_t m) OP_REQUIRES(sim) {
+    return s_in_reextract && openpete_runahead_get() > 0 && !game_interp_captured_key(m, NULL);
+}
 /* Reveal-producer split: the per-moby field rebuild and the model decode. Under
  * extended LOD this loop, not the queue pass, is where moby extraction lives. */
 static long s_us_rvdec, s_us_rvfields, s_us_reveal;
@@ -4364,7 +4397,7 @@ static int append_revealed_regular_inner(CPUState* cpu) OP_REQUIRES(sim) {
     while (m >= 0x80000000u && guard++ < 4096) {
         uint8_t stt = cpu->read_byte(m + game_layout.moby.state_off);
         if (stt == 0xFF) break;                        /* array sentinel */
-        if (stt >= 0x80) { TRC("skip=dead stt=%02X", stt); m += game_layout.moby.array_stride; continue; }      /* dead/inactive */
+        if (stt >= 0x80 || moby_led_gone(m)) { TRC("skip=dead stt=%02X", stt); m += game_layout.moby.array_stride; continue; }      /* dead/inactive */
         if (moby_run_once_hidden(cpu, m, (unsigned)cpu->read_half(m + game_layout.moby.class_off))) {
             TRC("skip=run-once (retires on its first update)");
             m += game_layout.moby.array_stride; continue;
@@ -4390,8 +4423,7 @@ static int append_revealed_regular_inner(CPUState* cpu) OP_REQUIRES(sim) {
          * would feed the moby from neither pass for one tick. While the moby
          * is still canonically in range (admit_canon) the snapshot is
          * trusted, which keeps the coplanar-copy protection. */
-        int in_spec_snap = 0;
-        for (int k = 0; k < s_specq_n; k++) if (s_specq_moby[k] == m) { in_spec_snap = 1; break; }
+        const int in_spec_snap = specq_has(m);
         moby_fields f;
         int bok;
         { uint64_t t0 = tier_dbg_on() ? openpete_phase_now_us() : 0;
@@ -4446,7 +4478,8 @@ static int append_revealed_regular_inner(CPUState* cpu) OP_REQUIRES(sim) {
          * never get m_WasDrawn set; t4e is where the .s's pop-damping needs
          * a mirror - the widescreen edge / --no-lod ceiling). */
         int hyst_canon = (cpu->read_byte(m + game_layout.moby.drawn_off) & 1u) ? 0x200 : 0;
-        int hyst = (hyst_canon || reveal_prev_has(m)) ? 0x200 : 0;
+        const int trailing = trail_reveals(m);   /* drawn by an earlier queue of the lead: its drawn bit was set */
+        int hyst = (hyst_canon || trailing || reveal_prev_has(m)) ? 0x200 : 0;
         int32_t cx = (int32_t)cpu->read_word(game_layout.cam.position + 0u),
                 cy = (int32_t)cpu->read_word(game_layout.cam.position + 4u),
                 cz = (int32_t)cpu->read_word(game_layout.cam.position + 8u);
@@ -4495,8 +4528,9 @@ static int append_revealed_regular_inner(CPUState* cpu) OP_REQUIRES(sim) {
         /* central + canonically-admitted = the .s queue's territory (anything
          * there and not in the queue was cull-rejected for a non-box reason -
          * leave it); central + beyond-canonical is the no-lod clause's NEW
-         * coverage. */
-        if (central && admit_canon) { TRC("skip=ceded-to-canon sx=%.0f", sx); m += game_layout.moby.array_stride; continue; }
+         * coverage. A led queue was culled under a later camera than this
+         * present's, so what that camera's cone dropped is drawn here. */
+        if (central && admit_canon && !trailing) { TRC("skip=ceded-to-canon sx=%.0f", sx); m += game_layout.moby.array_stride; continue; }
         if (sx < (double)xlo - margin || sx > (double)xhi + margin) { TRC("skip=off-window sx=%.0f", sx); m += game_layout.moby.array_stride; continue; }  /* outside widened view (+radius) */
         /* Occlusion cull, exactly as the queue pass tests its own records: a
          * moby behind nearer world-opaque depth costs a full decode + walk for
@@ -5164,8 +5198,7 @@ static void qmiss_live_candidates(CPUState* cpu) {
  * @return 1 when held, else 0. */
 static int qmiss_is_held(uint32_t m) {
     for (int k = 0; k < s_reg_moby_n; k++) if (s_reg_moby[k] == m) return 1;
-    for (int k = 0; k < s_specq_n; k++) if (s_specq_moby[k] == m) return 1;
-    return 0;
+    return specq_has(m);
 }
 
 /* The trailing edge of the sub-tick queue. A sub-tick present draws the
@@ -5178,8 +5211,13 @@ static int qmiss_is_held(uint32_t m) {
  * camera or motion verdict, not a candidate-list change). */
 static uint32_t s_trail_prevq[MAX_RECORDS]; static int s_trail_prevq_n;
 static uint32_t s_trail_epoch;
-/* The queue of the last pass latched, a runahead speculation's included, and
- * its VBL: the tick before a speculated one. */
+/* The mobys a speculated render's queue is compared with, and the VBL of the
+ * last pass latched. The set is the queue of the render before it; when the
+ * present's camera stays on the committed timeline
+ * (openpete_interp_ra_commit_active), it is every queue since the one the
+ * committed tick followed, the specular ones since the committed tick's
+ * included, since that camera then lies up to the whole lead behind the led
+ * queue's. */
 static uint32_t s_trail_lastq[MAX_RECORDS] OP_GUARDED_BY(sim); static int s_trail_lastq_n OP_GUARDED_BY(sim);
 static unsigned s_trail_vbl OP_GUARDED_BY(sim);
 static uint32_t s_trail_cand[MAX_RECORDS];  static int s_trail_cand_n;
@@ -5272,25 +5310,115 @@ static int moby_array_has(uint32_t m, uint32_t head, uint32_t slots) {
     return stride && m >= head && (m - head) % stride == 0u && (m - head) / stride < slots;
 }
 
+/** @brief Return 0 when OPENPETE_MOBY_TRAIL is set to 0, else 1, read once.
+ *
+ * An in-binary A/B switch for the trailing-edge records of the sub-tick pass.
+ * @return 1 when the trailing-edge records are on. */
+static int trail_enabled(void) {
+    static int on = -1;
+    if (on < 0) { const char* e = op_envrow_get("OPENPETE_MOBY_TRAIL"); on = !(e && *e == '0'); }
+    return on;
+}
+
+/** @brief Whether the presents under runahead keep the committed tick's camera while they show the led tick's queues.
+ * @return 1 when they do, else 0. */
+static int trail_camera_committed(void) {
+    return openpete_runahead_get() > 0 && openpete_interp_ra_commit_active();
+}
+
+int moby_native_trail_mobys(const uint32_t** out) OP_REQUIRES_SHARED(sim) {
+    *out = s_trail_cand;
+    return s_trail_vbl == openpete_frame && trail_camera_committed() && trail_enabled() ? s_trail_cand_n : 0;
+}
+
+/** @brief Whether the trailing-edge records are drawn at the current view.
+ *
+ * At the canonical view they always are. A widened view and --no-lod draw them
+ * only where the present's camera lies behind the queue's by a runahead lead.
+ * @return 1 when they are, else 0. */
+static int trail_view_on(void) {
+    return trail_enabled() && ((!s_view.extended && !openpete_no_lod) || trail_camera_committed());
+}
+
+/** @brief The admission of a trailing-edge candidate at the view presented: qmiss_admits at the canonical view, else the cull with the view's slopes and range.
+ *
+ * Under --no-lod the box and the range arm do not reject, since the
+ * extended-LOD clause of the reveal draws what they do. The Spyro 1 mirror has
+ * no widened form: its reveal walk admits by the presented window itself.
+ * @param cpu The guest CPU state, read only.
+ * @param m The Moby address.
+ * @return 1 when admitted, 0 when rejected, -1 when untested. */
+static int trail_admits(CPUState* cpu, uint32_t m) {
+    if (!moby_game.cull_view_admits || (!s_view.extended && !openpete_no_lod)) return qmiss_admits(cpu, m, 1u);
+    switch (moby_game.cull_view_admits(cpu, m, 1u, moby_native_view_widen(), moby_native_view_vwiden(),
+                                       openpete_no_lod)) {
+    case MOBY_WIDE_OTHER_KIND: return -1;
+    case MOBY_WIDE_CANONICAL:
+    case MOBY_WIDE_ADMIT:      return 1;
+    case MOBY_WIDE_OUTSIDE:
+    case MOBY_WIDE_RANGE:      return openpete_no_lod != 0;
+    default:                   return 0;
+    }
+}
+
+/** @brief Whether the Spyro 1 reveal walk draws a moby of the cull's own territory because it is a trailing-edge candidate.
+ *
+ * On a sub-tick present of a led queue under the committed camera alone;
+ * elsewhere a moby the 4:3 cone would admit is left to the queue.
+ * @param m The Moby address.
+ * @return 1 when the walk draws it, else 0. */
+static int trail_reveals(uint32_t m) OP_REQUIRES(sim) {
+    return s_in_reextract && trail_camera_committed() && trail_enabled() && trail_cand_has(m);
+}
+
+/** @brief Join a pass's queue to the set the next speculated render's queue is compared with.
+ *
+ * @param q The queue's mobys, each once.
+ * @param n Their count. */
+static void trail_lastq_join(const uint32_t* q, int n) OP_REQUIRES(sim) {
+    const int before = s_trail_lastq_n;
+    for (int k = 0; k < n && s_trail_lastq_n < MAX_RECORDS; k++) {
+        int dup = 0;
+        for (int i = 0; i < before && !dup; i++) dup = s_trail_lastq[i] == q[k];
+        if (!dup) s_trail_lastq[s_trail_lastq_n++] = q[k];
+    }
+}
+
+/** @brief Roll the set the next speculated render's queue is compared with over the queue just latched (s_reg_moby).
+ *
+ * With the present's camera on the led timeline the set is that queue. With it
+ * on the committed timeline the queue joins the set, which a committed render
+ * starts from its own previous queue; the render's specular queue joins at its
+ * own pass, which runs later.
+ * @param led Nonzero for a speculated render. */
+static void trail_lastq_roll(int led) OP_REQUIRES(sim) {
+    if (!trail_camera_committed()) s_trail_lastq_n = 0;
+    else if (!led) {
+        memcpy(s_trail_lastq, s_trail_prevq, (size_t)s_trail_prevq_n * sizeof s_trail_prevq[0]);
+        s_trail_lastq_n = s_trail_prevq_n;
+    }
+    trail_lastq_join(s_reg_moby, s_reg_moby_n);
+}
+
 /** @brief Latch the trailing-edge candidates on a regular pass of the game's render.
  *
  * Runs after s_reg_moby holds the pass's queue set, while the guest view
  * holds the camera the cull ran under, once per render. A runahead epoch
- * renders the committed tick and then the speculated ones. A game that replays
- * a copy of the cull's queue shows the last render's copy, so each speculated
- * render latches against the render before it; the Spyro 1 mirror replays the
- * committed tick's queue, so it latches on that alone. A committed render's
- * previous queue is the previous committed one's. A moby of the previous queue that the new queue lacks becomes a
- * candidate when the game's cull (qmiss_admits: the Spyro 1 mirror, or
- * cull_view_admits at 4:3), run with the drawn byte the previous queue left
- * set (bit 0, the cull's box hysteresis), rejects it at this camera; one the
+ * renders the committed tick and then the speculated ones, and the present
+ * shows the last render's queue, so each speculated render latches against the
+ * set trail_lastq_roll keeps of the renders before it. A committed render's
+ * previous queue is the previous committed one's. A moby of the previous queue
+ * that the new queue lacks becomes a candidate when the game's cull
+ * (trail_admits), run with the drawn byte the previous queue left set (bit 0,
+ * the cull's box hysteresis), rejects it at this camera; one the
  * cull admits left the queue for a reason the test does not model and is
  * never re-admitted. Runs for the Spyro 1 mirror (host_reveal, no
  * cull_view_admits) and for a game with cull_view_admits and reveal_record;
  * elsewhere the set stays empty. A previous-queue moby that is no longer a
  * slot of the moby array before its sentinel (moby_array_has) is dropped
  * untested: the previous canonical pass can precede a level load, which
- * moves the array and refills the old slots with other data. Prints one
+ * moves the array and refills the old slots with other data. So is one dead
+ * in a speculated tick, whose state byte the rollback restores. Prints one
  * [moby-trail] line under OPENPETE_MOBY_QMISS_CENSUS.
  * @param cpu The guest CPU state, read only. */
 static void moby_trail_latch(CPUState* cpu) OP_REQUIRES(sim) {
@@ -5298,7 +5426,6 @@ static void moby_trail_latch(CPUState* cpu) OP_REQUIRES(sim) {
     if (!s1_mirror && !(moby_game.cull_view_admits && moby_game.reveal_record)) return;
     const uint32_t epoch = spyro_native_canon_epoch_stamp();
     const int led = !spyro_native_canon_capture_open();
-    if (led && s1_mirror) return;
     if (epoch == s_trail_epoch && (!led || s_trail_vbl == openpete_frame)) return;   /* a second pass of one render */
     const uint32_t* prevq = led ? s_trail_lastq : s_trail_prevq;
     const int prevq_n = led ? s_trail_lastq_n : s_trail_prevq_n;
@@ -5312,12 +5439,12 @@ static void moby_trail_latch(CPUState* cpu) OP_REQUIRES(sim) {
         int held = 0;
         for (int k = 0; k < s_reg_moby_n && !held; k++) held = s_reg_moby[k] == m;
         if (held) continue;
-        if (!moby_array_has(m, head, slots)) { gone++; continue; }
-        if (qmiss_admits(cpu, m, 1u) == 0) s_trail_cand[s_trail_cand_n++] = m;
+        if (!moby_array_has(m, head, slots) ||
+            (led && cpu->read_byte(m + game_layout.moby.state_off) >= 0x80u)) { gone++; continue; }
+        if (trail_admits(cpu, m) == 0) s_trail_cand[s_trail_cand_n++] = m;
         else kept++;
     }
-    memcpy(s_trail_lastq, s_reg_moby, (size_t)s_reg_moby_n * sizeof s_reg_moby[0]);
-    s_trail_lastq_n = s_reg_moby_n;
+    trail_lastq_roll(led);
     if (!led) {
         memcpy(s_trail_prevq, s_reg_moby, (size_t)s_reg_moby_n * sizeof s_reg_moby[0]);
         s_trail_prevq_n = s_reg_moby_n;
@@ -5325,16 +5452,6 @@ static void moby_trail_latch(CPUState* cpu) OP_REQUIRES(sim) {
     if (qmiss_census_on())
         fprintf(stderr, "[moby-trail key=%u leg=canon epoch=%u] queued=%d cand=%d other=%ld gone=%ld\n",
                 openpete_feed_key_now(), epoch, s_reg_moby_n, s_trail_cand_n, kept, gone);
-}
-
-/** @brief Return 0 when OPENPETE_MOBY_TRAIL is set to 0, else 1, read once.
- *
- * An in-binary A/B switch for the trailing-edge records of the sub-tick pass.
- * @return 1 when the trailing-edge records are on. */
-static int trail_enabled(void) {
-    static int on = -1;
-    if (on < 0) { const char* e = op_envrow_get("OPENPETE_MOBY_TRAIL"); on = !(e && *e == '0'); }
-    return on;
 }
 
 /** @brief Append host-built records for the trailing-edge candidates the game's cull admits under a sub-tick present's camera.
@@ -5383,10 +5500,9 @@ static int append_trailing_regular(CPUState* cpu) OP_REQUIRES(sim) {
  *
  * For a game that replays the cull's own records on sub-tick presents
  * (no host_reveal) and composes records with moby_game.reveal_record. Runs
- * after moby_trail_latch, under the camera the cull ran under, at the
- * canonical 4:3 view (no widened view, no --no-lod). A candidate the pass
- * already queued, a dead moby, a run-once moby, and one the cull's 4:3 test
- * (cull_view_admits, drawn byte 1) admits at this camera are skipped; the
+ * after moby_trail_latch, under the camera the cull ran under, where
+ * trail_view_on. A candidate the pass already queued, a dead moby, a run-once
+ * moby, and one that trail_admits passes at this camera are skipped; the
  * rest go through reveal_record, which appends each after the queue in the
  * game's own encoding. The appended block then moves one slot up and the
  * slot it vacates becomes the terminator, so the queue as the canonical walk
@@ -5397,7 +5513,7 @@ static int append_trailing_regular(CPUState* cpu) OP_REQUIRES(sim) {
  * @param cpu The guest CPU state, read only. */
 static void moby_trail_compose(CPUState* cpu) {
     if (moby_game.host_reveal || !moby_game.reveal_record || !moby_game.cull_view_admits) return;
-    if (!s_trail_cand_n || s_view.extended || openpete_no_lod || !trail_enabled()) return;
+    if (!s_trail_cand_n || !trail_view_on()) return;
     if (!s_rec_snap_words || !s_rec_snap_ended || s_rec_snap_trail_n) return;
     const uint32_t sw = game_layout.moby.rec_stride / 4u;
     const uint32_t first = s_rec_snap_queued + (uint32_t)s_rec_snap_appended;
@@ -5406,7 +5522,7 @@ static void moby_trail_compose(CPUState* cpu) {
         const uint32_t m = s_trail_cand[i];
         if (qmiss_is_held(m) || cpu->read_byte(m + game_layout.moby.state_off) >= 0x80u) continue;
         if (moby_run_once_hidden(cpu, m, (unsigned)cpu->read_half(m + game_layout.moby.class_off))) continue;
-        if (qmiss_admits(cpu, m, 1u) != 0) continue;
+        if (trail_admits(cpu, m) != 0) continue;
         moby_reveal_reason_t why = MOBY_REVEAL_OK;
         if (moby_game.reveal_record(cpu, m, MOBY_REVEAL_ANIMATED, &why)) k++;
         else declined++;
@@ -5434,19 +5550,17 @@ static void moby_trail_compose(CPUState* cpu) {
 /** @brief Append to a sub-tick pass's record list the trailing-edge records the game's cull admits under the present's camera.
  *
  * Reads the records moby_trail_compose put past the copy's terminator. Each
- * is kept when its moby is not already listed and cull_view_admits at 4:3,
- * with drawn byte 1, returns MOBY_WIDE_CANONICAL under the guest view, which
- * holds the present's camera. At the tick's own camera the cull rejected every
- * one, so the identity present adds nothing. Off under a widened view,
- * --no-lod and OPENPETE_MOBY_TRAIL=0, and when the pass reads another base
- * than the copy's.
+ * is kept when its moby is not already listed and trail_admits passes it under
+ * the guest view, which holds the present's camera. At the tick's own camera the
+ * cull rejected every one, so the identity present adds nothing. Off where
+ * trail_view_on is 0, and when the pass reads another base than the copy's.
  * @param cpu The guest CPU state, read only.
  * @param recs The pass's record addresses, appended to.
  * @param mobys The pass's Moby addresses, parallel to recs.
  * @param nm The entries already listed.
  * @return The new entry count. */
 static int trail_replay_admit(CPUState* cpu, uint32_t* recs, uint32_t* mobys, int nm) {
-    if (!s_rec_snap_trail_n || s_view.extended || openpete_no_lod || !trail_enabled()) return nm;
+    if (!s_rec_snap_trail_n || !trail_view_on()) return nm;
     if (s_rec_base != s_rec_snap_base || !moby_game.cull_view_admits) return nm;
     const uint32_t stride = game_layout.moby.rec_stride;
     const uint32_t first = s_rec_snap_queued + (uint32_t)s_rec_snap_appended + 1u;
@@ -5458,7 +5572,7 @@ static int trail_replay_admit(CPUState* cpu, uint32_t* recs, uint32_t* mobys, in
         int dup = 0;
         for (int i = 0; i < nm && !dup; i++) dup = mobys[i] == R.moby;
         if (dup) continue;
-        if (moby_game.cull_view_admits(cpu, R.moby, 1u, 1.0, 1.0, 0) != MOBY_WIDE_CANONICAL) continue;
+        if (trail_admits(cpu, R.moby) <= 0) continue;
         recs[nm] = rec; mobys[nm] = R.moby; nm++; admit++;
     }
     if (qmiss_census_on())
@@ -15036,6 +15150,7 @@ static void moby_native_pass(CPUState* cpu, uint32_t draw_addr, const char* mat)
         s_specq_n = 0;
         for (int r = 0; r < nrec && s_specq_n < MAX_RECORDS; r++)
             s_specq_moby[s_specq_n++] = s_recs[r].moby;
+        if (trail_camera_committed()) trail_lastq_join(s_specq_moby, s_specq_n);
     }
     if (!is_spec) moby_build_validate(cpu);   /* OPENPETE_MOBY_BUILDDBG: host-builder A/B vs the .s records */
     if (!is_spec) {                           /* REGULAR runs first - snapshot its moby set */
@@ -15085,32 +15200,27 @@ static void moby_native_pass(CPUState* cpu, uint32_t draw_addr, const char* mat)
          * for the re-extract's SPEC pass - else those mobys vanish on sub-ticks. */
         /* colour row is [0x1100,0x1600); the old 0x800 over-capture spilled
          * into the records, which capture_recs covers in full anyway. */
-        {
-            /* Runahead: the whole capture/invalidate tail is canonical-only.
-             * A speculative REGULAR pass clearing s_canon_spec_valid (with
-             * the guarded spec capture unable to re-validate) skipped the
-             * SPEC replay on every intermediate - specular mobys strobed. */
-            if (spyro_native_canon_capture_open()) {
-                if (!is_spec) {
-                    spyro_native_canon_capture_range(cpu, 0x1100u, 0x500u);
-                    spyro_native_canon_capture_recs(cpu);    /* full records (>13 overflow 0x1900) */
-                    s_canon_overlay = s_pass_overlay;
-                    spyro_native_canon_capture_camera(cpu, SPYRO_PROD_MOBYREG);
-                    /* Invalidate the SPECULAR capture at the START of each canonical
-                     * moby render (REGULAR runs first every frame). The game only calls
-                     * func_80020F34 when there ARE specular mobys to draw; once the last
-                     * one goes (e.g. the rescue-dragon CRYSTAL statue, cls 0xFA, whose
-                     * moby flips to state 0xFD when the dragon breaks out), the SPEC pass
-                     * stops firing and never re-captures - so without this clear the
-                     * re-extract would replay the last frozen s_canon_spec FOREVER,
-                     * leaving the crystal statue drawn on every sub-tick present after the
-                     * dragon is freed. The SPEC pass below re-validates it iff it runs
-                     * this frame; if it doesn't, the re-extract correctly skips SPEC. */
-                    s_canon_spec_valid = 0;
-                } else {
-                    moby_native_capture_spec_scratch();
-                }
-            }
+        /* Every render captures, a runahead speculation's included, and
+         * replaces what an earlier render of its epoch captured: the present
+         * shows the epoch's last render. */
+        if (!is_spec) {
+            spyro_native_canon_capture_range(cpu, 0x1100u, 0x500u);
+            spyro_native_canon_capture_recs(cpu);    /* full records (>13 overflow 0x1900) */
+            s_canon_overlay = s_pass_overlay;
+            spyro_native_canon_capture_camera(cpu, SPYRO_PROD_MOBYREG);
+            /* Invalidate the SPECULAR capture at the START of each moby
+             * render (REGULAR runs first every tick). The game only calls
+             * func_80020F34 when there ARE specular mobys to draw; once the last
+             * one goes (e.g. the rescue-dragon CRYSTAL statue, cls 0xFA, whose
+             * moby flips to state 0xFD when the dragon breaks out), the SPEC pass
+             * stops firing and never re-captures - so without this clear the
+             * re-extract would replay the last frozen s_canon_spec FOREVER,
+             * leaving the crystal statue drawn on every sub-tick present after the
+             * dragon is freed. The SPEC pass below re-validates it iff it runs
+             * this tick; if it doesn't, the re-extract correctly skips SPEC. */
+            s_canon_spec_valid = 0;
+        } else {
+            moby_native_capture_spec_scratch();
         }
     }
 

@@ -889,20 +889,10 @@ static scratch_region_t s_scratch_rows[] = {
       .phase = SPHASE_SEG_OVERLAY, .canon = s_seg_buf[0], .live = s_seg_buf[1], .prev = s_seg_buf[2] },
 };
 #define SCRATCH_ROWS ((int)(sizeof s_scratch_rows / sizeof s_scratch_rows[0]))
-/* The shaded list a runahead speculation's last render drew, kept beside the
- * committed render's row until the epoch closes: the row takes it when the
- * speculation stayed the timeline (shaded_row_adopt). On a rollback it is
- * dropped, since its HUD records lie in primitive memory the rollback
- * restores. */
-static struct {
-    uint8_t   bytes[0x800];
-    uint32_t  keys[0x800 / 4];
-    op_time_t ref_ns;
-    uint32_t  epoch;
-    unsigned  vbl;
-} s_shaded_led OP_GUARDED_BY(sim);
-/* The VBL of the committed render that last captured a producer's camera. */
-static unsigned s_prod_cam_vbl OP_GUARDED_BY(sim);
+/* Every render of an epoch captures, a runahead speculation's included, and
+ * replaces what an earlier render of the epoch captured: the present after a
+ * speculation shows its last render, whose rows these then are. A lead that is
+ * discarded is not presented, so no present needs the rows it replaced. */
 static int s_any_captured = 0;
 static int s_bracket_open = 0;   /* enter saved the live scratch this present */
 static int s_bracket_hold = 0;   /* this re-extract is a held camera cut */
@@ -931,6 +921,7 @@ static uint32_t s_prod_epoch[SPROD_COUNT] = {0};  /* per-producer last-capture s
                                                    * MOBYREG = colour + cull records,
                                                    * SPYRO   = seg + FK + SXY,
                                                    * SHADED  = shaded list (text hook) */
+static unsigned s_prod_vbl[SPROD_COUNT] OP_GUARDED_BY(sim);   /* the VBL of each producer's last capture */
 
 /* Per-producer draw camera: m_ProjectionMatrix, m_ViewMatrix, m_Position
  * ([0x00,0x34) of g_Camera) as they stood when the producer hook fired. The
@@ -944,7 +935,12 @@ static uint32_t s_prod_epoch[SPROD_COUNT] = {0};  /* per-producer last-capture s
 #define CAM_XFORM_BYTES 0x34u
 static uint8_t  s_prod_cam[SPROD_COUNT][CAM_XFORM_BYTES];
 static uint32_t s_prod_cam_epoch[SPROD_COUNT];
+static int      s_prod_cam_led[SPROD_COUNT] OP_GUARDED_BY(sim);   /* a speculated render's capture */
 static int      s_prod_cam_hold[SPROD_COUNT];   /* set at commit: capture != tick-end camera */
+/* The camera at the end of the tick the newest object capture ran at: a led
+ * render's tick-end camera, which the rollback has replaced in guest memory by
+ * the commit. Kept under runahead alone. */
+static uint8_t  s_tick_cam[CAM_XFORM_BYTES] OP_GUARDED_BY(sim);
 static uint8_t* s_body_cam = NULL;              /* the camera bytes the feeders read this present */
 static uint8_t  s_prod_cam_saved[CAM_XFORM_BYTES];
 static int      s_prod_cam_active = 0;
@@ -1075,16 +1071,22 @@ static void cut_locate_mobys(void) {
     }
 }
 
-/** @brief Record the camera transform block a producer drew under and stamp it with the in-flight epoch (spyro_native_canon_capture_camera); a speculated render's is not recorded. */
+/** @brief Record the camera transform block a producer drew under and stamp it with the in-flight epoch (spyro_native_canon_capture_camera). */
 static void orch_capture_camera(void* cpu_v, int producer) {
     OP_ROLE_ASSERT(sim);
     (void)cpu_v;
-    if (producer < 0 || producer >= SPROD_COUNT || !spyro_native_canon_capture_open()) return;
-    s_prod_cam_vbl = openpete_frame;
+    if (producer < 0 || producer >= SPROD_COUNT) return;
     const uint8_t* h = (const uint8_t*)openpete_psx_to_host_span(G_CAMERA, CAM_XFORM_BYTES);
     if (!h) return;
     memcpy(s_prod_cam[producer], h, CAM_XFORM_BYTES);
     s_prod_cam_epoch[producer] = s_canon_epoch_now;
+    s_prod_cam_led[producer] = !spyro_native_canon_capture_open();
+}
+
+void spyro_native_note_tick_camera(void) OP_REQUIRES(sim) {
+    if (openpete_runahead_get() <= 0) return;
+    const void* h = openpete_psx_to_host_span(G_CAMERA, CAM_XFORM_BYTES);
+    if (h) memcpy(s_tick_cam, h, CAM_XFORM_BYTES);
 }
 
 /** @brief Install a producer's captured camera over the re-extract's camera when the producer drew under another (spyro_native_prod_camera_enter). */
@@ -1105,30 +1107,30 @@ static void orch_prod_camera_leave(void) {
     s_prod_cam_active = 0;
 }
 
-/** @brief Whether the epoch closing holds a runahead speculation that stayed the timeline: its last render is later than the committed one and not past the present's VBL.
+/** @brief Leave a producer stale when the render the present shows did not run it, though an earlier render of the epoch did.
  *
- * After a rollback the last render's VBL lies ahead of openpete_frame.
- * @return 1 when the present shows the speculated render, else 0. */
-static int epoch_shows_led_render(void) OP_REQUIRES(sim) {
-    const unsigned last = openpete_native_scene_game_frame();
-    return openpete_runahead_get() > 0 && s_prod_cam_epoch[SPROD_MOBYREG] == s_canon_epoch_now &&
-           last > s_prod_cam_vbl && last <= openpete_frame;
+ * Only runahead puts more than one render in an epoch: a menu opening in a
+ * speculated tick stops the producers the committed tick ran, and a replay of
+ * their rows would show the committed tick's.
+ * @param p The producer. */
+static void prod_retire_unshown(int p) OP_REQUIRES(sim) {
+    if (openpete_runahead_get() > 0 && s_prod_epoch[p] == s_canon_epoch_now &&
+        s_prod_vbl[p] != openpete_native_scene_game_frame())
+        s_prod_epoch[p] = s_canon_epoch_now - 1u;
 }
-
-static void shaded_row_adopt(void) OP_REQUIRES(sim);
 
 /** @brief Latch which producers drew under another camera, latch the in-flight epoch as fresh, start the next and close the player hooks' record epoch (spyro_native_canon_epoch_commit). */
 static void orch_epoch_commit(void) {
     OP_ROLE_ASSERT(sim);
     if (cut_census_on()) { cut_locate_camera(cut_desc()); cut_locate_mobys(); }
     const uint8_t* h = (const uint8_t*)openpete_psx_to_host_span(G_CAMERA, CAM_XFORM_BYTES);
-    /* The producers' cameras are the committed render's; a present of the
-     * speculated one takes the tick-end camera. */
-    const int led = epoch_shows_led_render();
-    if (led) shaded_row_adopt();
-    for (int p = 0; p < SPROD_COUNT; ++p)
-        s_prod_cam_hold[p] = !led && h && s_prod_cam_epoch[p] == s_canon_epoch_now &&
-                             memcmp(s_prod_cam[p], h, CAM_XFORM_BYTES) != 0;
+    moby_native_spec_retire_unshown();
+    for (int p = 0; p < SPROD_COUNT; ++p) {
+        prod_retire_unshown(p);
+        const uint8_t* end = s_prod_cam_led[p] ? s_tick_cam : h;   /* the drawing tick's own end */
+        s_prod_cam_hold[p] = end && s_prod_cam_epoch[p] == s_canon_epoch_now &&
+                             memcmp(s_prod_cam[p], end, CAM_XFORM_BYTES) != 0;
+    }
     s_canon_epoch_ok = s_canon_epoch_now;
     s_canon_epoch_now++;
     player_records_epoch_commit();               /* close the hooks' record epoch */
@@ -1225,7 +1227,7 @@ static void scratch_row_retire(scratch_region_t* r) {
  *
  * The epoch's first capture retires canon[] to prev[]; a later capture in the
  * epoch replaces canon[]. A Moby* list row keys its entries (scratch_list_keys). */
-static void scratch_row_capture(scratch_region_t* r) {
+static void scratch_row_capture(scratch_region_t* r) OP_REQUIRES(sim) {
     const void* h = openpete_psx_to_host_span(r->psx_base, r->len);
     if (!h) return;
     scratch_row_retire(r);
@@ -1235,6 +1237,7 @@ static void scratch_row_capture(scratch_region_t* r) {
     r->captured = 1;
     s_any_captured = 1;
     s_prod_epoch[r->producer] = s_canon_epoch_now;
+    s_prod_vbl[r->producer] = openpete_frame;
     static int dbg = -1;
     if (dbg < 0) { const char* e = op_envrow_get("OPENPETE_CANON_CAPDBG"); dbg = (e && *e && *e != '0'); }
     if (dbg && (openpete_frame % 200u) == 0) {
@@ -1244,46 +1247,10 @@ static void scratch_row_capture(scratch_region_t* r) {
     }
 }
 
-/** @brief Keep the shaded list a speculated render drew (s_shaded_led). */
-static void shaded_led_capture(void) OP_REQUIRES(sim) {
-    const void* h = openpete_psx_to_host_span(G_SCRATCH + 0x2400u, sizeof s_shaded_led.bytes);
-    if (!h) return;
-    memcpy(s_shaded_led.bytes, h, sizeof s_shaded_led.bytes);
-    scratch_list_keys(s_shaded_led.bytes, sizeof s_shaded_led.bytes, s_shaded_led.keys);
-    s_shaded_led.ref_ns = atomic_load_explicit(&g_openpete_tick_stamp, memory_order_relaxed);
-    s_shaded_led.epoch = s_canon_epoch_now;
-    s_shaded_led.vbl = openpete_frame;
-}
-
-/** @brief Give the shaded row the list of the speculated render the present shows, or leave the row stale when that render drew none.
- *
- * The HUD's icons are records of this list: a tick that stops drawing them (the
- * pause menu opening) would otherwise show the committed tick's. */
-static void shaded_row_adopt(void) OP_REQUIRES(sim) {
-    scratch_region_t* r = scratch_row_by_base(G_SCRATCH + 0x2400u);
-    if (s_shaded_led.epoch != s_canon_epoch_now || s_shaded_led.vbl != openpete_native_scene_game_frame()) {
-        s_prod_epoch[SPROD_SHADED] = s_canon_epoch_now - 1u;
-        return;
-    }
-    scratch_row_retire(r);
-    memcpy(r->canon, s_shaded_led.bytes, r->len);
-    memcpy(r->keys, s_shaded_led.keys, r->len);
-    r->ref_ns = s_shaded_led.ref_ns;
-    r->captured = 1;
-    s_any_captured = 1;
-    s_prod_epoch[SPROD_SHADED] = s_canon_epoch_now;
-}
-
-/** @brief Capture the scratch registry row at G_SCRATCH + off; an offset no row starts at logs and captures nothing (spyro_native_canon_capture_range).
- *
- * Of a speculated render only the shaded list is kept, apart from the row. */
+/** @brief Capture the scratch registry row at G_SCRATCH + off; an offset no row starts at logs and captures nothing (spyro_native_canon_capture_range). */
 static void orch_capture_range(void* cpu_v, unsigned off, unsigned len) {
     OP_ROLE_ASSERT(sim);
     (void)cpu_v;
-    if (!spyro_native_canon_capture_open()) {
-        if (off == 0x2400u) shaded_led_capture();
-        return;
-    }
     scratch_region_t* r = scratch_row_by_base(G_SCRATCH + off);
     if (!r) {
         fprintf(stderr, "[canon-cap] UNMAPPED capture offset 0x%04x (add a registry row)\n", off);
@@ -1299,6 +1266,7 @@ static void orch_capture_range(void* cpu_v, unsigned off, unsigned len) {
 
 /** @brief Capture the registry row at SXY_BASE, the PSX scratchpad (spyro_native_canon_capture_sxy). */
 static void orch_capture_sxy(void* cpu_v) {
+    OP_ROLE_ASSERT(sim);
     (void)cpu_v;
     scratch_row_capture(scratch_row_by_base(SXY_BASE));
 }
@@ -1308,6 +1276,7 @@ static void orch_capture_sxy(void* cpu_v) {
  * The records are still live there; the later Spyro pass reuses 0x1900 for
  * its seg scratch, whose own row is captured at the Spyro hook. */
 static void orch_capture_recs(void* cpu_v) {
+    OP_ROLE_ASSERT(sim);
     (void)cpu_v;
     scratch_row_capture(scratch_row_by_base(G_SCRATCH + 0x1600u));
 }
@@ -2007,6 +1976,45 @@ static void particle_pools_check(const part_save_t* save, int n) {
     }
 }
 
+/** @brief Under --runahead, stage the bytes of the mobys the newest object capture took.
+ *
+ * The queues and the captured pairs are the led tick's then while guest memory
+ * is the committed tick's: the feeders read each moby in the state its record
+ * and its pair end on.
+ * @return 1 under --runahead, else 0. */
+static int led_mobys_stage(void) OP_REQUIRES(sim) {
+    if (openpete_runahead_get() <= 0) return 0;
+    game_interp_stage_captured_mobys();
+    return 1;
+}
+
+/** @brief The bytes of a moby as the present shows it.
+ *
+ * @param m The moby's guest address.
+ * @param led Nonzero under --runahead, where the view holds the led tick's.
+ * @return The bytes, or NULL for an unmapped address. */
+static uint8_t* moby_shown_bytes(uint32_t m, int led) {
+    return (uint8_t*)(led ? openpete_subtick_host_span(m, MOBY_STRIDE) : openpete_psx_to_host_span(m, MOBY_STRIDE));
+}
+
+/** @brief The bytes the sub-tick moby walk reads for one array slot, or NULL at the end of the array.
+ *
+ * Under --runahead the shown bytes are the captured ones the view stages, and
+ * the led array may run past the committed one's sentinel: from there on the
+ * walk continues over the slots the newest object capture took.
+ * @param m The slot's guest address.
+ * @param led Nonzero under --runahead.
+ * @param past_end Set once the walk passed the sentinel in guest memory.
+ * @return The slot's bytes, or NULL. */
+static uint8_t* moby_walk_slot(uint32_t m, int led, int* past_end) OP_REQUIRES(sim) {
+    uint8_t* gh = (uint8_t*)openpete_psx_to_host_span(m, MOBY_STRIDE);
+    if (!gh) return NULL;
+    if (gh[MOBY_STATE] == 0xFF) *past_end = 1;
+    if (*past_end && (!led || !game_interp_captured_key(m, NULL))) return NULL;
+    uint8_t* shown = moby_shown_bytes(m, led);
+    return shown ? shown : gh;
+}
+
 /** @brief The sub-tick present body.
  *
  * Always entered through the wrapper game_reextract_view_install registers
@@ -2016,6 +2024,7 @@ static void game_reextract_body(void* cpu_v) {
     OP_ROLE_ASSERT(sim);
     CPUState* cpu = (CPUState*)cpu_v;
     game_interp_hud_batch_begin();   /* HUD pool keys: one table for this present's lookups */
+    const int led = led_mobys_stage();
 
     /* Bracket-integrity: snapshot the fixed DIRECT gameplay regions BEFORE
      * any lerp write, so they can be re-checked after all restores at the end of
@@ -2473,20 +2482,20 @@ static void game_reextract_body(void* cpu_v) {
         const uint32_t* drawn = s_extra_set;
         uint32_t arr_end = arr;    /* one past the last slot phase 0 walked */
         {
-            uint32_t m = arr; int guard = 0;
+            uint32_t m = arr; int guard = 0, past_end = 0;
             int phase = (arr >= 0x80000000u) ? 0 : 1;   /* no array -> drawn set only */
             while (guard++ < 4096 && moby_save_n < MOBY_SAVE_MAX) {
                 uint8_t* mh;
                 if (phase == 0) {
-                    mh = (uint8_t*)openpete_psx_to_host_span(m, MOBY_STRIDE);
-                    if (!mh || mh[MOBY_STATE] == 0xFF) {   /* unmapped / array sentinel */
+                    mh = moby_walk_slot(m, led, &past_end);
+                    if (!mh) {                             /* unmapped / array sentinel */
                         arr_end = m; phase = 1; continue;
                     }
                 } else {
                     if (drawn_i >= drawn_n) break;
                     m = drawn[drawn_i++];
                     if (m >= arr && m < arr_end) continue;   /* phase 0 already had it */
-                    mh = (uint8_t*)openpete_psx_to_host_span(m, MOBY_STRIDE);
+                    mh = moby_shown_bytes(m, led);
                     if (!mh) continue;
                 }
                 uint8_t st = mh[MOBY_STATE];
@@ -2536,7 +2545,8 @@ static void game_reextract_body(void* cpu_v) {
                                 goto next_moby;
                             }
                             s_moby_save[moby_save_n].addr = m;
-                            memcpy(s_moby_save[moby_save_n].bytes, mh, MOBY_STRIDE);
+                            memcpy(s_moby_save[moby_save_n].bytes,
+                                   openpete_psx_to_host_span(m, MOBY_STRIDE), MOBY_STRIDE);
                             {   /* publish this record's lerp through the view */
                                 uint8_t* st = (uint8_t*)openpete_subtick_view_stage(
                                                   m, MOBY_STRIDE);

@@ -134,9 +134,11 @@ void shadow_dump_prims(const char* tag) {
  * so the base is latched at hook entry and reused by the sub-tick re-extract. */
 static uint32_t s_list_base;
 
-/* The list records, copied at hook entry: a game that keeps the list in the
- * primitive buffer's tail overwrites it later in the tick, so that source
- * walks this copy; a fixed-address list is re-read live at each walk. */
+/* The list records, copied at hook entry; every walk reads this copy. Guest
+ * memory does not hold the list for the length of a tick: the primitive
+ * buffer's tail is overwritten later in it, and under --runahead the rollback
+ * restores the end pointer to the committed tick's while a present shows the
+ * led tick. Each render replaces the copy, a speculated one included. */
 #define SHADOW_LIST_MAX 1024
 typedef struct { uint32_t moby; uint32_t size; } shadow_list_rec;
 static shadow_list_rec s_list_buf[2][SHADOW_LIST_MAX];
@@ -209,9 +211,10 @@ static void shadow_latch_list_base(CPUState* cpu) OP_REQUIRES(sim) {
 
 /* ---- the widened view's list entries ------------------------------------- */
 /* The moby cull appends a moby's list record once the moby has passed its 4:3
- * lateral test, so a moby only the widened view draws has none. These records
- * are built for it from the game's own data and rule, and appended after the
- * game's records. */
+ * lateral test, so a moby only the widened view draws has none, nor has one
+ * that a present under a runahead lead draws and the led cull dropped. These
+ * records are built for it from the game's own data and rule, and appended
+ * after the game's records. */
 #define SHADOW_SYNTH_MAX 256
 /* The cull's view-Z bound for a list record: addi -0x1200, bgez over the
  * append (r_moby.s 8001F34C, Spyro 2 mobydraw.s 80043AAC, Spyro 3 mobydraw.s
@@ -292,24 +295,28 @@ static void shadow_synth_offer(CPUState* cpu, const ngte_view* v, const uint32_t
 
 /** @brief Rebuilds the widened-view records from this tick's drawn mobys.
  *
- * Empty in a view no wider than the 4:3 frame (ngte_view.extended 0), on
- * a layout without shadow.frame_radius_off, or while a cutscene renderer owns
- * the draw (moby_native_cutscene_owns_draw). Otherwise every moby of the
- * canonical drawn set (cull records, the widened reveal's appended records
- * among them) and of the host reveal's set that the game did not list is
- * offered to shadow_synth_record. Reads PSX RAM only.
+ * Empty on a layout without shadow.frame_radius_off, or while a cutscene
+ * renderer owns the draw (moby_native_cutscene_owns_draw). Otherwise every
+ * trailing moby of a runahead lead (moby_native_trail_mobys) and, in a view
+ * wider than the 4:3 frame (ngte_view.extended), every moby of the canonical
+ * drawn set (cull records, the widened reveal's appended records among them)
+ * and of the host reveal's set that the game did not list is offered to
+ * shadow_synth_record. Reads PSX RAM only.
  * @param cpu The guest CPU state, read only. */
-static void shadow_synth_update(CPUState* cpu) {
+static void shadow_synth_update(CPUState* cpu) OP_REQUIRES(sim) {
     s_synth_n = 0;
     if (!game_layout.shadow.frame_radius_off) return;
+    const uint32_t* set = NULL;
+    int n = moby_native_trail_mobys(&set);
     ngte_view v; ngte_view_build(cpu, &v);
-    if (!v.extended) return;
+    if (!v.extended && !n) return;
     /* The cutscene renderer draws its own actor set and no other moby, and
      * the reveal walk returns before rebuilding its set while it does, so
      * that set still names the mobys revealed before the cutscene. */
     if (moby_native_cutscene_owns_draw(cpu)) return;
-    const uint32_t* set = NULL;
-    int n = moby_native_canon_drawn_mobys(&set);
+    shadow_synth_offer(cpu, &v, set, n);
+    if (!v.extended) return;
+    n = moby_native_canon_drawn_mobys(&set);
     shadow_synth_offer(cpu, &v, set, n);
     n = moby_native_revealed_mobys(&set);
     shadow_synth_offer(cpu, &v, set, n);
@@ -317,7 +324,6 @@ static void shadow_synth_update(CPUState* cpu) {
 
 /** @brief Appends the widened-view records after the game's records in s_list, up to SHADOW_LIST_MAX. */
 static void shadow_list_append_synth(void) {
-    s_list_game_n = s_list_n;
     for (int i = 0; i < s_synth_n && s_list_n < SHADOW_LIST_MAX; i++) s_list[s_list_n++] = s_synth[i];
 }
 
@@ -1057,28 +1063,12 @@ static void shadow_fan_emit(const shadow_walk* w, const shadow_fan_pts* f) {
     }
 }
 
-/** @brief Re-reads a fixed-address list and appends the widened-view records; a list in a copy is left as copied.
- *
- * A list at a fixed scratch address stays the game's live list until the
- * next draw, and a sub-tick present reads it as it stands then; a list in the
- * primitive buffer's tail is overwritten later in the tick, so that source
- * walks the copy taken at hook entry.
- * @param cpu The guest CPU state, read only.
- * @param desc The descriptor's address.
- * @param cs Receives the listed count when non-NULL and the list is re-read. */
-static void shadow_list_refresh(CPUState* cpu, uint32_t desc, shadow_wide_census* cs) {
-    if (game_layout.shadow.list_source == SHADOW_LIST_GTE_DATA || s_list_held >= 0) return;
-    shadow_list_read(cpu, cpu->read_word(desc + 0x08));
-    if (cs) cs->listed = s_list_n;
-    shadow_list_append_synth();
-}
-
 /** @brief Rebuilds the moby drop-shadow triangles from the drawn-moby list.
  *
  * Empties s_mosh, then stores four fan triangles for each list record
  * shadow_record_admit admits (shadow_fan_emit), except the companion's while
- * the player is hidden (player_hide_active) outside `game_only`. The list is refreshed by
- * shadow_list_refresh. Pushes the decal camera parameters. Reads PSX RAM only.
+ * the player is hidden (player_hide_active) outside `game_only`. The list is the
+ * copy the hook took. Pushes the decal camera parameters. Reads PSX RAM only.
  * @param cpu The guest CPU state.
  * @param cs Tallies the screen tests for the census; NULL off the canonical
  *        walk, where a walk that is not game_only is a sub-tick present's.
@@ -1098,7 +1088,6 @@ static void shadow_moby_build(CPUState* cpu, shadow_wide_census* cs, int game_on
      * Identical params to the player feeder's (same camera), so feeder order is
      * irrelevant. Display-only. */
     shadow_push_decal_params(&view, w.C, view.ofx, view.ofy, view.H_eff, NULL);
-    shadow_list_refresh(cpu, desc, cs);
     const int n_walk = game_only ? s_list_game_n : s_list_n;
     const int hide_player = !game_only && player_hide_active();
     for (int li = 0; li < n_walk; li++) {
@@ -1219,7 +1208,6 @@ static void shadow_admit_cal(CPUState* cpu, int have_prims) {
     ngte_view view; ngte_view_build(cpu, &view);
     shadow_walk w = { .cs = NULL, .game_only = 1 };
     shadow_walk_init(cpu, desc, &view, &w);
-    shadow_list_refresh(cpu, desc, NULL);
     if (!have_prims) s_gte_n = 0;
     static unsigned char bad[SHADOW_LIST_MAX];
     memset(bad, 0, sizeof bad);
@@ -1925,10 +1913,8 @@ static int on_moby_shadows(CPUState* cpu, uint32_t addr) {
     shadow_wide_census cs = { .listed = s_list_game_n };
     shadow_synth_update(cpu);
     cs.synth = s_synth_n;
-    /* A list in a copy carries the widened-view records from here; a fixed
-     * address list is re-read, and they appended, at each walk. */
-    if (game_layout.shadow.list_source == SHADOW_LIST_GTE_DATA) shadow_list_append_synth();
-    const int listed = s_list_game_n + s_synth_n;
+    shadow_list_append_synth();
+    const int listed = s_list_n;
 
     /* The feed runs on the list the draw reads, not on the prims it emitted:
      * a shadow only the widened view admits has no game prim. */

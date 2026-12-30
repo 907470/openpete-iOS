@@ -222,6 +222,9 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:reextract.c@F@orch_epoch_commit", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_epoch_commit on sim */ \
     ROW("c:reextract.c@F@orch_capture_camera", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_camera on sim */ \
     ROW("c:reextract.c@F@orch_capture_range", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_range on sim */ \
+    ROW("c:reextract.c@F@orch_capture_sxy", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_sxy on sim */ \
+    ROW("c:reextract.c@F@orch_capture_recs", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_recs on sim */ \
+    ROW("c:@F@game_interp_moby_key", "init:moby_game_t|direct:", "sim") /* thread-roles: the Spyro 1 interp_key of moby_game, called from the renderer walks on the thread holding sim */ \
     ROW("c:reextract_spyro23.c@F@orch_epoch_commit", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 2/3 orchestrator entry, called through s_orch by spyro_native_canon_epoch_commit on sim */ \
     ROW("c:reextract_spyro23.c@F@orch_capture_range", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 2/3 orchestrator entry, called through s_orch by spyro_native_canon_capture_range, which requires sim */ \
     ROW("c:@F@game_assets_run_inline", "direct:", "ingest") /* thread-roles: the asset extraction job's headless runner enters ingest for the job's span */ \
