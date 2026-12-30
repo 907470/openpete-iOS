@@ -434,9 +434,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # running game, one test per part. A part keeps its mods, stores and
     # displays in a directory of its own, so they run side by side. Measured
     # alone: boot 127 s, store 43 s, files 278 s on 8 cores at load 5;
-    # launcher 174 s, enable 286 s, apply 208 s, waits 149 s, files 183 s,
+    # tool 55 s at load 70, launcher 174 s, enable 286 s, apply 208 s, waits 149 s, files 183 s,
     # edits 230 s at load 30; optional 87 s, kept 204 s at load 35. Each TIMEOUT is at least twice that.
-    foreach(_part_to prepare_step.boot:360 prepare_step.store:180 prepare_step.files:600 prepare_step.launcher:420
+    foreach(_part_to prepare_step.boot:360 prepare_step.store:180 prepare_step.files:600 prepare_step.tool:240 prepare_step.launcher:420
             prepare_session.enable:600 prepare_session.apply:600 prepare_session.waits:420 prepare_session.files:420
             prepare_session.edits:600 prepare_session.optional:300 prepare_session.kept:600)
         string(REPLACE ":" ";" _part_to "${_part_to}")

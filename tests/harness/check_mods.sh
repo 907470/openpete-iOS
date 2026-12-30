@@ -64,14 +64,14 @@
 #   prepare_step  a mod's prepare step at boot
 #             (tests/harness/mods_prepare_rungs.sh): cold and warm boots,
 #             each input of the key, a killed run and two cold processes on
-#             every game; refused calls, disc identities, repair, failures
-#             and the launcher's skip and quit on Spyro 1.
+#             every game; refused calls, disc identities, repair, failures,
+#             tools/modtest.py prepare and the launcher's skip and quit on Spyro 1.
 #   prepare_session  the same step beside a running game
 #             (tests/harness/mods_prepare_session_rungs.sh): scheduled enables and
 #             Applies on every game; the player's enable, Cancel, Apply and
 #             Rebuild, edits, and a step that does not stop on Spyro 1.
 # The last two take one part alone as NAME.PART: prepare_step.boot, .store, .files,
-# .launcher; prepare_session.enable, .apply, .waits, .files, .edits, .optional,
+# .tool, .launcher; prepare_session.enable, .apply, .waits, .files, .edits, .optional,
 # .kept. The legs of the other games are in boot and enable.
 # No section reads a $WORK file another section writes. matrix and
 # timeline use Spyro 1's corpus (its fixtures, level names and golden),
@@ -105,10 +105,10 @@ for _a in "$@"; do
 done
 case "$SECTION" in
     ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare|filters) ;;
-    prepare_step|prepare_step.boot|prepare_step.store|prepare_step.files|prepare_step.launcher) ;;
+    prepare_step|prepare_step.boot|prepare_step.store|prepare_step.files|prepare_step.tool|prepare_step.launcher) ;;
     prepare_session|prepare_session.enable|prepare_session.apply|prepare_session.waits|prepare_session.files|prepare_session.edits|prepare_session.optional|prepare_session.kept) ;;
     *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl, prepare, filters," \
-            "prepare_step[.boot|.store|.files|.launcher] or prepare_session[.enable|.apply|.waits|.files|.edits|.optional|.kept])" >&2
+            "prepare_step[.boot|.store|.files|.tool|.launcher] or prepare_session[.enable|.apply|.waits|.files|.edits|.optional|.kept])" >&2
        exit 64 ;;
 esac
 # section_on <name>: true when the run includes that section, or a part of it.

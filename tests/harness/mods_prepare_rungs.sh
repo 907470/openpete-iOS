@@ -5,8 +5,9 @@
 # processes. Spyro 1 also: refused calls, disc identities, rebuild and repair,
 # cleaning beside a second process, failures and dependencies, the files the
 # engine finds in a result and in the mod's folder before it, a bug report and
-# savestates with a result, the launcher's skip and quit with a step that does not stop.
-# Its parts (boot, store, files, launcher) share nothing and may run side by side.
+# savestates with a result, the author's command (tools/modtest.py prepare), the
+# launcher's skip and quit with a step that does not stop.
+# Its parts (boot, store, files, tool, launcher) share nothing and may run side by side.
 
 # shellcheck source=tests/harness/mods_prepare_lib.sh
 source tests/harness/mods_prepare_lib.sh
@@ -667,6 +668,50 @@ ps_boot; ps_says "sources that no pattern covers" '`files` in \[prepare\] names 
 ps_want "is a warning" runs=1 records=1
 
 fi # part files
+
+if part_on tool; then
+
+say "prepare step: modtest.py prepare"
+ps_mods tool
+PST="$PS/tool"
+# ps_tool <exit status> <label> [options...]: one run of the command on the leg's mod; its output is $PSL.
+ps_tool() {
+    local want="$1" label="$2" rc=0; shift 2
+    rm -f "${PSL:?}"
+    python3 tools/modtest.py prepare --game "$PG_GAME" "$PSP" "$@" > "$PSL" 2>&1 || rc=$?
+    if [ "$rc" = "$want" ]; then ok "$label is exit $want"; else bad "$label: exit $rc, want $want: $(tail -1 "$PSL")"; fi
+}
+ps_tool 0 "a first run" --store "$PSR" --manifest "$PST/a.tsv"
+ps_says "it makes the files" 'prepare-probe: made 3 file\(s\), 609[0-9]{3} bytes, for spyro-1 in [0-9.]+ s$'
+ps_says "it says what the step may read" 'settings: gen\.scale, gen\.mode, '
+if cmp -s "$PST/a.tsv" <(cd "$(ps_store)/$(ps_gens)/files" && find . -type f -printf '%P\n' | LC_ALL=C sort | while read -r f; do
+        printf '%s\t%s\t%s\n' "$f" "$(stat -c %s "$f")" "$(sha256sum < "$f" | cut -d' ' -f1)"; done); then
+    ok "the manifest is sorted and holds each file's path, size and SHA-256"
+else bad "the manifest differs from the store: $(tr '\n' ' ' < "$PST/a.tsv")"; fi
+ps_tool 0 "a second run with the store" --store "$PSR"
+ps_says "the second run finds them" 'prepare-probe: found 3 file\(s\), .* did not run'
+ps_tool 0 "--rebuild" --store "$PSR" --rebuild
+ps_says "--rebuild makes them again" 'prepare-probe: made 3 file\(s\)'
+ps_tool 0 "--twice" --twice --manifest "$PST/b.tsv"
+ps_says "--twice passes" 'PASS - made twice, the same 3 file\(s\) both times$'
+if cmp -s "$PST/a.tsv" "$PST/b.tsv"; then ok "two stores give one manifest"; else bad "the manifests of two stores differ"; fi
+ps_mode vary
+ps_tool 1 "a file that varies fails --twice" --twice --manifest "$PST/c.tsv"
+ps_says "it is named" '^    vary/same-name\.txt: other content, same size$'
+ps_says "so is a file that one run alone made" '^    vary/[0-9-]+\.txt: only the first run made it$'
+if [ "$(grep -cE '^    [^ ]+: (other content|only the|[0-9]+ bytes, then)' "$PSL")" = 3 ]; then ok "and no other file"
+else bad "--twice names other files too: $(grep -E '^    [^ ]+: ' "$PSL" | tr '\n' ' ')"; fi
+if [ -e "$PST/c.tsv" ]; then bad "a red --twice wrote a manifest"; else ok "and leaves no manifest"; fi
+ps_mode fail
+ps_tool 1 "a failed step" --store "$PSR"
+ps_says "it gives the step's reason" 'FAIL - no files for spyro-1: the probe was told to fail$'
+ps_tool 1 "a failure from an earlier run" --store "$PSR"
+ps_says "it says how to run the step again" 'did not run this time\. .* --rebuild runs the step again'
+sed -i 's/^int openpete_mod_prepare(/int wrong openpete_mod_prepare(/' "$PSP/src/gen.c"
+ps_tool 1 "a source that does not compile"
+ps_says "it gives the compiler's line" '^    src/gen\.c:[0-9]+:[0-9]+: error: '
+
+fi # part tool
 
 if part_on launcher; then
 
