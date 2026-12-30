@@ -270,9 +270,15 @@ class GoldenIdentity(unittest.TestCase):
             self.assertEqual((run("write", option, "x"), run("verify", option, "x")), (1, 1), option)
         movie = self.dir / "a.bk2"
         movie.write_bytes(b"movie")
-        for entries, groups, code in ((RECORDS, 2, 0), (1, 900, 1), (RECORDS - 1, 900, 1), (RECORDS, 1, 1)):
+        for entries, groups, code in ((RECORDS, 2, 0), (1, 900, 1), (RECORDS - 1, 900, 1), (RECORDS + 1, 900, 1), (RECORDS + 2, 900, 1), (RECORDS, 1, 1)):
             self.side("movie", f"psxtrace-movie 1 build={self.id}\n0 0 5\n# counts=1 entries={entries} groups={groups}\n")
             self.assertEqual(run("write", "--bk2", str(movie)), code, (entries, groups))
+        # The read more is the one after the last record, whose VBLANK is RECORDS - 1: the read before it stands there already. Two are refused there too.
+        for more, reads, code in ((1, (RECORDS - 2, RECORDS - 1, RECORDS - 1), 0), (1, (RECORDS - 3, RECORDS - 2, RECORDS - 1), 1),
+                                  (2, (RECORDS - 1, RECORDS - 1, RECORDS - 1), 1)):
+            rows = "".join(f"{i} {vbl} 1\n" for i, vbl in enumerate(reads))
+            self.side("movie", f"psxtrace-movie 1 build={self.id}\n{rows}# counts={len(reads)} entries={RECORDS + more} groups=900\n")
+            self.assertEqual(run("write", "--bk2", str(movie)), code, (more, reads))
         Path(f"{self.golden}.movie").unlink()
         whole = Path(f"{self.golden}.vsync").read_text()
         self.side("vsync", whole.replace(self.id, "0" * 40))

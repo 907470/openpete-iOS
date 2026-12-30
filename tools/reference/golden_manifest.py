@@ -22,6 +22,7 @@ was given, in the same order for write and verify.
 Exit: 0 written or verified; 1 refused, each reason on stderr.
 """
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -31,6 +32,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sidecar_check  # noqa: E402
+
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+import psxtrace_format  # noqa: E402
 
 VERSION = 1
 # What host.cpp and ares.patch fix; the reference id covers their source.
@@ -74,12 +78,21 @@ def sidecars(golden: Path) -> list[Path]:
     return sorted(p for p in golden.parent.iterdir() if p.name == golden.name or p.name.startswith(golden.name + ".") and p.name != golden.name + ".json")
 
 
+def cut_off(played: Path, golden: Path) -> bool:
+    """Return whether a movie's last read is of the tick the capture's end cut off: the read before it stands at the last record's VBLANK already."""
+    reads = [line.split() for line in played.read_text().splitlines() if line[:1].isdigit()]
+    with open(golden, "rb") as fp:
+        last = collections.deque(psxtrace_format.read_records(fp, psxtrace_format.read_header(fp)), maxlen=1)
+    return len(reads) > 1 and len(last) == 1 and int(reads[-2][1]) >= last[0].pad2
+
+
 def unlike(golden: Path, args: argparse.Namespace) -> list[str]:
     """Return what cannot be part of a capture these arguments describe, one line each.
 
     Without the golden itself there is nothing to vouch for; a sidecar names the
     build that wrote it; a movie was played when the game read the pad once for
-    every record, and has input for more than its first poll."""
+    every record, and once more at most, in the tick the capture's end cuts off;
+    it has input for more than its first poll."""
     out = [f"{name}: the recorder's own option, which a recipe may not name" for name in args.capture_args if name.split("=")[0] in OWN]
     if args.bios and sha256(Path(args.bios)) != (want := os.environ.get("OPENPETE_BIOS_SHA256", BIOS)):
         out.append(f"{args.bios}: not the console image the goldens are recorded on, whose SHA-256 is {want}")
@@ -94,9 +107,11 @@ def unlike(golden: Path, args: argparse.Namespace) -> list[str]:
     if "--bk2" in args.capture_args:
         played = golden.with_name(golden.name + ".movie")
         said = dict(re.findall(r"(\w+)=(\d+)", played.read_text().splitlines()[-1])) if played.is_file() else {}
-        if int(said.get("entries", 0)) != args.records or int(said.get("groups", 0)) < 2:
+        if int(said.get("entries", 0)) - args.records not in (0, 1) or int(said.get("groups", 0)) < 2:
             out.append(f"{played.name}: the game read the pad {said.get('entries', 'no')} times in {args.records} records, "
                        f"from a movie of {said.get('groups', 'no')} group(s): it was not played")
+        elif int(said["entries"]) > args.records and golden in files and not cut_off(played, golden):
+            out.append(f"{played.name}: the game read the pad once more than there are records, and not after the last one")
     return out
 
 

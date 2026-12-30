@@ -665,7 +665,7 @@ place when it is complete, one capture into a folder at a time. It never replace
 folder for another capture. No manifest is written, and the golden is not kept, over a console image
 other than SCPH-1001's (its SHA-256 stands in `golden_manifest.py`; `OPENPETE_BIOS_SHA256` names another), a
 sidecar of another build, a recipe that names one of the recorder's own options (`--disc`, `--bios`), or a movie
-the game did not read once for every record. A card a recipe can make (`card1_fixture_make`) is made when it is
+the game did not read once for every record; one read more is taken after the last record alone. A card a recipe can make (`card1_fixture_make`) is made when it is
 missing. The gate accepts the sets of one recorder id, the
 checkout's, and the recipe looks for it in a folder of that id,
 `tests/golden/<game>/ares/<first 8 digits of the id>/`, so that checkouts with
