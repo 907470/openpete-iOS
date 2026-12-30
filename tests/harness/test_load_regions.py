@@ -2,7 +2,7 @@
 """tests/harness/test_load_regions.py - the state a level load fills is compared
 inside the load: one flipped bit of any of its regions fails the row.
 
-Each case copies the golden of games/spyro-1/reference-ares/oracle.conf, flips
+Each case copies the golden of games/spyro-1/oracle.conf, flips
 one bit of one region's hash at a record inside the demo's first level load,
 renews the hash in the manifest, runs tests/harness/check_psx_oracle.sh on the
 copy and requires exit 2 at that record and region. The regions are the ones a
@@ -28,7 +28,7 @@ sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "tools")]
 import hostenv  # noqa: E402
 import oracle_goldens  # noqa: E402
 
-RECIPE = "games/spyro-1/reference-ares/oracle.conf"
+RECIPE = "games/spyro-1/oracle.conf"
 GOLDEN = oracle_goldens.own_set("spyro-1", "psxtrace-demo-20k.bin")
 REGIONS = ("g_CDMaxReadTime", "g_CDReadTime", "g_CdMusic_head", "g_CdMusic_tail", "g_CdState", "g_DynMobys_pool",
            "g_Environment_g_Buffers", "g_LevelMobys_pool", "g_LoadStage", "g_NewCyclorama", "g_Sparx_moby", "g_Spu",

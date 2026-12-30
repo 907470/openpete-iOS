@@ -3,9 +3,9 @@
 # as the XA decoder delivers it, against the double-speed drive rate of
 # 150 sectors per second = 37609/15000 LBA per VBL.
 #
-# Row getlocp/<game> (spyro-2, spyro-3): openpete replays the first 8000 VBLs
+# Row getlocp/<game> (every game): openpete replays the first 8000 VBLs
 # of the attract demo's golden on ares (tests/harness/check_psx_oracle.sh with
-# the recipe games/<game>/reference-ares/oracle.conf) and says at every
+# the recipe games/<game>/oracle.conf) and says at every
 # position query of the game where its own head stands
 # (OPENPETE_GETLOCP_AB); tools/getlocp_check.py compares that with the
 # reference's recorded answers. Pass: openpete replayed every answer the
@@ -57,7 +57,7 @@ getlocp() {
     rm -f "$out".*
     pg_resolve "$game"
     OPENPETE_BIN="$PG_BIN" OPENPETE_GETLOCP_AB=1 OPENPETE_ORACLE_LOG="$out.log" OPENPETE_ORACLE_RESULT="$out.json" \
-        tests/harness/check_psx_oracle.sh --game "$game" --recipe "games/$game/reference-ares/oracle.conf" --truncate 8000 >"$out.gate" 2>&1
+        tests/harness/check_psx_oracle.sh --game "$game" --recipe "games/$game/oracle.conf" --truncate 8000 >"$out.gate" 2>&1
     rc=$?
     if (( rc != 4 )); then
         echo "[cd-head] getlocp/$game verdict=FAIL: the replay ended with $rc: $(tail -n 1 "$out.gate")"
@@ -65,7 +65,7 @@ getlocp() {
     fi
     records="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["records"])' "$out.json")"
     # shellcheck disable=SC1090
-    cdirq="$(source "games/$game/reference-ares/oracle.conf" && echo "$GOLDEN").cdirq"
+    cdirq="$(source "games/$game/oracle.conf" && echo "$GOLDEN").cdirq"
     if python3 tools/getlocp_check.py "$cdirq" "$out.log" --records "$records" --rate 5/2 --tag "$game" >"$out.control" 2>&1 ||
         ! grep -q '^\[getlocp\].* not_replayed=0 over=[1-9].* verdict=FAIL$' "$out.control"; then
         echo "[cd-head] getlocp/$game verdict=FAIL: the control with a wrong rate did not fail by it (see $out.control)"
@@ -78,7 +78,7 @@ getlocp() {
     [[ "$rc" == 0 && "$line" == *" verdict=PASS" ]]
 }
 
-for game in spyro-2 spyro-3; do
+for game in spyro-1 spyro-2 spyro-3; do
     pg_resolve "$game"
     if [[ ! -x "$PG_BIN" || ! -f "$PG_DISC" ]]; then
         echo "[cd-head] getlocp/$game SKIP (binary or disc missing)"

@@ -5,9 +5,9 @@
 # Row hold/on-schedule (spyro-2, cardless oracle, full 20k): two runs under
 # OPENPETE_VBL_HOLD=charge:6000:4 with OPENPETE_VBL_LEAF_CHECK=1, one holding
 # the window and one dry (the same four deliveries counted and taken). Pass:
-# the dry leg passes the oracle against the stock golden; the hold leg's
+# the dry leg passes the oracle against the demo's golden; the hold leg's
 # oracle run diverges in no region and fails only on the anchor record after
-# the flush, as the one VBL row the golden's list does not hold
+# the flush, as the one VBL row (the golden tolerates none)
 # (hard fail ratchet-vbl, or vbl-delta, at the first vbl-delta mismatch) and
 # no GTE or burst ratchet failure, with openpete ahead of the reference by exactly D VBLs (the
 # held VBLs the schedule does not place); the hold leg holds 4, flushes once, leaves D = 3 after the flush; each

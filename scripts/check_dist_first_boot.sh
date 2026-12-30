@@ -30,8 +30,7 @@
 # scripts/check_glibc_floor.sh, mods/r10-libc/, games/<game>/oracle.conf
 # and tools/{gen_mod_docs,gen_mod_sdk,psyq_types}.py. OPENPETE_DISC and
 # OPENPETE_TRACE name the disc and the golden (one game; --all-shipped
-# refuses them); the golden's sidecars (<golden>.vsync, .loads, .srand)
-# must sit beside it.
+# refuses them); every sidecar of the golden (<golden>.*) must sit beside it.
 #
 # Memory cards: every launch runs on a scratch HOME, so the default card
 # directory (the per-user state dir openpete/cards) is scratch, and an
@@ -157,7 +156,7 @@ fi
 [[ -n "$GAME" ]] || { echo "[dist-gate] name the game: --game ID or --all-shipped" >&2; exit 64; }
 CONF="games/$GAME/oracle.conf"
 [[ -f "$CONF" ]] || { echo "[dist-gate] no oracle recipe for $GAME: $CONF" >&2; exit 64; }
-GOLDEN=""; DISC=""; RUN_ARGS=()
+GOLDEN=""; DISC=""; RUN_ARGS=(); REFERENCE_CLOCK=""
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
@@ -170,9 +169,11 @@ echo "[dist-gate] game $GAME: disc $DISC, golden $TRACE, replay flags: ${RUN_ARG
 # The golden is generated, not committed, and never here.
 [[ -f "$TRACE" ]] || { echo "[dist-gate] $GAME: golden missing: $TRACE (scripts/capture_golden.sh --game $GAME --recipe $CONF makes one, where its reference still can)" >&2; exit 64; }
 # The replay runs under the reference's schedule, read from the sidecars
-# beside the golden; every recipe records these three. A golden copied
-# without them replays unscheduled and diverges at the first load.
-for _sc in vsync loads srand; do
+# beside the golden; every recipe records the first three. A golden copied
+# without them replays unscheduled and diverges at the first load. The clock
+# replay needs the other three.
+_sidecars=(vsync loads srand); [[ "$REFERENCE_CLOCK" != 1 ]] || _sidecars+=(vblpos spuq spureg)
+for _sc in "${_sidecars[@]}"; do
     [[ -f "$TRACE.$_sc" ]] || { echo "[dist-gate] $GAME: golden sidecar missing: $TRACE.$_sc (copy every $TRACE.* file with the golden)" >&2; exit 64; }
 done
 if [[ $DRY_RUN -eq 1 ]]; then
@@ -399,12 +400,13 @@ needed=$(objdump -p "$module" | awk '/NEEDED/ {print $2}' || true)
 [[ -z "$needed" ]] || { echo "[dist-gate] FAIL: module carries DT_NEEDED: $needed" >&2; exit 2; }
 
 echo "[dist-gate] full 20k oracle on the dist exe + self-built module..."
-"${APP[@]}" --headless \
+OPENPETE_PSXTRACE_CLOCK_REPLAY="${REFERENCE_CLOCK:-0}" "${APP[@]}" --headless \
       --psxtrace-verify "$TRACE_ABS" \
       --frame-limit 200000 "${RUN_ARGS[@]}" > "$WORK/oracle.log" 2>&1 && oracle_rc=0 || oracle_rc=$?
 scripts/lib/oracle_plain.sh "$GAME" "$BIN" "$TRACE_ABS" "$oracle_rc" "$WORK/oracle.log" \
     || { echo "[dist-gate] FAIL: the oracle's verdict is not PASS" >&2;
          tail -20 "$WORK/oracle.log" >&2; exit 2; }
+
 
 if [[ $APPIMAGE -eq 1 ]]; then
     echo "[dist-gate] warm boot re-attaches (module cache is mount-independent)..."

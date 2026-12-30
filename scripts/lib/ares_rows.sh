@@ -1,5 +1,5 @@
 # ares_rows.sh - the recipes that put a card or a movie before the attract
-# demo's recorders. SOURCED by games/<game>/reference-ares/*.conf after the
+# demo's recorders. SOURCED by games/<game>/*.conf after the
 # game's oracle.conf there, which sets GOLDEN, CAPTURE_ARGS, CARD_ACTIVE,
 # CONSUME_PC and RCNT2_PC.
 

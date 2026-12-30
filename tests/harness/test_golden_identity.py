@@ -233,8 +233,8 @@ class GoldenIdentity(unittest.TestCase):
         flags = set(re.findall(r'name == "(--[\w-]+)"', source.split("flagOption = ", 1)[1].split("return nullptr;", 1)[0]))
         known = set(re.findall(r'name == "(--[\w-]+)"', source))
         self.assertTrue({"--card-export-end", "--no-card"} <= flags and {"--card-import", "--spuq"} <= known - flags)
-        recipes = sorted(ROOT.glob("games/*/reference-ares/*.conf"))
-        self.assertGreaterEqual(len(recipes), 5)
+        recipes = sorted(ROOT.glob("games/*/oracle*.conf"))
+        self.assertGreaterEqual(len(recipes), 17)
         for recipe in recipes:
             words = iter(subprocess.run(["bash", "-c", 'source "$1" && printf "%s\\n" "${CAPTURE_ARGS[@]}"', "x", recipe], cwd=ROOT, check=True,
                                         stdout=subprocess.PIPE, text=True).stdout.splitlines())
@@ -402,7 +402,7 @@ echo other > {card}; rm -f {movie}
         """The recipes name the set of this checkout's recorder, by its id, as the tests that read one do."""
         import oracle_goldens
         for game in ("spyro-1", "spyro-2", "spyro-3"):
-            named = subprocess.run(["bash", "-c", f"source games/{game}/reference-ares/oracle.conf && echo \"$GOLDEN\""], cwd=ROOT, check=True,
+            named = subprocess.run(["bash", "-c", f"source games/{game}/oracle.conf && echo \"$GOLDEN\""], cwd=ROOT, check=True,
                                    stdout=subprocess.PIPE, text=True).stdout.strip()
             self.assertEqual(ROOT / named, oracle_goldens.own_set(game, "psxtrace-demo-20k.bin"))
             self.assertRegex(named, "/ares/[0-9a-f]{8}/")

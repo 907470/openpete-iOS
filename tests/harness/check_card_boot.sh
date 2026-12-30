@@ -694,10 +694,10 @@ for row in "${ROWS[@]}"; do
     case "$row" in
         boot) row_boot; r=$? ;;
         save) row_save; r=$? ;;
-        save-ref) row_save_ref save-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/reference-ares/oracle-card-save.conf"; r=$? ;;
-        format-ref) row_format_ref format-ref games/spyro-2/reference-ares/oracle-card-format.conf; r=$? ;;
-        full-save-ref) row_full_save_ref full-save-ref games/spyro-2/reference-ares/oracle-card-full-save.conf; r=$? ;;
-        load-ref) row_load_ref load-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/reference-ares/oracle-card-load.conf"; r=$? ;;
+        save-ref) row_save_ref save-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/oracle-card-save.conf"; r=$? ;;
+        format-ref) row_format_ref format-ref games/spyro-2/oracle-card-format.conf; r=$? ;;
+        full-save-ref) row_full_save_ref full-save-ref games/spyro-2/oracle-card-full-save.conf; r=$? ;;
+        load-ref) row_load_ref load-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/oracle-card-load.conf"; r=$? ;;
         autosave) row_autosave; r=$? ;;
         *) echo "card-boot: unknown row $row" >&2; exit 64 ;;
     esac

@@ -2,7 +2,7 @@
 """tests/harness/test_level_memory.py - the rows that compare a level's memory
 by hash go red on a spoiled hash and on a changed byte of every piece of it.
 
-Short runs (--truncate) of games/<game>/reference-ares/oracle.conf through the
+Short runs (--truncate) of games/<game>/oracle.conf through the
 real gate and the real program:
 
   sound    the golden as it is: exit 4, past the record the faults are at
@@ -59,7 +59,7 @@ def gate(game, golden, binary, poke=None):
     env = dict(os.environ, OPENPETE_BIN=binary)
     if poke:
         env.update(OPENPETE_PSXTRACE_POKE=poke, OPENPETE_ORACLE_ALLOW_KNOBS="control: a changed byte")
-    run = subprocess.run([ROOT / "tests/harness/check_psx_oracle.sh", "--game", game, "--recipe", f"games/{game}/reference-ares/oracle.conf",
+    run = subprocess.run([ROOT / "tests/harness/check_psx_oracle.sh", "--game", game, "--recipe", f"games/{game}/oracle.conf",
                           "--truncate", str(VBLS), golden], cwd=ROOT, env=env, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return run.returncode, run.stdout
 

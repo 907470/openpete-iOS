@@ -44,8 +44,8 @@ PERIOD, HANDED = "    const uint64_t acc = s_spu_clk_frac + (uint64_t)wait * 527
 GUEST = "run_as(0, s_recomp_module->dispatch, cpu, addr)"
 # The rows: the gate's arguments, and its exit code for a program without a fault.
 DEMO = (("--game", "spyro-1", "--truncate", "8000"), 4)
-SAVE, LOAD = ((("--game", "spyro-3", "--recipe", f"games/spyro-3/reference-ares/oracle-card-{name}.conf"), 0) for name in ("save", "load"))
-RANDOM = (("--game", "spyro-2", "--recipe", "games/spyro-2/reference-ares/oracle-autumn-plains-random.conf", "--truncate", "2100"), 4)
+SAVE, LOAD = ((("--game", "spyro-3", "--recipe", f"games/spyro-3/oracle-card-{name}.conf"), 0) for name in ("save", "load"))
+RANDOM = (("--game", "spyro-2", "--recipe", "games/spyro-2/oracle-autumn-plains-random.conf", "--truncate", "2100"), 4)
 PLAYED = (RANDOM[0][:4], 0)
 # What a run that stops at a difference shows beside it.
 STOPS = ["complaints", "exit", "records", "replay", "verifier"]

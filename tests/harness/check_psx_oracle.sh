@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # tests/harness/check_psx_oracle.sh - run openpete --psxtrace-verify against a
-# The reference emulator (real SCPH1001 BIOS) baseline trace. The trace's per-tick
+# trace of the reference emulator (SCPH-1001 BIOS). The trace's per-tick
 # oracle hashes (one per gameplay-state region) are value-equality
 # compared against openpete's live hashes; first mismatch = first leak.
 #
@@ -35,7 +35,7 @@
 # in a recipe makes its row the clock row (OPENPETE_ORACLE_CLOCK below), and
 # LOAD_WINDOWS=1 beside it lets a region differ inside the golden's load windows.
 # --recipe PATH sources another recipe of the game in place of its
-# oracle.conf (games/spyro-3/reference-ares/oracle-card.conf: with a card),
+# oracle.conf (games/spyro-3/oracle-card.conf: with a card),
 # and the capture it names uses the same recipe. A recipe that sets
 # CARD1_FIXTURE (the slot 1 card image its capture exported) runs openpete
 # with a scratch copy of that image as --card1, so the fixture itself is
@@ -50,9 +50,8 @@
 #
 # Anything after `--` is forwarded verbatim to the openpete binary, so the
 # same golden can be used to prove a feature with a game-side producer is
-# gameplay-neutral - run openpete WITH the feature flag against the STOCK
-# golden; a PASS means the flag perturbed no gameplay-state region vs real
-# hardware:
+# gameplay-neutral - run openpete WITH the feature flag against the same
+# golden; a PASS means the flag changed no gameplay-state region:
 #   tests/harness/check_psx_oracle.sh -- --no-lod
 #   tests/harness/check_psx_oracle.sh -- --renderer psycross
 #   tests/harness/check_psx_oracle.sh custom.bin -- --no-lod
@@ -78,8 +77,9 @@
 #  for the trace path.)
 #
 # Defaults (from games/SLUG/oracle.conf):
-#   trace-path: tests/golden/spyro-1/psxtrace-demo-20k.bin (20k-tick
-#               attract-demo soak - 4+ level loads + gameplay)
+#   trace-path: the recipe's GOLDEN, the 20,000 ticks of the attract demo (four
+#               level loads and more, and gameplay) as this checkout's recorder
+#               has them, tests/golden/SLUG/ares/<id>/psxtrace-demo-20k.bin
 #   binary:     build/linux-release/openpete
 #   disc:       env $OPENPETE_DISC or the recipe's
 #
@@ -135,7 +135,7 @@
 #                         the verdict is then ALTERED (exit 5) at best. Any
 #                         other variable or forwarded flag is named after
 #                         `with:` in the verdict line
-#   OPENPETE_ORACLE_CLOCK=1 the clock row: sets OPENPETE_PSXTRACE_CLOCK_REPLAY=1,
+#   OPENPETE_ORACLE_CLOCK=1 the clock row, as REFERENCE_CLOCK=1 in a recipe: sets OPENPETE_PSXTRACE_CLOCK_REPLAY=1,
 #                         so openpete delivers the reference's in-work
 #                         VBLANKs (<trace>.vblpos) at their recorded function
 #                         entries and charges the SPU envelope to the
@@ -663,7 +663,11 @@ if [[ "$REFERENCE" != earlier ]]; then
 else
     _replay="$(python3 tools/oracle_goldens.py name "$GAME" "$TRACE")"
 fi
-_replay="${REPLAY:-games/$GAME/manifest/replay.txt}:${_replay#"$GAME"/} $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)${ENDS_THERE:+ $TRUNCATE}"
+_replay="${REPLAY:-games/$GAME/manifest/replay.txt}:${_replay#"$GAME"/} $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)"
+# Runahead settles several VBLANKs in one turn of the host loop, so what is
+# counted once a turn has other numbers at each depth.
+[[ "$_runahead" == 0 ]] || _replay+=" runahead $_runahead"
+_replay+="${ENDS_THERE:+ $TRUNCATE}"
 # The records a short run consumes: openpete's VBLANK count and the golden's
 # stamps differ by one number over the whole golden, the recipe's VBL_OFFSET.
 _reach=0

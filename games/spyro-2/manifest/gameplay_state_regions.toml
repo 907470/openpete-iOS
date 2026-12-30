@@ -43,7 +43,7 @@
 #               adds one per VBLANK, demo playback (func_80012488) two per
 #               tick, the level loader zeroes it and levels' moby updates
 #               read it. No row but the one on ares compares it
-#               (reference-ares/oracle.conf, --memory)
+#               (oracle.conf, --memory)
 #   cd_timing   D_8006830C/D_80068310, D_80068324 - stream-seek countdown and
 #               head position; a stream-seek residual no read model removes
 

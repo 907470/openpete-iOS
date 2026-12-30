@@ -4,5 +4,5 @@
 # boot, loads the save (an asynchronous read of 0x1D80 bytes) and reads
 # 0x900 bytes from offset 0x280. The slot 1 card is given by the caller
 # (--card1), the card the recording of
-# games/spyro-3/reference-ares/oracle-card-save.conf leaves.
+# games/spyro-3/oracle-card-save.conf leaves.
 --no-card2

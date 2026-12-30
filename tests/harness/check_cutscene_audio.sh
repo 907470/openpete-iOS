@@ -27,7 +27,7 @@
 # the expected ring-run count, every run ending in a key-off.
 #
 # Body reference: a row with a recording of the reference (the set its
-# recipe under games/<game>/reference-ares/ names, with .spuq, .watch and
+# recipe under games/<game>/ names, with .spuq, .watch and
 # .wav; never committed) correlates openpete's mix over each chunk against the
 # reference mix, and the instrument prints the reference's own overwrite,
 # stale and lead per chunk. A row without one falls back to the
@@ -110,7 +110,7 @@ for row in "${ROWS[@]}"; do
     fi
     refargs=() body="body=self-consistency"
     ref=""
-    [[ "$recipe" == - ]] || ref="$(bash -c 'source "$1" >/dev/null; printf %s "$GOLDEN"' _ "games/$game/reference-ares/$recipe")"
+    [[ "$recipe" == - ]] || ref="$(bash -c 'source "$1" >/dev/null; printf %s "$GOLDEN"' _ "games/$game/$recipe")"
     if [[ -n "$ref" && -f "$ref.spuq" && -f "$ref.wav" ]]; then
         refargs=(--ref "$ref") body="body=reference"
     fi

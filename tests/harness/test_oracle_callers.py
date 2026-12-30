@@ -647,6 +647,15 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
                 got, printed, _ = self.run_gate(self.healthy(), more=f'REPLAY="{file.name}"\n')
                 self.assertEqual(got, code, printed)
 
+    def test_runahead_has_its_own_numbers(self):
+        """A run ahead is held to the numbers of its depth, and is red without them, though the row's plain ones stand there."""
+        rows = oracle_fake.oracle_replay.read_file(oracle_fake.replay_file())
+        for name, code in (("ares/golden stock runahead 2", 0), ("ares/golden stock", 2)):
+            with tempfile.NamedTemporaryFile("w", suffix=".txt") as file:
+                oracle_fake.oracle_replay.write_file(file.name, {name: rows[name]})
+                got, printed, _ = self.run_gate(self.healthy("runahead"), "--", "--runahead", "2", more=f'REPLAY="{file.name}"\n')
+                self.assertEqual(got, code, f"{name}: {printed}")
+
     def test_every_sidecar_is_needed(self):
         """Each sidecar the recipe's options record must be there, and the clock row's three."""
         code, printed, _ = self.run_gate(self.healthy(), env={"OPENPETE_ORACLE_CLOCK": "1"})
@@ -672,12 +681,12 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
             (shim / "python3").chmod(0o755)
             self.assertEqual(self.run_gate(self.healthy(), env={"PATH": f"{shim}:{os.environ['PATH']}"})[0], 75)
 
-    def run_plain(self, log, code=0, env=None, game="spyro-1"):
-        """Judge LOG as a package's own run, in a tree whose recipe names the made-up golden; return (exit code, output)."""
+    def run_plain(self, log, code=0, env=None, game="spyro-1", more=""):
+        """Judge LOG as a package's own run, in a tree whose recipe names the made-up golden and ends with MORE; return (exit code, output)."""
         tree = self.tree(game)
         (tree / f"games/{game}/oracle.conf").write_text(
             identity.RECIPE.format(reference="ares", golden=self.golden, disc=self.disc, args=" ".join(identity.ARGS), anchor="0x80010200")
-            + f'MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\nREPLAY="{oracle_fake.replay_file()}"\n')
+            + f'MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\nREPLAY="{oracle_fake.replay_file()}"\n' + more)
         self.log.write_text(log)
         full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or k == "OPENPETE_BIOS_SHA256"}
         full.update({"OPENPETE_BIOS": str(self.bios), **(env or {})})
@@ -685,12 +694,21 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return run.returncode, self.without_image(run.stdout)
 
-    def plain(self):
+    def plain(self, row="psycross"):
         """Return the log of a healthy run made without the gate's hooks."""
-        log = self.healthy("psycross")
-        for gone in ("gte: records", "gte: 40 reference rows", "ratchet: key=", "ratchet: strict"):
+        log = self.healthy(row)
+        for gone in (*(["native-feed: captures"] if row != "psycross" else []), "gte: records", "gte: 40 reference rows", "ratchet: key=", "ratchet: strict"):
             log = oracle_fake.drop(gone)(log)
         return log
+
+    def test_plain_judge_on_the_clock(self):
+        """A recipe on the recorded clock owes the package's run the clock replay and its own numbers; a run without the replay is red."""
+        self.golden_of("spyro-1")
+        self.clock_sidecars()
+        code, printed = self.run_plain(self.plain("clock"), more="REFERENCE_CLOCK=1\n")
+        self.assertEqual((code, "OPENPETE_PSXTRACE_CLOCK_REPLAY=1" in printed.strip().splitlines()[-1]), (0, True), printed)
+        self.assertIn(self.run_plain(self.plain(), more="REFERENCE_CLOCK=1\n")[0], (2, 3))
+        self.assertEqual(self.run_plain(self.plain("clock"))[0], 2)
 
     def test_plain_judge(self):
         """A package's run is judged by the same program: green only when healthy, and its line says that no list was applied."""
@@ -933,23 +951,22 @@ class Callers(unittest.TestCase):
                 logs.mkdir()
                 run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True, env=dict(os.environ, TMPDIR=str(logs)))
                 self.assertEqual(run.returncode == 0, code == 0, f"{code}: {run.stdout}{run.stderr}")
-                self.assertEqual(len(re.findall(r"^spyro-9 .* PASS ", run.stdout, re.M)), 2 if code == 0 else 0, run.stdout)
+                self.assertEqual(len(re.findall(r"^spyro-9 .* PASS ", run.stdout, re.M)), 1 if code == 0 else 0, run.stdout)
                 kept = re.search(r"logs kept: (\S+)", run.stderr)
-                self.assertEqual((kept is not None, len(list(logs.glob("*/spyro-9.log")))), (run.returncode == 2,) + (int(run.returncode == 2),), run.stderr)
+                self.assertEqual((kept is not None, len(list(logs.glob("*/spyro-9.demo.log")))), (run.returncode == 2,) + (int(run.returncode == 2),), run.stderr)
                 if kept:
-                    self.assertIn("verdict: PASS", (Path(kept[1]) / "spyro-9.log").read_text())
+                    self.assertIn("verdict: PASS", (Path(kept[1]) / "spyro-9.demo.log").read_text())
                 shutil.rmtree(logs)
-            reference = tree / "games/spyro-9/reference-other"
-            reference.mkdir()
-            for name in ("oracle.conf", "oracle-card.conf"):
-                (reference / name).write_text("")
+            for name in ("oracle-card.conf", "oracle-card-load.conf", "livepad-demo.conf"):
+                (tree / "games/spyro-9" / name).write_text("")
             gate.write_text(f"#!/bin/sh\necho \"$@\" >> {tree}/calls\necho '[psx-oracle] verdict: PASS'\nexit 0\n")
-            run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True)
+            run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh", "--", "--no-lod"], text=True, capture_output=True)
             rows = re.findall(r"^spyro-9 +(\S+) +PASS ", run.stdout, re.M)
-            self.assertEqual((run.returncode, sorted(rows)), (0, ["clock", "other", "other-card", "stock"]), run.stdout)
-            for name in ("oracle.conf", "oracle-card.conf"):
-                self.assertIn(f"--recipe games/spyro-9/reference-other/{name}", (tree / "calls").read_text())
-            shutil.rmtree(reference)
+            self.assertEqual((run.returncode, sorted(rows)), (0, ["card", "card-load", "demo"]), run.stdout)
+            # Every recipe once; the caller's flags with the demo's alone.
+            self.assertEqual(sorted((tree / "calls").read_text().splitlines()), [
+                "--game spyro-9 --recipe games/spyro-9/oracle-card-load.conf", "--game spyro-9 --recipe games/spyro-9/oracle-card.conf",
+                "--game spyro-9 --recipe games/spyro-9/oracle.conf -- --no-lod"])
             for path, text in (("scripts/bench/timing_lock.py", "print('free')\n"), ("bin/tasklist.exe", "#!/bin/sh\n"),
                                ("build/windows-mingw/openpete.exe", "")):
                 (tree / path).parent.mkdir(parents=True, exist_ok=True)
@@ -965,11 +982,12 @@ class Callers(unittest.TestCase):
                 self.assertEqual(run.returncode, {4: 0, 64: 64}.get(code, 2), f"{code}: {run.stdout}{run.stderr}")
 
     def test_dist_gate(self):
-        """The package check ends at once on any verdict but PASS."""
+        """The package check ends at once on any verdict but PASS, on the recorded clock."""
         text = (ROOT / "scripts/check_dist_first_boot.sh").read_text()
         call = re.findall(r'^scripts/lib/oracle_plain\.sh "\$GAME" "\$BIN" "\$TRACE_ABS" "\$oracle_rc" "\$WORK/oracle\.log" \\\n'
                           r'    \|\| \{ echo [^\n]*;\n[^\n]*exit 2; \}$', text, re.M)
         self.assertEqual(len(call), 1)
+        self.assertRegex(text, r'(?m)^OPENPETE_PSXTRACE_CLOCK_REPLAY="\$\{REFERENCE_CLOCK:-0\}" "\$\{APP\[@\]\}" --headless')
 
     def test_guard_and_ubsan_rows(self):
         """The RAM guard's row and the UBSan row are green on the gate's 0 alone, whatever the log says."""

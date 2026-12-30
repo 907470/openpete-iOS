@@ -1,32 +1,24 @@
 #!/usr/bin/env bash
 # scripts/check_psx_oracle_all.sh - run every oracle recipe of every game
 # (tests/harness/check_psx_oracle.sh --game SLUG --recipe R for each
-# games/*/oracle*.conf and games/*/reference-*/oracle*.conf) and print one table: game, row, verdict, records,
+# games/*/oracle*.conf) and print one table: game, row, verdict, records,
 # GTE intervals and VBL deltas that differ, gameplay bursts
 # (cd_load_transient bursts opening outside a load span), clock replay
 # engagement, first divergence. Each row must differ in exactly the records
-# its list in games/<game>/manifest/tolerated/ holds.
+# its list in games/<game>/manifest/tolerated/ holds, and in none without one.
 #
-# Rows, from the recipe's file name:
-#   oracle.conf             `stock` and `clock`
-#   any other oracle-*.conf one stock row named by the recipe (`card`)
-#   reference-NAME/oracle.conf  one clock row `NAME`, on the golden of the
-#                           reference NAME; reference-NAME/oracle-ROW.conf
-#                           one clock row `NAME-ROW`
-# A stock row: the shipped path with the caller's flags; its GTE events, VBL
-# events and gameplay bursts measure the in-tick interrupt and envelope
-# timing the shipped engine does not replay. A clock row:
-# OPENPETE_ORACLE_CLOCK=1 with and stock flags
-# only, the reference's in-work VBLANK positions and libspu clocks
-# replayed; its clock column is `.vblpos` rows delivered, `.spuq` rows
-# charged and `.spureg` rows charged.
+# Rows, from the recipe's file name: `demo` for oracle.conf, ROW for
+# oracle-ROW.conf. Each replays the recorded VBLANK positions and libspu clocks
+# (REFERENCE_CLOCK in the recipe); its clock column is `.vblpos` rows delivered,
+# `.spuq` rows charged and `.spureg` rows charged. The caller's flags reach the
+# demo rows only.
 #
 # Usage:
 #   scripts/check_psx_oracle_all.sh [--windows-smoke [--truncate VBLS]] [-- <extra openpete flags>]
 #
 # OPENPETE_ORACLE_JOBS (default 3) caps the gates running at once.
 #
-# --windows-smoke: the stock row of every game on the Windows exe of
+# --windows-smoke: the demo row of every game on the Windows exe of
 # build/windows-mingw (OPENPETE_WIN_BUILD; the gate forwards its knobs
 # through WSLENV), stopped after 8000 VBLs (--truncate N changes it;
 # about 3000 records per game, no level-load coverage; about a minute),
@@ -45,8 +37,8 @@
 # absence SKIPs the row: 64 when no row failed; the SKIPped rows and their
 # reasons are repeated on stderr. The table is followed by the checks on the
 # same goldens that this script does not run, with the command for each: they
-# are not part of the exit code. Logs: $OPENPETE_ORACLE_LOG_DIR/<game>.log (stock),
-# <game>.<row>.log otherwise (default a temporary directory, deleted on exit
+# are not part of the exit code. Logs: $OPENPETE_ORACLE_LOG_DIR/<game>.<row>.log
+# (default a temporary directory, deleted on exit
 # when no row is red; else its path is printed).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -66,8 +58,7 @@ if [[ $# -gt 0 && "$1" != -- ]]; then
     exit 2
 fi
 # Each row is what its recipe and this script say, whatever the caller's shell
-# holds: OPENPETE_ORACLE_CLOCK=1 there would run every stock row as a second
-# clock row under its name.
+# holds: a knob of the gate there would change every row under its name.
 for _k in $(compgen -e | grep '^OPENPETE_ORACLE_' | grep -vxE 'OPENPETE_ORACLE_(JOBS|LOG_DIR|REQUIRE)' || true); do
     echo "[psx-oracle-all] $_k is set in the environment; unset it: the rows are set up here" >&2
     exit 2
@@ -109,7 +100,7 @@ if (( WIN_SMOKE )); then
         echo "[psx-oracle-all] SKIP: openpete already runs on Windows: $(tr '\n' ' ' <<<"$_busy")" >&2
         exit 64
     fi
-    echo "[psx-oracle-all] windows smoke: stock rows, $TRUNCATE VBLs each, $JOBS at a time"
+    echo "[psx-oracle-all] windows smoke: demo rows, $TRUNCATE VBLs each, $JOBS at a time"
 fi
 
 if [[ -n "${OPENPETE_ORACLE_LOG_DIR:-}" ]]; then
@@ -126,22 +117,14 @@ else
     trap drop_logs EXIT
 fi
 
-# The row list: one "game row recipe mode" entry per row, in table order.
-ROW_GAME=(); ROW_NAME=(); ROW_RECIPE=(); ROW_MODE=()
-add_row() { ROW_GAME+=("$1"); ROW_NAME+=("$2"); ROW_RECIPE+=("$3"); ROW_MODE+=("$4"); }
+# The row list: one "game row recipe" entry per row, in table order.
+ROW_GAME=(); ROW_NAME=(); ROW_RECIPE=()
 for g in "${GAMES[@]}"; do
-    add_row "$g" stock "games/$g/oracle.conf" stock
-    (( WIN_SMOKE )) && continue
-    add_row "$g" clock "games/$g/oracle.conf" clock
-    for r in games/"$g"/oracle-*.conf; do
+    for r in games/"$g"/oracle.conf games/"$g"/oracle-*.conf; do
         [[ -f "$r" ]] || continue
-        stem="$(basename "$r" .conf)"; stem="${stem#oracle-}"
-        add_row "$g" "$stem" "$r" stock
-    done
-    for r in games/"$g"/reference-*/oracle*.conf; do
-        [[ -f "$r" ]] || continue
-        name="$(basename "$(dirname "$r")")"; stem="$(basename "$r" .conf)"
-        add_row "$g" "${name#reference-}${stem#oracle}" "$r" clock
+        row="$(basename "$r" .conf)"; row="${row#oracle}"; row="${row#-}"
+        (( ! WIN_SMOKE )) || [[ -z "$row" ]] || continue
+        ROW_GAME+=("$g"); ROW_NAME+=("${row:-demo}"); ROW_RECIPE+=("$r")
     done
 done
 
@@ -157,14 +140,10 @@ reap_one() {
 }
 for i in "${!ROW_NAME[@]}"; do
     g=${ROW_GAME[$i]}; row=${ROW_NAME[$i]}; recipe=${ROW_RECIPE[$i]}
-    if [[ "$row" == stock ]]; then logname="$g.log"; else logname="$g.$row.log"; fi
+    logname="$g.$row.log"
     LOGS[i]="$LOGDIR/$logname"
-    recipe_args=(); [[ "$recipe" == "games/$g/oracle.conf" ]] || recipe_args=(--recipe "$recipe")
-    if [[ "${ROW_MODE[$i]}" == clock ]]; then
-        env_args=(OPENPETE_ORACLE_CLOCK=1); flags=()
-    else
-        env_args=(); flags=("${PASSTHRU[@]}")
-    fi
+    recipe_args=(--recipe "$recipe") env_args=() flags=()
+    [[ "$row" != demo ]] || flags=("${PASSTHRU[@]}")
     (( WIN_SMOKE )) && env_args+=(OPENPETE_BIN="${WIN_BIN[$g]}") && recipe_args+=(--truncate "$TRUNCATE")
     (( running < JOBS )) || reap_one
     rm -f "${LOGDIR:?}/${logname:?}"
@@ -187,10 +166,7 @@ for i in "${!ROW_NAME[@]}"; do
     gte=$(sed -n 's/.*gte: records=[0-9]* mismatches=\([0-9]*\) .*/\1/p' "$log" | tail -1)
     vbld=$(sed -n 's/.*vbl deltas: policy=[a-z]* mismatches=\([0-9]*\).*/\1/p' "$log" | tail -1)
     gpb=$(sed -n 's/.*ratchet: key=.* bursts=\([0-9]*\);.*/\1/p' "$log" | tail -1)
-    clock=-
-    if [[ "${ROW_MODE[$i]}" == clock ]]; then
-        clock=$(sed -n 's/.*clock: vblpos delivered=\([0-9]*\) .*spuq charged=\([0-9]*\) .*spureg charged=\([0-9]*\) .*/\1\/\2\/\3/p' "$log" | tail -1)
-    fi
+    clock=$(sed -n 's/.*clock: vblpos delivered=\([0-9]*\) .*spuq charged=\([0-9]*\) .*spureg charged=\([0-9]*\) .*/\1\/\2\/\3/p' "$log" | tail -1)
     # The first divergence outside the neutral rows (a healed CD-load
     # transient on a PASS, the failing row on a FAIL).
     first=$(sed -n 's/.*first_non_neutral_div=\([^ ]*\) frame=\([0-9]*\).*/\1@\2/p' "$log" | tail -1)
@@ -221,7 +197,7 @@ if (( ! WIN_SMOKE )); then
         echo "  $g play sessions: $(grep -cvE '^(#|$)' "$list") listed (tests/harness/soak_oracle.sh check --game $g --all)"
     done
     echo "  runahead, windowed, re-extract, RAM guard, VBL hold and load-window rows (ctest -L oracle)"
-    echo "  the cards the games leave (ctest -L card), loop trace (ctest -L loop-trace), drive head (ctest -L cd), cutscene audio (ctest -R cutscene_audio)"
+    echo "  each side's card commands, order and VBLANK, on the card rows' recordings, and the cards the games leave (ctest -L card), loop trace (ctest -L loop-trace), drive head (ctest -L cd), cutscene audio (ctest -R cutscene_audio)"
     echo "  live pad (ctest -L livepad): records from the earlier reference on every run, whose test binary no script here builds"
 fi
 if (( skipped )); then

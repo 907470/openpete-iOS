@@ -102,6 +102,7 @@ def replay_file(differs=False):
         atexit.register(os.unlink, file.name)
     rows = {f"{name} {timing}": oracle_replay.read_log(differing(text(timing)) if differs else text(timing))
             for name in ("golden", "ares/golden") for timing in ("stock", "clock")}
+    rows |= {f"{row} runahead 2": numbers for row, numbers in rows.items()}
     oracle_replay.write_file(file.name, rows)
     return file.name
 
