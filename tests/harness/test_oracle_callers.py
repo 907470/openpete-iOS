@@ -647,6 +647,17 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
                 got, printed, _ = self.run_gate(self.healthy(), more=f'REPLAY="{file.name}"\n')
                 self.assertEqual(got, code, printed)
 
+    def test_the_scratch_card_can_be_written(self):
+        """A read-only fixture is copied to a card the game can save on; the fixture itself stays as it was."""
+        self.golden_of("spyro-2")
+        card, saw = self.dir / "read-only.mcd", self.dir / "mode"
+        card.write_bytes(bytes(131072))
+        card.chmod(0o444)
+        look = f'#!/bin/sh\nfor a in "$@"; do case "$a" in */card1.mcr) stat -c %A "$a" > "{saw}" ;; esac; done\n'
+        self.stub.write_text(self.stub.read_text().replace("#!/bin/sh\n", look, 1))
+        self.run_gate(self.healthy("card"), more=f'CARD1_FIXTURE="{card}"\n', game="spyro-2")
+        self.assertEqual((saw.read_text()[1:3], card.stat().st_mode & 0o777), ("rw", 0o444))
+
     def test_runahead_has_its_own_numbers(self):
         """A run ahead is held to the numbers of its depth, and is red without them, though the row's plain ones stand there."""
         rows = oracle_fake.oracle_replay.read_file(oracle_fake.replay_file())
@@ -987,9 +998,12 @@ class Callers(unittest.TestCase):
         call = re.findall(r'^scripts/lib/oracle_plain\.sh "\$GAME" "\$BIN" "\$TRACE_ABS" "\$oracle_rc" "\$WORK/oracle\.log" \\\n'
                           r'    \|\| \{ echo [^\n]*;\n[^\n]*exit 2; \}$', text, re.M)
         self.assertEqual(len(call), 1)
-        self.assertRegex(text, r'(?m)^OPENPETE_PSXTRACE_CLOCK_REPLAY="\$\{REFERENCE_CLOCK:-0\}" "\$\{APP\[@\]\}" --headless')
+        self.assertRegex(text, r'(?m)^OPENPETE_PSXTRACE_CLOCK_REPLAY="\$\{REFERENCE_CLOCK:-0\}" "\$\{APP\[@\]\}" --headless --input-lock 1 ')
         own = re.findall(r'^    scripts/check_own_timing\.sh "\$WORK/own-program" stored "\$GAME" \\\n    \|\| \{ echo [^\n]*exit 2; \}$', text, re.M)
         self.assertEqual(len(own), 1)
+        # A pad that is connected to the machine is none of the game's.
+        for run in (text, (ROOT / "scripts/check_own_timing.sh").read_text()):
+            self.assertRegex(run, r"--input-lock 1 ")
 
     def test_guard_and_ubsan_rows(self):
         """The RAM guard's row and the UBSan row are green on the gate's 0 alone, whatever the log says."""

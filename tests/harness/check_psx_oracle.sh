@@ -482,6 +482,7 @@ if [[ -n "$CARD1_FIXTURE" ]]; then
     fi
     CARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-card.XXXXXX")"
     cp "$CARD1_FIXTURE" "$CARD_DIR/card1.mcr"
+    chmod u+w "$CARD_DIR/card1.mcr"   # the game saves on it, also where the recording is kept read-only
     RUN_ARGS+=(--card1 "$(bin_path "$CARD_DIR/card1.mcr")")
     echo "[psx-oracle] card fixture: $CARD1_FIXTURE (slot 1, scratch copy) sha256 $(sha256sum < "$CARD_DIR/card1.mcr" | cut -c1-64)"
 fi

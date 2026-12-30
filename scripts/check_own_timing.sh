@@ -13,6 +13,9 @@
 #   FLAG...    given to PROGRAM alone: whether a flag leaves the game as it is
 #              where openpete's own timing runs, which the oracle's rows replace.
 #
+# A connected pad never reaches the game (--input-lock 1): it stores where a stick
+# rests, and that differs from pad to pad.
+#
 # The oracle holds a program to the reference console with the console's
 # clock put in place of its own (tests/harness/check_psx_oracle.sh). This run
 # puts nothing in place: no recording is opened, and what a package changes
@@ -85,7 +88,7 @@ play() {
     # Through WSL no OPENPETE_ variable reaches a Windows program by itself.
     # The helper adds the card and scratch folders, translated.
     wslenv_forward OPENPETE_VIBRATION=0 ${3:+"$3"}
-    op_mem_run env "${WSLENV_ARGS[@]}" "$program" --headless --no-config --mute 1 --vibration 0 --disc "$disc" \
+    op_mem_run env "${WSLENV_ARGS[@]}" "$program" --headless --no-config --mute 1 --input-lock 1 --vibration 0 --disc "$disc" \
         "${RUN_ARGS[@]}" --frame-limit "$((DEMO_VBLS + 1))" --gameplay-hash-log "$csv" "${flags[@]}" >"$OUT/$name.log" 2>&1 </dev/null || rc=$?
     [[ $rc -eq 0 && -s "$OUT/$name.csv" ]] && return 0
     echo "[own-timing] $GAME verdict=FAIL: $program ended with code $rc" >&2
