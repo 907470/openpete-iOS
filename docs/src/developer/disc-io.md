@@ -101,8 +101,10 @@ the call returns.
   touching any other sector is served from the file at once (miss): no
   read waits on the loader. A miss is counted under its tag, emits a
   pacelog `CD_MISS` record (the file read's duration and the end offset),
-  and logs a warning on the first miss in its chunk. A sector the loader
-  could not read whole is never served from memory.
+  and logs the first miss in its chunk: as information until the loader has
+  its first whole chunk, as a warning after that or once it has gone 10 s
+  without one. A sector the loader could not read whole is never served
+  from memory.
 - Steer slots: a miss sets its slot's target to the chunk of the first
   absent sector. The game slot takes `libcd`, `extract` and `wad`; the XA
   slot takes `xa`. The EXE read happens once, at VBL 0, as the cache
@@ -221,7 +223,7 @@ Both are env vars with no registry row, read once at cache attach.
 | ctest row | What it checks |
 |---|---|
 | `disc_image_test` | The reader on synthetic raw images: root and subdirectory lookup, case folding, `;1`, both separators, absent names; file, sector and Mode 1 user-data reads against the bytes written; the serial reader and the woah file loader; a 2048-byte and an odd-sized image refused; a cached handle hits and a direct handle reads direct with the cache attached; the booted-disc `read_sector` and its slot at the end of the mod API table. |
-| `disc_cache_short_read_test` | A loader read that comes up short is retried, then served from the file, never as uninitialised heap bytes; with a profile installed the loader's first reads are the profile's ranges at sector granularity, and `OPENPETE_DISC_BOOT_ORDER=0` restores file order. |
+| `disc_cache_short_read_test` | A loader read that comes up short is retried, then served from the file, never as uninitialised heap bytes; with a profile installed the loader's first reads are the profile's ranges at sector granularity, and `OPENPETE_DISC_BOOT_ORDER=0` restores file order; a miss is information before the first whole chunk and a warning after it, or after 10 s without one. |
 | `exe_loader_cap_test` | The EXE loader refuses a directory size over 2 MiB + 2048 before allocating. |
 | `disc_trace` | Two Spyro 1 boots to VBL 600 (cache on, cache off): every row parses; `exe`, `libcd` and `woah` rows appear and the woah NSF decodes; the `libcd` sector sum equals the CdRead thunk's; cache on has `cache-load` rows and no `direct` libcd row; cache off is all `direct`. VACUOUS when no CdRead was logged. |
 | `sfx_pack` | `--dump-sfx-pack` over the Spyro 1 retail disc in direct mode: counters, the WAV name digest, every trace row `sfx` and `direct`. |

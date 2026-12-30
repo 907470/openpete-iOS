@@ -102,7 +102,10 @@ int  openpete_disc_cache_copy(const char* bin_path, uint64_t offset, void* dst,
 /** @brief Count a miss the reader served from the file.
  *
  * Adds to the miss and file-time totals and the tag's miss count, emits a
- * pacelog CD_MISS event, and logs a warning on the first miss in the chunk.
+ * pacelog CD_MISS event, and logs the first miss in the chunk: as information
+ * until the loader has its first whole chunk, as a warning after that or once it
+ * has gone 10 s without one. A chunk whose first miss was information still
+ * gets its one warning.
  * @param tag The OPENPETE_DISC_TAG_* path that missed.
  * @param offset First byte of the read.
  * @param len Byte count.

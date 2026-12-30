@@ -10,7 +10,10 @@
  * bytes come from the file, never 0xCD. Case C: with a boot-order profile
  * installed, the loader's first reads are the profile's ranges, in profile
  * order and at sector granularity, then chunk 0 without the sectors already
- * read; OPENPETE_DISC_BOOT_ORDER=0 restores file order. */
+ * read; OPENPETE_DISC_BOOT_ORDER=0 restores file order. Case D: a miss before
+ * the first whole chunk is information, one after it a warning, and so is one
+ * that finds no whole chunk 10 s after the loader started; each chunk is told
+ * of once a level. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,9 +58,11 @@ void PsyX_CDFS_SetReadObserver(void (*cb)(size_t, size_t, int)) { (void)cb; }
 void openpete_pace_cd_miss(int64_t waited_ns, uint64_t end_offset) { (void)waited_ns; (void)end_offset; }
 /** @brief Crash handler stub. */
 void openpete_crash_thread_attach(void) {}
-/** @brief Logger stub. */
+static int s_miss_lines[OPL_ERROR + 1];   /* lines about a miss, by level */
+/** @brief Logger stub: counts the lines about a miss by their level. */
 void openpete_logf(openpete_log_level_t level, const char* subsystem, const char* fmt, ...) {
-    (void)level; (void)subsystem; (void)fmt;
+    (void)subsystem;
+    if (strncmp(fmt, "disc cache miss:", 16) == 0) s_miss_lines[level]++;
 }
 
 /** @brief Wait for the loader to finish every chunk. */
@@ -198,7 +203,44 @@ static int case_profile_order(const dc_fixture_t* fx) {
     return fail;
 }
 
-/** @brief Runs the retry, persistent short-read and profile-order cases.
+/** @brief Report a miss in chunk c while HAVE chunks are resident and the loader is AGE ns old, and compare the lines logged so far.
+ *
+ * @param c The chunk.
+ * @param have Chunks resident.
+ * @param age Time since the loader started.
+ * @param info Lines of information wanted since the case began.
+ * @param warn Warnings wanted since the case began.
+ * @return 1 when the counts differ. */
+static int miss_differs(size_t c, size_t have, int64_t age, int info, int warn) {
+    dc_lock();
+    s_have_n = have;
+    s_load_t0 = op_now() - age;
+    dc_unlock();
+    openpete_disc_cache_miss_served(OPENPETE_DISC_TAG_LIBCD, c * DC_CHUNK, 2352u, 0);
+    if (s_miss_lines[OPL_INFO] == info && s_miss_lines[OPL_WARN] == warn) return 0;
+    fprintf(stderr, "FAIL D: chunk %zu with %zu resident: %d info and %d warnings, want %d and %d\n", c, have,
+            s_miss_lines[OPL_INFO], s_miss_lines[OPL_WARN], info, warn);
+    return 1;
+}
+
+/** @brief Case D: the level a miss is logged at.
+ *
+ * @param fx The fixture.
+ * @return The number of failed checks. */
+static int case_miss_level(const dc_fixture_t* fx) {
+    if (!dc_load(fx, "D")) return 1;
+    memset(s_miss_lines, 0, sizeof s_miss_lines);
+    int fail = miss_differs(0, 0, 0, 1, 0);                     /* nothing resident yet */
+    fail += miss_differs(0, 0, 0, 1, 0);                        /* the same chunk again */
+    fail += miss_differs(0, 1, 0, 1, 1);                        /* it warns once a chunk is there */
+    fail += miss_differs(0, 1, 0, 1, 1);
+    fail += miss_differs(1, 1, 0, 1, 2);
+    fail += miss_differs(2, 0, DC_FIRST_CHUNK_NS, 1, 3);        /* a loader that gets nowhere */
+    dc_reset();
+    return fail;
+}
+
+/** @brief Runs the retry, persistent short-read, profile-order and miss-level cases.
  * @return 0 when every case passes. */
 int main(void) {
     const char* tmp = getenv("TMPDIR");
@@ -216,7 +258,8 @@ int main(void) {
     disc_image_t* img = disc_image_open(path, DISC_READ_CACHED, OPENPETE_DISC_TAG_LIBCD);
     if (!img) { fprintf(stderr, "FAIL open\n"); return 1; }
     const dc_fixture_t fx = { img, file, got, size };
-    int fail = case_retry(&fx) + case_unread(&fx) + case_profile_order(&fx);
+    int fail = case_retry(&fx) + case_unread(&fx) + case_profile_order(&fx) +
+               case_miss_level(&fx);
     disc_image_close(img);
     remove(path);
     free(file); free(got);

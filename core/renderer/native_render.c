@@ -6975,7 +6975,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
      * the game-side feeders and canonical capture are gated on the scene
      * being live, and the headless device services run once per VBL. */
     if (headless && !openpete_native_headless_consumer(opts)) {
-        OPL_WARN_F("native", "--renderer vk ignored under --headless (no screenshots requested)");
+        OPL_INFO_F("native", "--renderer vk ignored under --headless (no screenshots requested)");
         scene_box_note_inactive("native renderer not brought up (--headless without screenshots)");
         return 0;
     }
