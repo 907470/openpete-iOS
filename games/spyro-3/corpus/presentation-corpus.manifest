@@ -143,6 +143,11 @@ sunrise-spring-camera-swing|2073|100||2091,2092,2093,2113,2133,2329,2333,2400,24
 # spikes (2271). The row above pins 2113, where a crest nearer than the gem
 # still hides the star. Blessed pre-fix.
 sunrise-spring-camera-swing@glintdepth|2271|600||2111,2271|OPENPETE_FREECAM_AT_VBL=2100 OPENPETE_FREECAM_POSE=33676,23337,16122,0,224
+# sunrise-spring-camera-swing@raedge: --runahead 3 while the camera turns, which
+# stays on the committed tick. The intermediate leg lost a moby at the screen
+# edge up to three ticks early, when the led tick's cull dropped it. Blessed
+# pre-fix.
+sunrise-spring-camera-swing@raedge|2135|500||2135|--aspect 4:3 --runahead 3
 
 # 2073 pins the opening dialogue, complete and static from 2067: a large
 # semi-transparent text box whose corners are semi-transparent textured quads.
