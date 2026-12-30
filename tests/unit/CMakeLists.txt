@@ -3053,11 +3053,6 @@ set_tests_properties(texel_corner_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "un
 get_property(OPENPETE_RHI_SOURCES GLOBAL PROPERTY OPENPETE_RHI_SOURCES)
 set(RHI_FILTER_CONST_SOURCES ${OPENPETE_RHI_SOURCES})
 list(FILTER RHI_FILTER_CONST_SOURCES EXCLUDE REGEX "rhi_vulkan\\.c$")
-foreach(src IN LISTS RHI_FILTER_CONST_SOURCES)
-    if(src MATCHES "rhi_shaders_embedded\\.c$")
-        set_source_files_properties(${src} PROPERTIES GENERATED TRUE)
-    endif()
-endforeach()
 # rhi_rebuild_test - a change of texture filters over pipelines that draw with a
 # module for each filter: what is shown when, and with which object. The driver
 # is a table of functions of the test, and the pool's worker is the test.
@@ -3094,11 +3089,6 @@ target_include_directories(nr_filter_twins_test PRIVATE ${CMAKE_SOURCE_DIR}/core
 # kernel's mmap randomization exceeds the sanitizer's layout.
 if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     get_property(OPENPETE_RHI_SOURCES GLOBAL PROPERTY OPENPETE_RHI_SOURCES)
-    foreach(src IN LISTS OPENPETE_RHI_SOURCES)
-        if(src MATCHES "rhi_shaders_embedded\\.c$")
-            set_source_files_properties(${src} PROPERTIES GENERATED TRUE)
-        endif()
-    endforeach()
     add_executable(rhi_compile_stress_tsan EXCLUDE_FROM_ALL
         ${RHI_STRESS_SOURCES} ${OPENPETE_RHI_SOURCES})
     target_include_directories(rhi_compile_stress_tsan PRIVATE ${RHI_STRESS_INCLUDES})

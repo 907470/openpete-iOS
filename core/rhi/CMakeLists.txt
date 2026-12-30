@@ -539,6 +539,13 @@ add_custom_command(
     COMMENT "Embedding SPIR-V shaders -> rhi_shaders_embedded.c"
     VERBATIM)
 
+# The embedded shaders are tens of megabytes of C text and plain data once
+# compiled: one object, which openpete_rhi and the tests that compile the RHI
+# themselves link. No IPO, which would carry the data through every link.
+add_library(openpete_rhi_shaders OBJECT ${RHI_EMBED_C})
+target_include_directories(openpete_rhi_shaders PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(openpete_rhi_shaders PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+
 add_library(openpete_rhi STATIC
     rhi_vulkan.c
     rhi_memtype.c
@@ -549,7 +556,7 @@ add_library(openpete_rhi STATIC
     rhi_pipe_census.c
     rhi_pipe_forms.c
     rhi_pcache_file.c
-    ${RHI_EMBED_C}
+    $<TARGET_OBJECTS:openpete_rhi_shaders>
     ${VOLK_DIR}/volk.c
 )
 target_include_directories(openpete_rhi
@@ -568,7 +575,8 @@ set_target_properties(openpete_rhi PROPERTIES
     C_STANDARD_REQUIRED ON
 )
 # The RHI's sources, for a test that compiles them under its own flags
-# (tests/unit rhi_compile_stress_tsan, built with ThreadSanitizer).
+# (tests/unit rhi_compile_stress_tsan, built with ThreadSanitizer); the
+# embedded shaders among them as the object built above.
 set_property(GLOBAL PROPERTY OPENPETE_RHI_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/rhi_vulkan.c
     ${CMAKE_CURRENT_SOURCE_DIR}/rhi_memtype.c
@@ -579,7 +587,7 @@ set_property(GLOBAL PROPERTY OPENPETE_RHI_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/rhi_pipe_census.c
     ${CMAKE_CURRENT_SOURCE_DIR}/rhi_pipe_forms.c
     ${CMAKE_CURRENT_SOURCE_DIR}/rhi_pcache_file.c
-    ${RHI_EMBED_C}
+    $<TARGET_OBJECTS:openpete_rhi_shaders>
     ${VOLK_DIR}/volk.c)
 # The embedded-shader source (RHI_EMBED_C) carries its own dependency on the
 # .spv via the custom command above, which in turn depends on the glslang
