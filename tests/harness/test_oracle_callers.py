@@ -659,35 +659,67 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         return run.returncode, self.without_image(run.stdout)
 
     def plain(self, row="psycross"):
-        """Return the log of a healthy run made without the gate's hooks."""
+        """Return the log of a healthy run of a package, which brings up no native renderer."""
         log = self.healthy(row)
-        for gone in (*(["native-feed: captures"] if row != "psycross" else []), "gte: records", "gte: 40 reference rows", "ratchet: key=", "ratchet: strict"):
-            log = oracle_fake.drop(gone)(log)
-        return log
+        return log if row == "psycross" else oracle_fake.drop("native-feed: captures")(log)
 
     def test_plain_judge_on_the_clock(self):
         """A recipe on the recorded clock owes the package's run the clock replay and its own numbers; a run without the replay is red."""
         self.golden_of("spyro-1")
         self.clock_sidecars()
         code, printed = self.run_plain(self.plain("clock"), more="REFERENCE_CLOCK=1\n")
-        self.assertEqual((code, "OPENPETE_PSXTRACE_CLOCK_REPLAY=1" in printed.strip().splitlines()[-1]), (0, True), printed)
+        self.assertEqual(code, 0, printed)
         self.assertIn(self.run_plain(self.plain(), more="REFERENCE_CLOCK=1\n")[0], (2, 3))
         self.assertEqual(self.run_plain(self.plain("clock"))[0], 2)
 
+    def test_plain_settings(self):
+        """What a package's run is started with is what the gate starts the row with: the clock where the recipe replays it, the row's list where it has one."""
+        self.golden_of("spyro-1")
+        strict = ["OPENPETE_GTE_HASH=1", "OPENPETE_PSXTRACE_RATCHET=strict"]
+        for game, more, want in (("spyro-1", "", []), ("spyro-1", "REFERENCE_CLOCK=1\n", ["OPENPETE_PSXTRACE_CLOCK_REPLAY=1"]), ("spyro-3", "", ["OPENPETE_S3_SCAN_WATCH=1"])):
+            self.run_plain("", game=game, more=more)
+            self.assertEqual(self.settings(game), strict + want)
+        lists = self.tree("spyro-1") / "games/spyro-1/manifest/tolerated"
+        lists.mkdir(parents=True)
+        (lists / "ares-golden.toml").write_text("")
+        self.assertEqual(self.settings("spyro-1")[1], "OPENPETE_PSXTRACE_RATCHET=games/spyro-1/manifest/tolerated/ares-golden.toml")
+
+    def test_plain_store_watch(self):
+        """A package's Spyro 3 owes the report of the watch over the code its scans hash."""
+        self.golden_of("spyro-3")
+        code, printed = self.run_plain(self.plain(), game="spyro-3")
+        self.assertEqual((code, "FAIL antipiracy: anti-piracy: the store watch did not report 0 hits" in printed), (2, True), printed)
+        watched = oracle_fake.sub("^music: summary", "[s3-scan] watch: in-range stores=7 hits=0 (recompiler=0)\nmusic: summary")(self.plain())
+        self.assertEqual(self.run_plain(watched, game="spyro-3")[0], 0)
+
+    def settings(self, game):
+        """Return the lines of --env for GAME in the tree run_plain() made."""
+        return subprocess.run([ROOT / "scripts/lib/oracle_plain.sh", "--env", game, self.golden], cwd=self.dir / "tree", check=True,
+                              stdout=subprocess.PIPE, text=True).stdout.splitlines()
+
     def test_plain_judge(self):
-        """A package's run is judged by the same program: green only when healthy, and its line says that no list was applied."""
+        """A package's run is judged by the same program as a row of the gate, and is green only when healthy."""
         log = self.plain()
         for game in ("spyro-1", "spyro-2"):
             shutil.rmtree(self.dir / "tree", ignore_errors=True)
             self.golden_of(game)
             code, printed = self.run_plain(log, game=game)
             self.assertEqual(code, 0, printed)
-            self.assertIn("with: no list: tolerated differences are not compared", printed.strip().splitlines()[-1])
+            self.assertNotIn("with:", printed.strip().splitlines()[-1])
         shutil.rmtree(self.dir / "tree")
         self.golden_of("spyro-1")
         for name in ("verifier-failed", "short-count", "schedule-wait-left", "sidecar-cut", "constant-region", "no-music-line", "no-module", "other-golden"):
             self.assertIn(self.run_plain(oracle_fake.SPOILS[name][2](log))[0], (2, 3), name)
         self.assertEqual(self.run_plain(log, code=134)[0], 2)
+        # A region the gameplay does not read is one record off at the run's end, where no line of the summary promotes it.
+        off = oracle_fake.sub("hash_mismatches=0 first_div_frame=0", "hash_mismatches=1 first_div_frame=39")(
+            oracle_fake.sub("^psxtrace: ratchet: key=", "psxtrace: region row: render_prim_cursor 1 39 39 fedcba9876543210\npsxtrace: ratchet: key=")(log))
+        code, printed = self.run_plain(off)
+        self.assertEqual((code, "FAIL tolerated: a row that tolerates none: regions: in the run and not listed: render_prim_cursor" in printed), (2, True), printed)
+        # A run whose launcher left out what --env names is red, whatever else it says.
+        for gone, check in (("gte: records", "gte"), ("ratchet: key=", "tolerated")):
+            code, printed = self.run_plain(oracle_fake.drop(gone)(log))
+            self.assertEqual((code, bool(re.search(rf"(FAIL|VACUOUS) {check}:", printed))), (2, True), printed)
         for knob in ("OPENPETE_PSXTRACE_HEAL_WINDOW", "OPENPETE_CONFIG", "OPENPETE_LOG"):
             self.assertEqual(self.run_plain(log, env={knob: "1"})[0], 2, knob)
         self.assertEqual(self.run_plain(log, env={"OPENPETE_PSXTRACE_HEAL_WINDOW": "1", "OPENPETE_ORACLE_ALLOW_KNOBS": "a trial"})[0], 5)
@@ -946,7 +978,8 @@ class Callers(unittest.TestCase):
         call = re.findall(r'^scripts/lib/oracle_plain\.sh "\$GAME" "\$BIN" "\$TRACE_ABS" "\$oracle_rc" "\$WORK/oracle\.log" \\\n'
                           r'    \|\| \{ echo [^\n]*;\n[^\n]*exit 2; \}$', text, re.M)
         self.assertEqual(len(call), 1)
-        self.assertRegex(text, r'(?m)^OPENPETE_PSXTRACE_CLOCK_REPLAY="\$\{REFERENCE_CLOCK:-0\}" "\$\{APP\[@\]\}" --headless --input-lock 1 ')
+        self.assertRegex(text, r'(?m)^oracle_env="\$\(scripts/lib/oracle_plain\.sh --env "\$GAME" "\$TRACE_ABS"\)" && \[\[ -n "\$oracle_env" \]\] \\\n    \|\| \{[^\n]*exit 2; \}\n'
+                               r'mapfile -t oracle_env <<< "\$oracle_env"\nenv "\$\{oracle_env\[@\]\}" "\$\{APP\[@\]\}" --headless --input-lock 1 ')
         own = re.findall(r'^    scripts/check_own_timing\.sh "\$WORK/own-program" stored "\$GAME" \\\n    \|\| \{ echo [^\n]*exit 2; \}$', text, re.M)
         self.assertEqual(len(own), 1)
         # A pad that is connected to the machine is none of the game's.

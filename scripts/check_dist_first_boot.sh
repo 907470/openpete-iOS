@@ -401,7 +401,10 @@ needed=$(objdump -p "$module" | awk '/NEEDED/ {print $2}' || true)
 [[ -z "$needed" ]] || { echo "[dist-gate] FAIL: module carries DT_NEEDED: $needed" >&2; exit 2; }
 
 echo "[dist-gate] full 20k oracle on the dist exe + self-built module..."
-OPENPETE_PSXTRACE_CLOCK_REPLAY="${REFERENCE_CLOCK:-0}" "${APP[@]}" --headless --input-lock 1 \
+oracle_env="$(scripts/lib/oracle_plain.sh --env "$GAME" "$TRACE_ABS")" && [[ -n "$oracle_env" ]] \
+    || { echo "[dist-gate] FAIL: what the oracle's run is started with is not known" >&2; exit 2; }
+mapfile -t oracle_env <<< "$oracle_env"
+env "${oracle_env[@]}" "${APP[@]}" --headless --input-lock 1 \
       --psxtrace-verify "$TRACE_ABS" \
       --frame-limit 200000 "${RUN_ARGS[@]}" > "$WORK/oracle.log" 2>&1 && oracle_rc=0 || oracle_rc=$?
 scripts/lib/oracle_plain.sh "$GAME" "$BIN" "$TRACE_ABS" "$oracle_rc" "$WORK/oracle.log" \

@@ -937,8 +937,9 @@ module, configuration, end, seed or log level. Every other flag and variable a
 caller adds is named after `with:` in the verdict line and in the result file.
 
 A package's own run (`scripts/check_dist_first_boot.sh`) is judged by
-`scripts/lib/oracle_plain.sh`: the same program, golden check, clock replay and refusals. It
-has no GTE row and is held to no list, which its verdict line says. The package then
+`scripts/lib/oracle_plain.sh`: the same program, golden check, clock replay, GTE row, list and
+refusals. `oracle_plain.sh --env GAME GOLDEN` prints the variables such a run is started with,
+so that no launcher keeps a copy of its own; a run without them is red. The package then
 plays the demo a second time on its own timing and is held to the stored digests
 (`scripts/check_own_timing.sh PROGRAM stored GAME`).
 

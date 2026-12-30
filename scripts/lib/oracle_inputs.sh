@@ -45,6 +45,15 @@ op_oracle_environment() {
     done
 }
 
+# op_tolerated GAME REFERENCE TRACE: print the list of tolerated differences the row
+# is held to: the golden's own, named after it with its reference before it, or
+# `strict`, which holds none.
+op_tolerated() {
+    local list
+    list="games/$1/manifest/tolerated/$2-$(basename "$3" .bin).toml"
+    if [[ -f "$list" ]]; then printf '%s\n' "$list"; else echo strict; fi
+}
+
 # op_oracle_flags FLAG...: hold the flags a caller forwards. They come after
 # the row's own and win, so one that names another golden, disc, module, end,
 # log level or configuration would be judged as if it had not.

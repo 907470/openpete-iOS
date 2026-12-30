@@ -444,11 +444,9 @@ echo "[psx-oracle] gte hash: $TRACE.gte"
 
 # The tolerated differences: the row's own list when it has one, else none.
 # The verifier stops the run at a row the list does not hold, and the verdict
-# compares the whole run with it (tools/oracle_tolerated.py). The list's name
-# is the golden's, with its reference before it.
+# compares the whole run with it (tools/oracle_tolerated.py).
 if [[ -z "$TOLERATED" ]]; then
-    TOLERATED="games/$GAME/manifest/tolerated/$REFERENCE-$(basename "$TRACE" .bin).toml"
-    [[ -f "$TOLERATED" ]] || TOLERATED=strict
+    TOLERATED="$(op_tolerated "$GAME" "$REFERENCE" "$TRACE")"
 elif [[ "$TOLERATED" != strict && ! -f "$TOLERATED" ]]; then
     wrong "no list of tolerated differences: $TOLERATED"
 fi
