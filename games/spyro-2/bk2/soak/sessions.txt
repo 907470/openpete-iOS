@@ -1,0 +1,92 @@
+# The recorded play sessions of Spyro 2: random input in one level each, entered
+# through the title's load from a card whose save stands in that level.
+# Read by scripts/soak_session.py, which makes the card, writes the recipe and
+# records a session again; the movie of a row is <name>.bk2 beside this file.
+#
+#   level    a name of the --skip-to-level table: the save's
+#   seed     of the random input (scripts/soak_random_input.py)
+#   records  how many records of the anchor the recording holds
+#   foreign  saves of another game on the card beside the game's own, by which
+#            the game finds its save later: COUNT behind it, or COUNT,before
+#   moved    pad-reader entries taken out of the movie before the level is
+#            entered, so that the play meets the level on the tick it was made for
+#   ends     the record at which a comparison ends, when a disc read is open at
+#            the recording's end: the one that begins it. openpete is told of no
+#            end of that read, so the records from there on are not compared.
+#
+# name level seed records foreign moved ends
+aquaria_towers-s0         aquaria_towers   0 1599 -          - -
+aquaria_towers-s1         aquaria_towers   1 1598 -          - -
+aquaria_towers-s1-k3      aquaria_towers   1 1598 3          - -
+aquaria_towers-s3         aquaria_towers   3 1602 -          - -
+autumn_plains-s13         autumn_plains   13 1598 -          - -
+breeze_harbor-s0          breeze_harbor    0 1721 -          - -
+breeze_harbor-s3          breeze_harbor    3 1552 -          - 1526
+canyon_speedway-s0        canyon_speedway  0 1552 -          - -
+cloud_temples-s0          cloud_temples    0 1560 -          - -
+cloud_temples-s0-k1       cloud_temples    0 1560 1          - -
+cloud_temples-s20         cloud_temples   20 1602 -          - 1596
+colossus-s0               colossus         0 1598 -          - -
+colossus-s2               colossus         2 1598 -          - -
+colossus-s3               colossus         3 1553 -          - -
+crushs_dungeon-s0         crushs_dungeon   0 1695 -          - -
+crushs_dungeon-s3         crushs_dungeon   3 1552 -          - -
+crystal_glacier-s0        crystal_glacier  0 1599 -          - -
+crystal_glacier-s2        crystal_glacier  2 1598 -          - -
+crystal_glacier-s13       crystal_glacier 13 1552 -          - -
+dragon_shores-s3          dragon_shores    3 2305 -          - -
+dragon_shores-s12         dragon_shores   12 1552 -          - -
+fracture_hills-s0         fracture_hills   0 1552 -          - -
+fracture_hills-s0-k4b     fracture_hills   0 1552 4,before   - -
+fracture_hills-s1         fracture_hills   1 1552 -          - -
+fracture_hills-s2         fracture_hills   2 1552 -          - -
+glimmer-s0                glimmer          0 1807 -          - -
+glimmer-s3                glimmer          3 1598 -          - -
+gulps_overlook-s2         gulps_overlook   2 1599 -          - -
+gulps_overlook-s3         gulps_overlook   3 1599 -          - -
+gulps_overlook-s3-k14b    gulps_overlook   3 1599 14,before  - -
+hurricos-s0               hurricos         0 1645 -          - -
+hurricos-s0-k1            hurricos         0 1645 1          - -
+hurricos-s3               hurricos         3 1646 -          - -
+icy_speedway-s1           icy_speedway     1 1552 -          - -
+icy_speedway-s2           icy_speedway     2 1598 -          - -
+idol_springs-s0           idol_springs     0 1698 -          - -
+idol_springs-s0-k14b      idol_springs     0 1698 14,before  - -
+idol_springs-s2           idol_springs     2 1552 -          - -
+idol_springs-s11          idol_springs    11 1636 -          - -
+magma_cone-s1             magma_cone       1 1552 -          - -
+metro_speedway-s1         metro_speedway   1 2305 -          - -
+metro_speedway-s3         metro_speedway   3 1553 -          - -
+metropolis-s2             metropolis       2 1598 -          - -
+metropolis-s13            metropolis      13 1598 -          - -
+mystic_marsh-s0           mystic_marsh     0 1651 -          - -
+mystic_marsh-s1           mystic_marsh     1 1598 -          - -
+mystic_marsh-s13          mystic_marsh    13 1552 -          - -
+ocean_speedway-s0         ocean_speedway   0 2305 -          - -
+ocean_speedway-s12-longer ocean_speedway  12 2398 -          - -
+riptos_arena-s2           riptos_arena     2 1552 -          - -
+riptos_arena-s13          riptos_arena    13 1598 -          - -
+robotica_farms-s2         robotica_farms   2 1552 -          - -
+robotica_farms-s10        robotica_farms  10 2116 -          - -
+scorch-s0                 scorch           0 1667 -          - -
+scorch-s2                 scorch           2 1836 -          - -
+scorch-s2-k3              scorch           2 1836 3          - -
+scorch-s3                 scorch           3 1645 -          - -
+shady_oasis-s0            shady_oasis      0 1598 -          - -
+shady_oasis-s1            shady_oasis      1 1598 -          - -
+shady_oasis-s3            shady_oasis      3 1692 -          - -
+skelos_badlands-s1        skelos_badlands  1 1552 -          - -
+skelos_badlands-s2        skelos_badlands  2 1599 -          - -
+skelos_badlands-s10       skelos_badlands 10 1552 -          - 1534
+summer_forest-s1          summer_forest    1 1668 -          - -
+summer_forest-s3          summer_forest    3 1551 -          - -
+summer_forest-s10         summer_forest   10 1646 -          - -
+sunny_beach-s0            sunny_beach      0 1552 -          - -
+sunny_beach-s3            sunny_beach      3 1721 -          - -
+sunny_beach-s12           sunny_beach     12 1552 -          - -
+winter_tundra-s0          winter_tundra    0 1552 -          - -
+winter_tundra-s0-k1       winter_tundra    0 1552 1          - -
+winter_tundra-s1          winter_tundra    1 1552 -          - -
+zephyr-s1                 zephyr           1 1552 -          - -
+zephyr-s2                 zephyr           2 1628 -          - 1566
+zephyr-s13                zephyr          13 1683 -          - -

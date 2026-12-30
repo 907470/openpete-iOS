@@ -2,6 +2,7 @@
 """Write a PS1 memory card: a formatted one, with none, some or all of its blocks taken.
 
 Usage: make_full_card.py SRC DST [COUNT]
+       make_full_card.py SRC DST beside COUNT [before]
 
 SRC is a formatted 131072-byte card image (starts with "MC"), or "-" for the
 blank one (blank_card); DST is SRC
@@ -13,8 +14,12 @@ block), size 8192, next-block link 0xFFFF and the XOR checksum of its
 first 127 bytes in byte 127. The broken-sector list and the write-test
 frame (block 0 frame 63) are copied from SRC unchanged.
 
-The output depends only on SRC and COUNT, so a recipe that boots it
-regenerates it from the blank formatted card instead of committing it.
+"beside" keeps what SRC holds and puts COUNT foreign saves into its first free
+blocks. With "before" the one save SRC holds, in block 1, moves behind them: the
+game then finds its own after COUNT others and reads other sectors.
+
+The output depends only on SRC and the arguments, so a recipe that boots it
+regenerates it instead of committing it.
 """
 import sys
 
@@ -42,13 +47,40 @@ def blank_card():
     return card.ljust(CARD_SIZE, b'\0')
 
 
+def put_foreign(card, n, block):
+    """Put the foreign save number N into BLOCK of CARD: its directory frame and its data."""
+    name = b'BASLUS-00000F%02d' % n
+    head = (0x51).to_bytes(4, 'little') + BLOCK_SIZE.to_bytes(4, 'little') + b'\xFF\xFF' + name
+    card[block * FRAME_SIZE:(block + 1) * FRAME_SIZE] = checked(head)
+    # "SC", the icon's display flag (one static frame), the save's block count, its title.
+    data = b'SC\x11\x01' + ('FOREIGN %02d' % n).encode('ascii')
+    card[block * BLOCK_SIZE:(block + 1) * BLOCK_SIZE] = data.ljust(BLOCK_SIZE, b'\0')
+
+
+def free_blocks(card, count, before):
+    """Return COUNT free blocks of CARD, lowest first; with BEFORE its one save has moved from block 1 behind them. None when it cannot be done."""
+    used = [n for n in range(1, 16) if card[n * FRAME_SIZE] & 0xF0 == 0x50]
+    if before:
+        if used != [1] or count > 14:
+            return None
+        for size in (FRAME_SIZE, BLOCK_SIZE):
+            card[(count + 1) * size:(count + 2) * size] = card[size:2 * size]
+        return list(range(1, count + 1))
+    free = [n for n in range(1, 16) if n not in used][:count]
+    return free if len(free) == count else None
+
+
 def main(argv):
     """Write DST from SRC; return the process exit status."""
-    if len(argv) not in (3, 4):
+    rest = argv[3:]
+    beside, before = rest[:1] == ['beside'], rest[2:] == ['before']
+    if beside:
+        rest = rest[1:2] if len(rest) == 2 or before else ['']
+    if len(argv) < 3 or len(rest) > 1 or (rest and not rest[0].isdigit()):
         sys.stderr.write(__doc__)
         return 64
     src, dst = argv[1], argv[2]
-    count = int(argv[3]) if len(argv) == 4 else 15
+    count = int(rest[0]) if rest else 15
     if not 0 <= count <= 15:
         sys.stderr.write('make_full_card: COUNT must be 0..15\n')
         return 64
@@ -61,25 +93,12 @@ def main(argv):
         sys.stderr.write('make_full_card: %s is not a formatted %d-byte card\n'
                          % (src, CARD_SIZE))
         return 2
-    for n in range(1, count + 1):
-        frame = bytearray(FRAME_SIZE)
-        frame[0:4] = (0x51).to_bytes(4, 'little')
-        frame[4:8] = BLOCK_SIZE.to_bytes(4, 'little')
-        frame[8:10] = (0xFFFF).to_bytes(2, 'little')
-        name = b'BASLUS-00000F%02d' % n
-        frame[10:10 + len(name)] = name
-        x = 0
-        for b in frame[:FRAME_SIZE - 1]:
-            x ^= b
-        frame[FRAME_SIZE - 1] = x
-        card[n * FRAME_SIZE:(n + 1) * FRAME_SIZE] = frame
-        block = bytearray(BLOCK_SIZE)
-        block[0:2] = b'SC'
-        block[2] = 0x11  # icon display flag: one static frame
-        block[3] = 1     # block count of the save
-        title = ('FOREIGN %02d' % n).encode('ascii')
-        block[4:4 + len(title)] = title
-        card[n * BLOCK_SIZE:(n + 1) * BLOCK_SIZE] = block
+    blocks = free_blocks(card, count, before) if beside else list(range(1, count + 1))
+    if blocks is None:
+        sys.stderr.write('make_full_card: %s has no room for %d foreign saves as asked\n' % (src, count))
+        return 2
+    for n, block in enumerate(blocks, 1):
+        put_foreign(card, n, block)
     with open(dst, 'wb') as f:
         f.write(card)
     return 0

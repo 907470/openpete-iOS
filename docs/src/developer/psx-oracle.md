@@ -1076,6 +1076,15 @@ that loader would drop or read in part (a card row with fewer steps than it says
 a VBLANK past the set, a read that is pending and completed), or other rows than
 its last line counts.
 
+The recorded play sessions of Spyro 2 and 3 are rows of
+`games/<game>/bk2/soak/sessions.txt`, each with its movie beside the list: the
+level its save stands in, the seed of its input, its records, what else is on
+its card, and where a comparison ends whose recording stops inside a disc read.
+`scripts/soak_session.py card GAME NAME OUT` makes a session's card,
+`recipe GAME NAME OUT` writes its recipe, with which
+`scripts/capture_golden.sh` records it, and `again GAME NAME` records it anew
+in a scratch folder and compares every file with the recording.
+
 A soak session passes with at least 1,000 records in its level. Those records
 are openpete's own reading, one row for each record in order. The verdict names
 the log it judged by digest, and that log names the rows by count and digest

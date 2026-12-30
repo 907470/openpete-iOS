@@ -1,0 +1,129 @@
+# The recorded play sessions of Spyro 3: random input in one level each, entered
+# through the title's load from a card whose save stands in that level.
+# Read by scripts/soak_session.py, which makes the card, writes the recipe and
+# records a session again; the movie of a row is <name>.bk2 beside this file.
+#
+#   level    a name of the --skip-to-level table: the save's
+#   seed     of the random input (scripts/soak_random_input.py)
+#   records  how many records of the anchor the recording holds
+#   foreign  saves of another game on the card beside the game's own, by which
+#            the game finds its save later: COUNT behind it, or COUNT,before
+#   moved    pad-reader entries taken out of the movie before the level is
+#            entered, so that the play meets the level on the tick it was made for
+#   ends     the record at which a comparison ends, when a disc read is open at
+#            the recording's end: the one that begins it. openpete is told of no
+#            end of that read, so the records from there on are not compared.
+#
+# name level seed records foreign moved ends
+agent_9s_lab-s1            agent_9s_lab       1 2373 -  - -
+agent_9s_lab-s1-k3         agent_9s_lab       1 2373 3  - -
+agent_9s_lab-s2            agent_9s_lab       2 2369 -  - -
+bamboo_terrace-s0          bamboo_terrace     0 2142 -  - -
+bamboo_terrace-s2          bamboo_terrace     2 2895 -  - -
+bamboo_terrace-s3          bamboo_terrace     3 2142 -  - -
+bamboo_terrace-s3-moved    bamboo_terrace     3 2133 -  9 -
+bentleys_outpost-s1        bentleys_outpost   1 2332 -  - -
+bentleys_outpost-s2        bentleys_outpost   2 2351 -  - -
+bentleys_outpost-s10       bentleys_outpost  10 2321 -  - -
+bugbot_factory-s13         bugbot_factory    13 2142 -  - -
+buzzs_dungeon-s2           buzzs_dungeon      2 2331 -  - -
+buzzs_dungeon-s2-k1        buzzs_dungeon      2 2331 1  - -
+charmed_ridge-s2           charmed_ridge      2 2142 -  - -
+cloud_spires-s1            cloud_spires       1 2142 -  - -
+cloud_spires-s2            cloud_spires       2 2142 -  - -
+country_speedway-s1        country_speedway   1 2142 -  - -
+country_speedway-s3-moved  country_speedway   3 2136 -  6 -
+country_speedway-s10       country_speedway  10 2142 -  - 2130
+crawdad_farm-s10           crawdad_farm      10 2584 -  - -
+crystal_islands-s0         crystal_islands    0 2142 -  - -
+crystal_islands-s1         crystal_islands    1 2142 -  - -
+crystal_islands-s1-moved   crystal_islands    1 2131 - 11 -
+crystal_islands-s2         crystal_islands    2 2142 -  - -
+crystal_islands-s3         crystal_islands    3 2142 -  - -
+desert_ruins-s0            desert_ruins       0 2142 -  - -
+desert_ruins-s1            desert_ruins       1 2892 -  - 2858
+desert_ruins-s2            desert_ruins       2 2895 -  - 2883
+desert_ruins-s3            desert_ruins       3 2142 -  - -
+dino_mines-s2              dino_mines         2 2142 -  - -
+dino_mines-s2-moved        dino_mines         2 2134 -  8 -
+dino_mines-s2-moved-k1     dino_mines         2 2134 1  - -
+dino_mines-s22             dino_mines        22 2142 -  - -
+enchanted_towers-s0        enchanted_towers   0 2145 -  - -
+enchanted_towers-s0-moved  enchanted_towers   0 2137 -  8 -
+enchanted_towers-s2        enchanted_towers   2 2142 -  - -
+enchanted_towers-s3        enchanted_towers   3 2142 -  - -
+evening_lake-s1            evening_lake       1 2142 -  - -
+evening_lake-s1-moved      evening_lake       1 2132 - 10 -
+evening_lake-s1-moved-k5   evening_lake       1 2132 5  - -
+evening_lake-s3            evening_lake       3 2142 -  - -
+evening_lake-s21           evening_lake      21 2142 -  - -
+fireworks_factory-s1       fireworks_factory  1 2142 -  - -
+fireworks_factory-s1-moved fireworks_factory  1 2135 -  7 -
+fireworks_factory-s2       fireworks_factory  2 2142 -  - 2132
+frozen_altars-s0           frozen_altars      0 2444 -  - -
+frozen_altars-s1           frozen_altars      1 2436 -  - -
+frozen_altars-s13          frozen_altars     13 2304 -  - -
+frozen_altars-s21          frozen_altars     21 2435 -  - -
+harbor_speedway-s0         harbor_speedway    0 2142 -  - -
+harbor_speedway-s1         harbor_speedway    1 2142 -  - -
+harbor_speedway-s2         harbor_speedway    2 2142 -  - -
+harbor_speedway-s3         harbor_speedway    3 2142 -  - -
+haunted_tomb-s0            haunted_tomb       0 2142 -  - -
+haunted_tomb-s0-moved      haunted_tomb       0 2135 -  7 -
+haunted_tomb-s3            haunted_tomb       3 2142 -  - -
+haunted_tomb-s12           haunted_tomb      12 2142 -  - -
+honey_speedway-s2          honey_speedway     2 2142 -  - -
+honey_speedway-s13         honey_speedway    13 2143 -  - -
+icy_peak-s0                icy_peak           0 2142 -  - -
+icy_peak-s0-moved          icy_peak           0 2132 - 10 -
+icy_peak-s3                icy_peak           3 2142 -  - -
+lost_fleet-s2              lost_fleet         2 2142 -  - -
+lost_fleet-s3              lost_fleet         3 2142 -  - -
+lost_fleet-s3-moved        lost_fleet         3 2133 -  9 -
+lost_fleet-s3-moved-k3     lost_fleet         3 2133 3  - -
+lost_fleet-s23             lost_fleet        23 2142 -  - -
+lost_fleet-s33             lost_fleet        33 2142 -  - -
+midday_gardens-s0          midday_gardens     0 2142 -  - -
+midday_gardens-s1          midday_gardens     1 2142 -  - -
+midnight_mountain-s13      midnight_mountain 13 2142 -  - 2140
+molten_crater-s0           molten_crater      0 2142 -  - -
+molten_crater-s0-moved     molten_crater      0 2136 -  6 -
+molten_crater-s0-moved-k2  molten_crater      0 2136 2  - -
+molten_crater-s1           molten_crater      1 2142 -  - -
+molten_crater-s3           molten_crater      3 2142 -  - -
+mushroom_speedway-s0       mushroom_speedway  0 2142 -  - -
+mushroom_speedway-s1       mushroom_speedway  1 2142 -  - -
+scorchs_pit-s1             scorchs_pit        1 2565 -  - -
+scorchs_pit-s1-k2          scorchs_pit        1 2565 2  - -
+seashell_shore-s1          seashell_shore     1 2142 -  - -
+seashell_shore-s1-moved    seashell_shore     1 2132 - 10 -
+seashell_shore-s2          seashell_shore     2 2142 -  - -
+sgt_byrds_base-s0          sgt_byrds_base     0 2294 -  - -
+sgt_byrds_base-s2-moved    sgt_byrds_base     2 2281 - 57 -
+sgt_byrds_base-s11         sgt_byrds_base    11 2358 -  - -
+sgt_byrds_base-s13         sgt_byrds_base    13 2371 -  - -
+sheilas_alp-s0             sheilas_alp        0 2290 -  - -
+sheilas_alp-s3             sheilas_alp        3 2315 -  - -
+sorceresss_lair-s0         sorceresss_lair    0 2335 -  - -
+sorceresss_lair-s1         sorceresss_lair    1 3038 -  - -
+sorceresss_lair-s2         sorceresss_lair    2 2411 -  - -
+spider_town-s2             spider_town        2 2142 -  - -
+spider_town-s13            spider_town       13 2142 -  - -
+spikes_arena-s0            spikes_arena       0 2471 -  - -
+spikes_arena-s1            spikes_arena       1 2548 -  - -
+spikes_arena-s3            spikes_arena       3 2430 -  - -
+spooky_swamp-s0            spooky_swamp       0 2142 -  - -
+spooky_swamp-s2            spooky_swamp       2 2142 -  - -
+spooky_swamp-s3            spooky_swamp       3 2142 -  - -
+spooky_swamp-s3-moved      spooky_swamp       3 2131 - 11 -
+spooky_swamp-s23           spooky_swamp      23 2142 -  - -
+starfish_reef-s1           starfish_reef      1 2142 -  - -
+starfish_reef-s2           starfish_reef      2 2142 -  - -
+sunny_villa-s0             sunny_villa        0 2142 -  - -
+sunny_villa-s1             sunny_villa        1 2142 -  - -
+sunny_villa-s2             sunny_villa        2 2142 -  - -
+sunrise_spring-s1          sunrise_spring     1 2142 -  - -
+sunrise_spring-s13         sunrise_spring    13 2142 -  - -
+sunrise_spring-s22         sunrise_spring    22 2142 -  - -
+super_bonus_round-s12      super_bonus_round 12 2142 -  - -
+super_bonus_round-s13      super_bonus_round 13 2142 -  - -

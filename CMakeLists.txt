@@ -1198,10 +1198,25 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
 
     # The soak row's reader of stored capture logs: the lead passes under any
     # capture tag, the line the capture script prints today, and every log of
-    # a session on this machine.
+    # a session on this machine. The committed movies of the recorded sessions:
+    # one for each row of their list, holding input alone.
     add_test(NAME soak_row_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_soak_row.py)
     set_tests_properties(soak_row_selftest PROPERTIES LABELS "oracle")
+
+    # A recorded play session comes out of what the tree holds (its movie, the
+    # tools that make its card) as it was recorded, every file of it: about two
+    # minutes of the reference. Skips without the reference's build, the
+    # recording, the console image or the disc.
+    add_test(NAME soak_session_again
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/soak_session.py again spyro-2 aquaria_towers-s0)
+    set_tests_properties(soak_session_again PROPERTIES
+        LABELS "slow;oracle"
+        ENVIRONMENT "OPENPETE_BIN=${CMAKE_BINARY_DIR}/openpete"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 3600
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
     # Bug-report bundle reader: info, extract, refusals of malformed
     # bundles, diff-hashes and the replay route on synthetic bundles.

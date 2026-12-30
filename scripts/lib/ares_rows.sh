@@ -33,3 +33,17 @@ op_ares_row() {
         RUN_ARGS+=(--bk2 "$MOVIE")
     }
 }
+
+# op_ares_session GAME NAME RECORDS [FOLDER]: a recorded play session, a row of
+# games/GAME/bk2/soak/sessions.txt, in FOLDER, by default one of its own beside
+# the demo. Its card is made from the row where it is missing. One level's play leaves regions
+# constant and starts few streams, so the demo's bounds on both do not hold.
+op_ares_session() {
+    GOLDEN="${4:-$(dirname "$GOLDEN")/soak/$2}/_"
+    op_ares_row "$2" "$3" "card.mcd" "games/$1/bk2/soak/$2.bk2"
+    SOAK_GAME="$1" SOAK_SESSION="$2"
+    # The gate and scripts/capture_golden.sh read these.
+    # shellcheck disable=SC2034
+    MODE_RT_CLEARED_MIN=0 READS_RT_CLEAR_MAX=0 CONSTANT_REGIONS_REASON="a play session in one level"
+    card1_fixture_make() { python3 scripts/soak_session.py card "$SOAK_GAME" "$SOAK_SESSION" "$1"; }
+}

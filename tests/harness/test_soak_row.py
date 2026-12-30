@@ -17,11 +17,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import soak_oracle_row  # noqa: E402  (the path is set above)
+import soak_session  # noqa: E402
 
 LINE = "[capture-%s] bk2: /x/rec.bk2 (entries=1599 groups=1649 closed=1599 lead_misses=0 passes=2)\n"
 
@@ -71,6 +73,37 @@ class CaptureLog(unittest.TestCase):
                                  cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertIn("no bk2 line", run.stdout)
+
+
+class Sessions(unittest.TestCase):
+    """The committed inputs of the recorded sessions: games/<game>/bk2/soak/."""
+
+    HEADER = ["MovieVersion BizHawk v2.0", "Author openpete", "emuVersion openpete-bk2-record", "Platform PSX", "Core Octoshock", "rerecordCount 0",
+              "OpenpeteFeedKey consume"]
+
+    def test_every_row_has_its_movie(self) -> None:
+        """Each row names a movie and each movie a row; what a row says of the card and of the end can be read."""
+        for game in soak_session.GAMES:
+            rows = soak_session.sessions(game)
+            self.assertTrue(rows, game)
+            self.assertEqual(sorted(rows), sorted(p.stem for p in (ROOT / f"games/{game}/bk2/soak").glob("*.bk2")), game)
+            for row in rows.values():
+                self.assertRegex(" ".join((row.seed, row.foreign, row.moved, row.ends)), r"^\d+ (-|[1-9]\d?(,before)?) (-|\d+) (-|\d+)$", row.name)
+                self.assertTrue(row.name.startswith(f"{row.level}-s{row.seed}"), row.name)
+                self.assertTrue(1000 < soak_session.ends(row) < row.records or row.ends == "-", row.name)
+
+    def test_a_movie_holds_input_alone(self) -> None:
+        """A movie is the header our recorder writes, numbers and pad rows: no path, no name, nothing of a disc."""
+        for movie in ROOT.glob("games/*/bk2/soak/*.bk2"):
+            with zipfile.ZipFile(movie) as z:
+                self.assertEqual((sorted(z.namelist()), z.comment), (["Header.txt", "Input Groups.txt", "Input Log.txt"], b""), movie)
+                text = {name: z.read(name).decode("ascii") for name in z.namelist()}
+            header = [line for line in text["Header.txt"].splitlines() if line not in ("", "LoadDelay 66")]
+            self.assertEqual(header, self.HEADER, movie)
+            self.assertRegex(text["Input Groups.txt"], r"\A(\d+\n)+\Z", movie)
+            first, key, *rows, last = text["Input Log.txt"].splitlines()
+            self.assertEqual((first, key.startswith("LogKey:#Disc Select|"), last), ("[Input]", True, "[/Input]"), movie)
+            self.assertEqual([r for r in rows if not re.fullmatch(r"\|( *\d+,)+[.A-Za-z]+\|( *\d+,)+[.A-Za-z]+\|", r)], [], movie)
 
 
 class All(unittest.TestCase):
