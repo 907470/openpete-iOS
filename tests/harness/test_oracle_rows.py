@@ -2,7 +2,8 @@
 """tests/harness/test_oracle_rows.py - how a run of oracle rows ends: tools/oracle_rows.py itself, and every script
 that ends with it, each with instruments that pass, fail, are VACUOUS, were not run, or say nothing.
 
-No game runs: the gate, openpete and the instruments are stand-ins that write what they are told to."""
+No game runs: the gate, openpete and the instruments are stand-ins that write what they are told to, the .exe among them
+(wslenv-guard: no-launch)."""
 import contextlib
 import io
 import json
