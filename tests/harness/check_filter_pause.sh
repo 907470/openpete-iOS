@@ -51,6 +51,9 @@
 # the way (OPENPETE_SUBTICK_RAM_GUARD=1 maps it read-only and counts); every
 # compose of the pause has the same scene. An inline scene is built while its
 # clock runs, so on that leg a vertex can move a little: printed, not judged.
+# Where scenes are produced ahead the pause is judged from the line "eager:
+# disengaged" on: between the pause's own line and that one the present thread
+# still finishes a scene of the time before.
 # On the cache and mix legs a sector can pass from the walk to the cache at the
 # re-extract, which changes the scene's faces: not judged either.
 # The cache and mix legs also pass only with exactly one neighbour table with face words
@@ -198,6 +201,8 @@ import sys
 log, name, rc, least, faces, game = sys.argv[1:7]
 text = open(log, errors="replace").read()
 held = re.search(r"frame-step: paused at.*?(?=frame-step: resumed at)", text, re.S)
+stopped = text.find("eager: disengaged", held.start(), held.end()) if held else -1
+if stopped >= 0: held = re.compile(r".*?(?=frame-step: resumed at)", re.S).match(text, stopped)
 rows = re.findall(r"^\[bound-census\] frame=\d+ shown=(\d+) faces=(\d+) bare=(\d+) scene=(\w+) moved=(\S+)", held[0] if held else "", re.M)
 rows = [(int(s), int(f), int(b), h, float(m)) for s, f, b, h, m in rows]
 kinds = re.findall(r"^\[(bound-census|walk-bound)\]", held[0] if held else "", re.M)   # a compose prints both, in this order
