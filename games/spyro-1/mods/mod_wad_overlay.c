@@ -139,6 +139,17 @@ static int level_index_to_id(int idx) {
     return (idx / 6 + 1) * 10 + idx % 6;
 }
 
+/** @brief Writes the path below an asset root of a level's override file, `wad/levelID.KIND.bin` with `id` in two digits. */
+static void wad_rel(int id, const char* kind, char* out, size_t cap) {
+    snprintf(out, cap, "wad/level%02d.%s.bin", id, kind);
+}
+
+int spyro1_mod_wad_level_file(int i, char* out, size_t cap) {
+    if (i < 0 || i >= 2 * WAD_LEVELS) return -1;
+    wad_rel(level_index_to_id(i >> 1), (i & 1) ? "ovl" : "data", out, cap);
+    return 0;
+}
+
 /** @brief Builds the override file path logical level `id` would take from one asset root.
  *
  * The path is `ROOT/wad/levelID.KIND.bin`: the root's directory, `id` in
@@ -157,7 +168,9 @@ static int wad_override_path(int id, const char* kind, int root, char* out,
     const char* owner = NULL;
     const char* dir = openpete_mods_asset_root(root, &owner);
     if (!dir) return -1;
-    snprintf(out, cap, "%s/wad/level%02d.%s.bin", dir, id, kind);
+    char rel[48];
+    wad_rel(id, kind, rel, sizeof rel);
+    snprintf(out, cap, "%s/%s", dir, rel);
     if (owner_out) *owner_out = owner;
     return 0;
 }

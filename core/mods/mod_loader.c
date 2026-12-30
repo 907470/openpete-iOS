@@ -356,6 +356,8 @@ struct openpete_mod {
                         * guest RAM) - gates savestate/rewind arming */
     char  ra_decl;     /* manifest runahead: 0 undeclared, 'p' pure,
                         * 'h' host-fx - gates speculative re-execution */
+    int   level_files;  /* its assets hold level data (wad/), which the
+                         * game reads into guest RAM */
     int   sim_mutative; /* [mod] sim_mutative: -1 undeclared (the engine
                         * derives it), 0 the mod never writes guest RAM,
                         * 1 it does. Drives the save modset tag. */
@@ -3305,18 +3307,28 @@ int openpete_mods_state_safe(const char** offender) {
     return 1;
 }
 
-/** @brief Decide whether a mod changes gameplay state.
+/** @brief Decide whether a mod changes gameplay state by what it declares, its code or its levels, its level data files aside.
  *
- * An explicit sim_mutative (0 or 1) wins. With none, a mod that claims a
+ * An explicit
+ * sim_mutative (0 or 1) wins. With none, a mod that claims a
  * level slot is mutative, since it changes what the player progresses
  * through; a mod that loads no code object and claims no level has no
  * path to guest RAM and is not; every other mod with an object is assumed
  * to mutate, so a forgotten declaration produces a spurious save warning
  * rather than a mistagged card.
- * @return 1 when mutative, 0 otherwise. */
-static int mod_is_mutative(const struct openpete_mod* m) {
+ * @return 1 when it does, 0 otherwise. */
+static int mod_mutates_by_code(const struct openpete_mod* m) {
     if (m->sim_mutative >= 0) return m->sim_mutative;
     return (m->dl != NULL) || (mod_level_count(m) > 0);
+}
+
+/** @brief Decide whether a mod changes gameplay state.
+ *
+ * A mod with level data among its assets (mod_note_level_files) is mutative
+ * whatever it declares: the game reads those bytes.
+ * @return 1 when mutative, 0 otherwise. */
+static int mod_is_mutative(const struct openpete_mod* m) {
+    return m->level_files || mod_mutates_by_code(m);
 }
 
 /* The cached modset tags: one heap block holding the set tag, its NUL,
@@ -3379,10 +3391,10 @@ void openpete_mods_link_registered(const char* owner_id, uint32_t addr,
     }
 }
 
-/** @brief Hash the override-order events of the entered mutative mods, merged in session order. */
-static uint64_t modset_order_hash(void) {
-    mod_fvec ev;
-    mod_fvec_init(&ev, sizeof(openpete_modset_event_t), 64, NULL, 0);
+/** @brief Collect the override-order events of the entered mutative mods, merged in session order.
+ * @param ev Receives openpete_modset_event_t rows; initialized here, freed by the caller. */
+static void modset_events(mod_fvec* ev) {
+    mod_fvec_init(ev, sizeof(openpete_modset_event_t), 64, NULL, 0);
     mod_fvec seqs;
     mod_fvec_init(&seqs, sizeof(int), 64, NULL, 0);
     for (int i = 0; i < mod_count(); i++) {
@@ -3391,7 +3403,7 @@ static uint64_t modset_order_hash(void) {
         for (size_t k = 0; k < mod_fvec_count(&m->order_ev); k++) {
             const mod_order_ev_t* o = mod_order_at(m, k);
             openpete_modset_event_t* e =
-                (openpete_modset_event_t*)mod_fvec_push(&ev);
+                (openpete_modset_event_t*)mod_fvec_push(ev);
             int* sq = (int*)mod_fvec_push(&seqs);
             if (!e || !sq) break;
             e->kind = (openpete_modset_event_kind_t)o->kind;
@@ -3403,9 +3415,10 @@ static uint64_t modset_order_hash(void) {
     }
     /* Insertion sort by sequence number: each mod's run is already in
      * order, and the merged count is the session's event count. */
-    openpete_modset_event_t* e = (openpete_modset_event_t*)mod_fvec_data(&ev);
+    openpete_modset_event_t* e = (openpete_modset_event_t*)mod_fvec_data(ev);
     int* sq = (int*)mod_fvec_data(&seqs);
     const int n = (int)mod_fvec_count(&seqs);
+    mod_fvec_truncate(ev, (size_t)n);
     for (int i = 1; i < n; i++) {
         const openpete_modset_event_t ke = e[i];
         const int ks = sq[i];
@@ -3418,34 +3431,39 @@ static uint64_t modset_order_hash(void) {
         e[j + 1] = ke;
         sq[j + 1] = ks;
     }
-    const uint64_t h = openpete_modset_order_hash(e, n);
-    mod_fvec_free(&ev);
     mod_fvec_free(&seqs);
-    return h;
 }
 
-/** @brief Build the cached tag block from the entered mutative mods and their order events. */
-static void modset_tags_build(void) {
-    mod_fvec pick;
-    int n = 0;
-    s_tag_built = 1;
-    free(s_tag);
-    s_tag = NULL;
-    mod_fvec_init(&pick, sizeof(openpete_modset_member_t), 64, NULL, 0);
+/** @brief Collect the entered mutative mods as modset members, in load order.
+ * @param pick Receives openpete_modset_member_t rows; initialized here, freed by the caller. */
+static void modset_members(mod_fvec* pick) {
+    mod_fvec_init(pick, sizeof(openpete_modset_member_t), 64, NULL, 0);
     for (int i = 0; i < mod_count(); i++) {
         const struct openpete_mod* m = mod_at(i);
         if (!m->entered || !mod_is_mutative(m)) continue;
         openpete_modset_member_t* slot =
-            (openpete_modset_member_t*)mod_fvec_push(&pick);
+            (openpete_modset_member_t*)mod_fvec_push(pick);
         if (!slot) break;
         slot->id = m->id;
         slot->version = m->version;
-        n++;
+        slot->level_data_only = !mod_mutates_by_code(m);
     }
+}
+
+/** @brief Build the cached tag block from the entered mutative mods and their order events. */
+static void modset_tags_build(void) {
+    mod_fvec pick, ev;
+    s_tag_built = 1;
+    free(s_tag);
+    s_tag = NULL;
+    modset_members(&pick);
+    modset_events(&ev);
     const openpete_modset_member_t* ms =
         (const openpete_modset_member_t*)mod_fvec_data(&pick);
+    const int n = (int)mod_fvec_count(&pick);
     const size_t set_len = openpete_modset_format_set(NULL, 0, ms, n);
-    const uint64_t oh = modset_order_hash();
+    const uint64_t oh = openpete_modset_order_hash(
+        (const openpete_modset_event_t*)mod_fvec_data(&ev), (int)mod_fvec_count(&ev));
     const size_t ord_len = openpete_modset_format_order(NULL, 0, ms, n, oh);
     s_tag = (char*)malloc(set_len + ord_len + 2);
     if (s_tag) {
@@ -3457,6 +3475,20 @@ static void modset_tags_build(void) {
                     set_len + ord_len + 2);
     }
     mod_fvec_free(&pick);
+    mod_fvec_free(&ev);
+}
+
+/* Documented at the declaration in openpete_mods.h. */
+openpete_modset_verdict_t openpete_mods_modset_judge(const char* saved, char* left_out, size_t cap) {
+    mod_fvec pick, ev;
+    modset_members(&pick);
+    modset_events(&ev);
+    const openpete_modset_verdict_t v = openpete_modset_judge(
+        saved, (const openpete_modset_member_t*)mod_fvec_data(&pick), (int)mod_fvec_count(&pick),
+        (const openpete_modset_event_t*)mod_fvec_data(&ev), (int)mod_fvec_count(&ev), left_out, cap);
+    mod_fvec_free(&pick);
+    mod_fvec_free(&ev);
+    return v;
 }
 
 /* Only mods whose entry has run can have diverged the session; a
@@ -6258,6 +6290,36 @@ static void mod_register_assets(struct openpete_mod* mod) {
     (void)openpete_mods_register_asset_root(mod->assets_dir, mod->id);
 }
 
+/** @brief Name the running game's i-th level data file below an asset directory.
+ * @return 0, or -1 past the last and in a game that reads none. */
+static int mod_level_file(int i, char* rel, size_t cap) {
+    const openpete_level_ops_t* ops = openpete_mods_game_desc()->level_ops;
+    return ops && ops->level_file ? ops->level_file(i, rel, cap) : -1;
+}
+
+/** @brief Return whether an asset directory holds a file the running game reads as level data. */
+static int assets_hold_levels(const char* assets) {
+    char path[OPENPETE_PATH_MAX + 64], rel[64];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/wad", assets);
+    if (stat(path, &st) != 0) return 0;
+    for (int i = 0; mod_level_file(i, rel, sizeof rel) == 0; i++) {
+        snprintf(path, sizeof path, "%s/%s", assets, rel);
+        if (stat(path, &st) == 0 && !S_ISDIR(st.st_mode)) return 1;
+    }
+    return 0;
+}
+
+/** @brief Record that a mod's assets hold level data, and log it when the manifest declares sim_mutative = false.
+ * @param mod The mod.
+ * @param found Whether they do. */
+static void mod_note_level_files(struct openpete_mod* mod, int found) {
+    if (found && !mod->level_files && mod->sim_mutative == 0)
+        OPL_WARN_F("mods", "%s: sim_mutative = false does not hold for a mod with level data in assets/wad/, which the "
+                   "game reads; it counts as mutative in saves and savestates", mod->id);
+    mod->level_files = found;
+}
+
 /** @brief Choose a mod's asset directory for the running game and record whether it exists.
  *
  * `assets/<game id>/` when that directory exists, else `assets/`: a mod
@@ -6268,12 +6330,12 @@ static void mod_select_assets(struct openpete_mod* mod) {
     struct stat st;
     snprintf(mod->assets_dir, sizeof mod->assets_dir, "%s/assets/%s",
              mod->dir, game_get_id());
-    if (stat(mod->assets_dir, &st) == 0 && S_ISDIR(st.st_mode)) {
-        mod->has_assets = 1;
-        return;
-    }
-    snprintf(mod->assets_dir, sizeof mod->assets_dir, "%s/assets", mod->dir);
     mod->has_assets = stat(mod->assets_dir, &st) == 0 && S_ISDIR(st.st_mode);
+    if (!mod->has_assets) {
+        snprintf(mod->assets_dir, sizeof mod->assets_dir, "%s/assets", mod->dir);
+        mod->has_assets = stat(mod->assets_dir, &st) == 0 && S_ISDIR(st.st_mode);
+    }
+    mod_note_level_files(mod, mod->has_assets && assets_hold_levels(mod->assets_dir));
 }
 
 /** @brief Register a mod's [[level]] rows with the content registry from its asset directory.

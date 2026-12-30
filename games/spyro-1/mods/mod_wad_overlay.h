@@ -7,6 +7,7 @@
 #ifndef SPYRO1_MOD_WAD_OVERLAY_H
 #define SPYRO1_MOD_WAD_OVERLAY_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -52,6 +53,12 @@ void mod_wad_apply(uint8_t* host_buf, int sectors);
  * load that first read is not repeated.
  * @param id The state's id, unused. */
 void spyro1_mod_wad_state_loaded(uint64_t id);
+/** @brief Names the i-th override file the overlay looks for: each level's data file, then its overlay file.
+ * @param i From 0.
+ * @param out Receives the path below an asset root.
+ * @param cap The capacity of `out`.
+ * @return 0, or -1 past the last. */
+int spyro1_mod_wad_level_file(int i, char* out, size_t cap);
 /** @brief Reads a level's stock data WAD entry host-side from the user's disc image.
  *
  * Reads the entry the disc's own WAD TOC names, independent of any

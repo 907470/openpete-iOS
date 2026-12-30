@@ -986,6 +986,37 @@ if printf '%s\n' "$out" | grep -q "records no order; compared as a set" && \
 else
     bad "modset order: the order-free tag was not admitted as a set"
 fi
+# Without a level data file the tag would be empty: a version that did not
+# count such a mod wrote the empty tag. The state made here is given that tag.
+say "modset tag: a mod that counts for its level data alone"
+mkdir -p "$WORK/ss-wad/wad-only/assets/wad" "$WORK/ss-wad-off"
+printf '[mod]\nid = "wad-only"\nversion = "0.0.1"\ngame = "spyro-1"\napi = %s\nsim_mutative = false\n' \
+    "$API_VER" > "$WORK/ss-wad/wad-only/mod.toml"
+echo x > "$WORK/ss-wad/wad-only/assets/wad/level10.data.bin"
+echo wad-only > "$WORK/ss-wad/enabled.txt"
+rm -f "$WORK/wad.state" "$WORK/wad-old.state"
+out="$(run_game "$WORK/ss-wad" 2600 --skip-to-level 10 --card-dir "$CANARY_CARDS" \
+        --state-save-on-frame 2000 --state-save-output "$WORK/wad.state" \
+        --state-load-on-frame 2400 --state-load-input "$WORK/wad.state")"
+wad_tag="$([ -e "$WORK/wad.state" ] && state_tag "$WORK/wad.state")"
+if [[ "$wad_tag" =~ ^v2:wad-only@0\.0\.1#[0-9a-f]{16}$ ]] && \
+   printf '%s\n' "$out" | grep -q "savestate: loaded" && \
+   ! printf '%s\n' "$out" | grep -q "does not name"; then
+    ok "level data mod: saved under [$wad_tag], loaded with the mod"
+else
+    bad "level data mod: tag [${wad_tag:-no file}] or the load with the mod failed"
+fi
+early_refusal "a state made with a level data mod, without it," "$WORK/ss-wad-off" "$WORK/wad.state" \
+    "MODSET MISMATCH (mods).*load refused"
+[ -e "$WORK/wad.state" ] && state_tag "$WORK/wad.state" "" "$WORK/wad-old.state"
+out="$(run_game "$WORK/ss-wad" 2600 --skip-to-level 10 --card-dir "$CANARY_CARDS" \
+        --state-load-on-frame 2200 --state-load-input "$WORK/wad-old.state")"
+if [ "$(printf '%s\n' "$out" | grep -c "modset tag \[\] does not name wad-only")" = 1 ] && \
+   printf '%s\n' "$out" | grep -q "savestate: loaded"; then
+    ok "level data mod: a tag that lacks it loads, and one line names the mod"
+else
+    bad "level data mod: a tag that lacks it was refused, or the line is missing"
+fi
 
 # ── 13c. rewind keyframes share arena pages ─────────────────────────────
 # A rewind keyframe stores the arena as reference-counted 4 KiB pages: a
@@ -1345,6 +1376,16 @@ if printf '%s\n' "$out" | grep -q 'saves adopted under modset "vanilla"'; then
     ok "asset-only mod stays out of the tag (derived non-mutative)"
 else
     bad "asset-only mod joined the tag"
+fi
+# A level data file reaches guest RAM without code: its mod is tagged also
+# when the manifest declares sim_mutative = false. Rung 13b2 made the mod.
+mc_adopt_card
+out="$(mc_card_run --mods-dir "$WORK/ss-wad" --adopt-saves)"
+if printf '%s\n' "$out" | grep -q 'saves adopted under modset "wad-only@' &&
+   [ "$(printf '%s\n' "$out" | grep -c 'wad-only: sim_mutative = false does not hold')" = 1 ]; then
+    ok "a mod with level data joins the tag against its declaration, with one line"
+else
+    bad "a mod with level data is not in the tag, or the line about its declaration is missing"
 fi
 rm -f "${CARDS:?}/card1.mcr" "${CARDS:?}/card1.mcr.modset" "${CARDS:?}/card1.modsave"
 

@@ -835,6 +835,7 @@ static const openpete_level_ops_t s_spyro1_level_ops = {
     .resolve_name     = ops_resolve_name,
     .enter_level      = ops_enter_level,
     .read_level_data  = ops_read_level_data,
+    .level_file       = spyro1_mod_wad_level_file,
     .set_level_name   = ops_set_level_name,
     .set_level_counts = ops_set_level_counts,
     .replace_sky_tick = ops_replace_sky_tick,

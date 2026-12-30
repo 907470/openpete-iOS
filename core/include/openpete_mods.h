@@ -1289,6 +1289,7 @@ const char* openpete_mods_modset_order_tag(void);
 typedef struct {
     const char* id;
     const char* version;
+    int         level_data_only; /* 1: a member for its level data files alone, not for its code or its manifest */
 } openpete_modset_member_t;
 
 /** Kinds of override-order event. */
@@ -1373,6 +1374,33 @@ typedef enum {
 openpete_modset_verdict_t openpete_modset_compare(const char* saved,
                                                   const char* now_order,
                                                   const char* now_set);
+
+/** @brief Judge a stored modset tag against running members, leaving aside those a tag may lack.
+ *
+ * A tag may lack a member that is one for its level data files alone
+ * (level_data_only): the v0.5 versions wrote no such mod into a tag, and a
+ * savestate of theirs loads. The tag is compared with the members it names
+ * and those it may not lack; the order events of the others are left out of
+ * the order hash too. A tag that names such a member is compared with it,
+ * so a state made with the mod does not load without it.
+ * @param saved The stored tag; NULL reads as "".
+ * @param m The running members, in load order.
+ * @param n Their count.
+ * @param ev Their order events, in session order.
+ * @param ne The events' count.
+ * @param left_out Receives the ids of the members left aside, joined by ", "
+ *        and truncated to @p cap; "" for none.
+ * @param cap Size of @p left_out, at least 1.
+ * @return The verdict; OPENPETE_MODSET_SET_DIFFERS when memory runs out. */
+openpete_modset_verdict_t openpete_modset_judge(const char* saved, const openpete_modset_member_t* m, int n,
+                                                const openpete_modset_event_t* ev, int ne, char* left_out, size_t cap);
+
+/** @brief Judge a stored modset tag against the running modset through openpete_modset_judge.
+ * @param saved The stored tag; NULL reads as "".
+ * @param left_out Receives the ids of the running mods the tag lacks and may lack, "" for none.
+ * @param cap Size of @p left_out, at least 1.
+ * @return The verdict. */
+openpete_modset_verdict_t openpete_mods_modset_judge(const char* saved, char* left_out, size_t cap);
 
 /* ── Draw service (core/mods/mod_draw.c) ───────────────────────────── */
 
@@ -1532,6 +1560,10 @@ typedef struct {
     /* Read a level's raw Data WAD entry host-side from the user's disc.
      * buf=NULL probes length. Returns byte length or -1. */
     int (*read_level_data)(int level_id, void* buf, uint32_t cap);
+    /* Name the i-th file below a mod's asset directory that is served as
+     * level data, `/` between names; a mod with such a file changes what
+     * guest RAM holds. 0 ok, -1 past the last. NULL: the game reads none. */
+    int (*level_file)(int i, char* out, size_t cap);
     /* Show `name` as level_id's in-game title (guest name table:
      * inventory, entry title card, portal name arc). NULL restores the
      * stock name. 0 ok. */

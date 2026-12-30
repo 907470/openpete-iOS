@@ -1372,14 +1372,16 @@ static int state_card_admit(FILE* fp, const char* path, long body,
  * decides which mod's code runs first on every tick, so a file saved under another mutative
  * modset, or the same one in another order, restores a world the running
  * mods did not build. A file whose tag is in the set form (written before
- * the ordered form) is compared as a set and its order is not checked.
+ * the ordered form) is compared as a set and its order is not checked. A
+ * file whose tag lacks only mods that count for their level data files alone
+ * is admitted: the v0.5 versions did not write those into the tag.
  * @param path The state file, for the log lines.
  * @param tag The modset tag the state was saved under.
  * @return 0 when the modset admits the file, -1 otherwise. */
 static int state_modset_verdict(const char* path, const char* tag) {
     const char* now_order = openpete_mods_modset_order_tag();
-    const char* now_set = openpete_mods_modset_tag();
-    switch (openpete_modset_compare(tag, now_order, now_set)) {
+    char left_out[1];
+    switch (openpete_mods_modset_judge(tag, left_out, sizeof left_out)) {
     case OPENPETE_MODSET_MATCH:
     case OPENPETE_MODSET_SET_MATCH:
         return 0;
@@ -1406,15 +1408,19 @@ static int state_modset_verdict(const char* path, const char* tag) {
     }
 }
 
-/** @brief Log that an admitted state's modset tag records no order, so that only its set was compared.
+/** @brief Log what was not compared of an admitted state's modset tag: the order when it records none, and the mods it may lack.
  *
  * Logged by the attempt that applies the state: one that waits for the park
  * site is repeated at every final yield.
  * @param path The state file.
  * @param tag The modset tag the state was saved under. */
 static void state_modset_note(const char* path, const char* tag) {
-    if (tag[0] && openpete_modset_compare(tag, openpete_mods_modset_order_tag(),
-                                          openpete_mods_modset_tag()) == OPENPETE_MODSET_SET_MATCH)
+    char left_out[512];
+    const openpete_modset_verdict_t v = openpete_mods_modset_judge(tag, left_out, sizeof left_out);
+    if (left_out[0])
+        OPL_WARN_F("savestate", "%s: modset tag [%s] does not name %s, which replaces level data (assets/wad/): saved "
+                   "without it or by a version that did not record it; loaded", path, tag, left_out);
+    if (tag[0] && v == OPENPETE_MODSET_SET_MATCH)
         OPL_INFO_F("savestate", "%s: modset tag [%s] records no order; "
                    "compared as a set", path, tag);
 }
