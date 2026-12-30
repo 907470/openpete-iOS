@@ -4,7 +4,8 @@
 # Proves the SHIPPED artifact works: package it, put it somewhere clean,
 # --ingest the reference disc, let first boot extract+recompile+link the
 # module, then replay the full 20k hardware oracle against the dist exe +
-# its self-built module. Finally, drop a source-only mod into the mods
+# its self-built module, and play the same demo once more on the package's own
+# timing (scripts/check_own_timing.sh), as a player's run does. Finally, drop a source-only mod into the mods
 # directory and prove a subsequent boot compiles + loads it.
 # This is the closest thing to "a stranger
 # downloaded it and it worked" that CI can check.
@@ -407,6 +408,16 @@ scripts/lib/oracle_plain.sh "$GAME" "$BIN" "$TRACE_ABS" "$oracle_rc" "$WORK/orac
     || { echo "[dist-gate] FAIL: the oracle's verdict is not PASS" >&2;
          tail -20 "$WORK/oracle.log" >&2; exit 2; }
 
+echo "[dist-gate] the same demo on the package's own timing..."
+# The check gives its runs a sandbox, in which the package would not find the
+# module it built; this run belongs to the scratch home of the ones above.
+{ printf '#!/usr/bin/env bash\nunset OPENPETE_SANDBOX OPENPETE_CARD_DIR\nexec'; printf ' %q' "${APP[@]}"; printf ' "$@"\n'; } > "$WORK/own-program"
+chmod +x "$WORK/own-program"
+OPENPETE_OWN_TIMING_KEEP="$WORK/own-timing" OPENPETE_BENCH_DIR="$BENCH_DIR" OPENPETE_DISC="$DISC_ABS" \
+    scripts/check_own_timing.sh "$WORK/own-program" stored "$GAME" \
+    || { echo "[dist-gate] FAIL: on its own timing the package plays otherwise than the build it was made from" >&2; exit 2; }
+! grep -q "first-boot module build" "$WORK/own-timing/program.log" \
+    || { echo "[dist-gate] FAIL: the run on its own timing did not use the module of the first boot" >&2; exit 2; }
 
 if [[ $APPIMAGE -eq 1 ]]; then
     echo "[dist-gate] warm boot re-attaches (module cache is mount-independent)..."

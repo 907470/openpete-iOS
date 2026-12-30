@@ -26,7 +26,12 @@ done, and the VBLANK of each are taken from the recording: openpete's own drive,
 load and transfer timing can be wrong in play and the row passes. The row also
 delivers a VBLANK where the reference had it, inside a tick's work too. In play
 openpete has no such place: it delivers a VBLANK where the game waits for one, in all
-40,849 of Spyro 1's demo. openpete's own model of
+40,849 of Spyro 1's demo. `own_timing_<game>` plays the demo that way and holds it to
+stored digests (`games/<game>/manifest/own-timing.txt`, `tools/own_timing.py`): that it
+does what it did before, not that the reference does the same. A red row names the first
+thousand waits in which a hashed region or the VBLANK count differs; the cause can lie
+before them, where it touched neither. A change that moves a digest by intent stores the
+new ones with `own_timing.py write`, so its own diff shows them, as with `replay.txt`. openpete's own model of
 the drive's position, which answers the game in play, is held to the recorded
 answers beside the row, in every game (`tests/harness/check_cd_head.sh`): how fast the
 head runs on, not when it arrives.
@@ -943,6 +948,15 @@ to the windowed oracle row.
 A flag that takes a value needs the `--` separator, otherwise its value is
 read as the trace path.
 
+The row replays the clock and the drive, so it does not judge what a flag does to
+openpete's own. `--load-delay`, the one flag that moves the end of a disc read, is
+refused. Whether a flag leaves the game as it is on openpete's own timing is asked
+with the stored digests:
+
+```sh
+scripts/check_own_timing.sh build/linux-release/openpete stored spyro-1 -- --no-lod
+```
+
 ### The verdict
 
 The script prepares and launches; `tools/oracle_verdict.py` decides. The
@@ -1081,7 +1095,9 @@ caller adds is named after `with:` in the verdict line and in the result file.
 
 A package's own run (`scripts/check_dist_first_boot.sh`) is judged by
 `scripts/lib/oracle_plain.sh`: the same program, golden check, clock replay and refusals. It
-has no GTE row and is held to no list, which its verdict line says.
+has no GTE row and is held to no list, which its verdict line says. The package then
+plays the demo a second time on its own timing and is held to the stored digests
+(`scripts/check_own_timing.sh PROGRAM stored GAME`).
 
 A caller decides on the exit code or the result file, never on words in
 the output. `tests/harness/test_oracle_callers.py` names every script that

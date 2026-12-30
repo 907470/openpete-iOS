@@ -37,7 +37,8 @@ THUNKS = "games/common/psyq/psyq_thunks.cpp"
 WAIT = "        openpete_sched_wait_own(wait);   /* before a callback below can wait itself */\n"
 QUERY, RETURN = "    openpete_sched_counter_own(1, sc, own);\n", "        if (answered) openpete_sched_counter_own(0, sc, own);\n"
 EARLY, ONCE = "        if (openpete_sched_current_record() < 100u)\n", "        static int s_left = 0;\n        if (openpete_sched_current_record() != 2000u || s_left++)\n"
-DISPATCH = "core/psx/dispatch.c"
+DISPATCH, HASHES, OWN = "core/psx/dispatch.c", "core/runtime/state_hash.c", "scripts/check_own_timing.sh"
+COUNTED, HASHED = "    if (!pure) { s_loop_counted_only++; return; }\n", "    const uint64_t total = gameplay_hash_compute_ex(per);\n"
 STORE, MARK = "word_gate(1, addr); rg_stores()->write_%s(addr, value);", "    s_cd_at_anchor = 1;\n    sched_charge_late(cpu);\n"
 PORT = "    if (s_gate_depth || s_port_code) return;\n"
 PERIOD, HANDED = "    const uint64_t acc = s_spu_clk_frac + (uint64_t)wait * 527722650u;\n", "    return (int)(acc / 715909u);\n"
@@ -47,6 +48,9 @@ DEMO = (("--game", "spyro-1", "--truncate", "8000"), 4)
 SAVE, LOAD = ((("--game", "spyro-3", "--recipe", f"games/spyro-3/oracle-card-{name}.conf"), 0) for name in ("save", "load"))
 RANDOM = (("--game", "spyro-2", "--recipe", "games/spyro-2/oracle-autumn-plains-random.conf", "--truncate", "2100"), 4)
 PLAYED = (RANDOM[0][:4], 0)
+# The demo on openpete's own timing against its stored digests.
+OWN2, OWN3 = (((OWN, game), 0) for game in ("spyro-2", "spyro-3"))
+AT = "the block of the row the fault acts at"
 # What a run that stops at a difference shows beside it.
 STOPS = ["complaints", "exit", "records", "replay", "verifier"]
 # name, row, file, the texts changed and what each becomes, the checks that have to notice.
@@ -67,6 +71,12 @@ MUTANTS = (
      {STORE % size: f"rg_stores()->write_{size}(addr, value); word_gate(1, addr);" for size in ("word", "half", "byte")}, STOPS),
     ("the renderer's own loads are counted", RANDOM, DISPATCH, {PORT: "    if (s_gate_depth) return;\n"}, sorted([*STOPS, "tolerated"])),
     ("a VBLANK charged at the anchor belongs to the record before", LOAD, THUNKS, {MARK: "".join(MARK.splitlines(True)[::-1])}, sorted([*STOPS, "level-memory"])),
+    ("one VBLANK of play comes inside a tick's work", OWN3, THUNKS,
+     {COUNTED: "    if (!pure && s_loop_counted_only++ != 100u) return;\n    if (!pure) std::fprintf(stderr, \"planted at row %u\\n\", openpete_frame + 1u);\n"}, [AT]),
+    ("one byte of one region is another for one tick", OWN2, HASHES,
+     {HASHED: "    uint8_t* at = openpete_psx_get_ram() + (openpete_state_regions[0].start & 0x1FFFFFu);\n"
+              "    if (frame == 20000u) { *at ^= 1u; fprintf(stderr, \"planted at row %u\\n\", frame); }\n"
+              + HASHED + "    if (frame == 20000u) *at ^= 1u;\n"}, [AT, "g_LevelIndex alone"]),
 )
 
 
@@ -106,7 +116,20 @@ def link_command(build, held, instead, program):
 
 
 def judged(program, row):
-    """Return (exit code, the checks that failed) of the gate's run of PROGRAM over ROW."""
+    """Return (exit code, the checks that failed) of the gate's run of PROGRAM over ROW.
+
+    Of a row of the own-timing check, in their place: whether the first block that differs is the one that holds the
+    row at which the fault said it acts, and the region that differs when it is one alone."""
+    if row[0][0] == OWN:
+        with tempfile.TemporaryDirectory(prefix="oracle-own-") as kept:
+            said = run([OWN, str(program), "stored", row[0][1]], cwd=ROOT, env=dict(os.environ, OPENPETE_OWN_TIMING_KEEP=kept))
+            log = Path(kept, "program.log")
+            acts = re.findall(r"^planted at row (\d+)$", log.read_text(errors="replace") if log.exists() else "", re.M)
+        block, one = re.search(r"from rows (\d+) (\d+) on", said.stdout), re.search(r"^1 regions differ: (\S+)$", said.stdout, re.M)
+        if not block and not acts:
+            return said.returncode, []
+        there = block and len(acts) == 1 and int(block[1]) <= int(acts[0]) <= int(block[2])
+        return said.returncode, [AT if there else f"{block[0] if block else 'no block'}, planted at {acts}", *([f"{one[1]} alone"] if one else [])]
     said = run(["tests/harness/check_psx_oracle.sh", *row[0]], cwd=ROOT, env=dict(os.environ, OPENPETE_BIN=str(program)))
     return said.returncode, sorted(set(re.findall(r"^\[psx-oracle\] (?:FAIL|VACUOUS) ([\w-]+):", said.stdout, re.M)))
 

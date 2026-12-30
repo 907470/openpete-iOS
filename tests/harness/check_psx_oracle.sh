@@ -672,6 +672,11 @@ _replay+="${ENDS_THERE:+ $TRUNCATE}"
 # stamps differ by one number over the whole golden, the recipe's VBL_OFFSET.
 _reach=0
 (( TRUNCATE == 0 )) || _reach="$(python3 -m tools.psxtrace_format reach "$TRACE" "$((TRUNCATE + VBL_OFFSET))")"
+if [[ -n "${DEMO_VBLS:-}" ]]; then
+    _end="$((DEMO_VBLS + VBL_OFFSET))"
+    [[ "$(python3 -m tools.psxtrace_format reach "$TRACE" "$_end")" == "$FRAMES" && "$(python3 -m tools.psxtrace_format reach "$TRACE" "$((_end - 1))")" != "$FRAMES" ]] \
+        || wrong "the recipe's DEMO_VBLS=$DEMO_VBLS is not the VBLANK of the recording's last record"
+fi
 _disc="$(python3 tools/oracle_goldens.py disc "$DISC")"
 _constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$_r" "${CONSTANT_REGION_REASON[$_r]}"; done |
     python3 -c 'import json, sys; print(json.dumps(dict(l.rstrip("\n").split("\t", 1) for l in sys.stdin)))')"

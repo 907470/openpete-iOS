@@ -1205,6 +1205,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_verdict.py)
     add_test(NAME getlocp_check_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_getlocp_check.py)
+    add_test(NAME own_timing_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_own_timing.py)
     add_test(NAME oracle_callers_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_callers.py)
 
@@ -3497,7 +3499,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     set_tests_properties(psx_oracle_match PROPERTIES
         LABELS "slow;oracle"
         RESOURCE_LOCK openpete_game
-        TIMEOUT 5400
+        TIMEOUT 900
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
@@ -3535,7 +3537,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         set_tests_properties(psx_oracle_match_${_g} PROPERTIES
             LABELS "slow;oracle"
             RESOURCE_LOCK openpete_game
-            TIMEOUT 5400
+            TIMEOUT 900
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
@@ -3559,10 +3561,26 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         set_tests_properties(psx_oracle_match_${_g}_${_row} PROPERTIES
             LABELS "slow;oracle"
             RESOURCE_LOCK openpete_game
-            TIMEOUT 5400
+            TIMEOUT 900
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
+    endforeach()
+
+    # The demo on openpete's own timing, with no recording: what it does at each
+    # VBLANK against games/<game>/manifest/own-timing.txt. The rows above deliver a
+    # VBLANK where the reference had it, inside a tick's work too; in play it comes
+    # where the game waits, and this row alone runs so.
+    foreach(_g spyro-1 spyro-2 spyro-3)
+        openpete_game_bin(${_g} _gbin _gargs)
+        add_test(NAME own_timing_${_g}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_own_timing.sh ${_gbin} stored ${_g})
+        set_tests_properties(own_timing_${_g} PROPERTIES
+            LABELS "slow;oracle;own-timing"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
     # The same rows go red on a spoiled hash and on a changed byte of each piece

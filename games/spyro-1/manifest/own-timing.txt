@@ -1,0 +1,103 @@
+# What the attract demo does on openpete's own timing: a digest of every thousand
+# waits for the VBLANK and one of each region. Written by
+# `python3 tools/own_timing.py write CSV FILE` and reviewed as a change; no digest
+# is edited by hand. scripts/check_own_timing.sh plays the demo and compares.
+rows 1 1000 vblank 1437 60d6da34c39b4810
+rows 1001 2000 vblank 2437 9e2e0b448b74918f
+rows 2001 3000 vblank 3437 677dac20e1a2923a
+rows 3001 4000 vblank 4437 2e43071e73e13d2a
+rows 4001 5000 vblank 5437 65edc1ae78e02ba3
+rows 5001 6000 vblank 6437 f01cec30407702e2
+rows 6001 7000 vblank 7437 9350572dac2e857f
+rows 7001 8000 vblank 8437 b390a40754de0e20
+rows 8001 9000 vblank 9437 4b910c972cab613a
+rows 9001 10000 vblank 10437 4b494aa817b391a2
+rows 10001 11000 vblank 11437 79758872559f2f0f
+rows 11001 12000 vblank 12437 33fe0c294f4ae3f6
+rows 12001 13000 vblank 13437 03586d9dbc963a3f
+rows 13001 14000 vblank 14437 ce3e5e66b419276b
+rows 14001 15000 vblank 15437 af7ecc2115c67a60
+rows 15001 16000 vblank 16437 faa8921ff7018b3c
+rows 16001 17000 vblank 17437 442da7d1dd0c28d8
+rows 17001 18000 vblank 18437 bb3ffdd7c1228b85
+rows 18001 19000 vblank 19437 8edc9843e05843e3
+rows 19001 20000 vblank 20437 a37df4bad54aea31
+rows 20001 21000 vblank 21437 5220f17acbad9fca
+rows 21001 22000 vblank 22437 978b54ea8c4d9ed1
+rows 22001 23000 vblank 23437 734d7681f87e3c8c
+rows 23001 24000 vblank 24437 bbdbb65403fdf808
+rows 24001 25000 vblank 25437 da747aa3b2812037
+rows 25001 26000 vblank 26437 a2dc9d68c124517f
+rows 26001 27000 vblank 27437 829e979e25bfe9eb
+rows 27001 28000 vblank 28437 916db8edfa717be2
+rows 28001 29000 vblank 29437 25a286a3fee5cef9
+rows 29001 30000 vblank 30437 49d6a90ecba8acea
+rows 30001 31000 vblank 31437 a45f7a23be8698d8
+rows 31001 32000 vblank 32437 670cb403fb808b77
+rows 32001 33000 vblank 33437 67784c316dd874e1
+rows 33001 34000 vblank 34437 568988d696d30d4d
+rows 34001 35000 vblank 35437 502c5e8713cd22a5
+rows 35001 36000 vblank 36437 3b144e349c334c65
+rows 36001 37000 vblank 37437 6964849e783cbf4b
+rows 37001 38000 vblank 38437 71bdcd8d1800dc07
+rows 38001 39000 vblank 39437 cd4ccd713fd104f4
+rows 39001 40000 vblank 40437 4407509b49eba142
+rows 40001 40413 vblank 40850 68bbd4944f581196
+region render_prim_color_scratch 472ab0db313b603f
+region render_moby_queues d2412ff327a7d905
+region g_DeltaTime 3fe9778a21b5e715
+region g_CDMaxReadTime 26e0fed2ee857173
+region g_UnprocessedFrames c96f9e7c47cae267
+region render_prim_cursor 0fc275b882790ca9
+region g_LoadStage e40a01289f2f7b47
+region g_CDReadTime 26e0fed2ee857173
+region g_LevelIndex b2350b67c801f317
+region psyq_rand_seed e2da85b1058934ba
+region g_Spu 99677a24759a681c
+region level_tables 152f1e4eb9f4b697
+region g_CdState 2d735b14d29e2a5e
+region g_CdMusic_head 4695630339647820
+region g_CdMusic_tail be021cac5287fbdf
+region g_NewCyclorama 4dba52b88b248c46
+region render_dedup_flags 9ec14a85cc77466f
+region render_channel:class_skip_flags 100ab5b75020c5fc
+region g_Sparkles_pool c76e783715323f73
+region g_Environment_g_Buffers 5ca57fdbd5530123
+region g_Spyro 63d5ebd10e3917e4
+region g_TitlescreenState 91eee8660418c1af
+region main_data_8006bbe0 9b3ab74aee662058
+region main_data_800712f4 316d2f5dc6acd7d8
+region main_data_800724f4 3b12329cb98f54e0
+region main_sdata_80075264 f701859ccfe8c571
+region main_sbss_80075668 c836cd7e40bbd262
+region main_sbss_800756d0 8243569da7514023
+region main_sbss_800756e4 8025cedbe19862ce
+region main_sbss_80075764 a4d4b6ae94c8aa6d
+region main_sbss_800757b4 5c16dd2778467e56
+region main_sbss_80075868 52236a40450bc855
+region main_sbss_80075890 ecb485e86922fd96
+region main_sbss_800758cc dc7242badf14ec98
+region main_sbss_80075958 8256a609e84766c9
+region main_sbss_80075968 ebfbf01996ed9dcd
+region main_bss_80075ef8 788c0720e347deb6
+region main_bss_80076248 03fb4604717c3c82
+region main_bss_80076b80 3026e48cc0ef1ded
+region main_bss_80076bc0 bbd162dbc28f72d8
+region main_bss_800772c8 058ae1ba6ea9daf7
+region main_bss_80077420 098333d828274c60
+region main_bss_800776d8 cfad3b0a0f49e6f2
+region main_bss_80077794 d5e878a86aca332a
+region main_bss_80077888 46467aec020aa11e
+region main_bss_80077e04 5a1b34da602c974f
+region main_bss_80078608 b0240a01eb2f49da
+region main_bss_800786c4 1eaad366074fb193
+region main_bss_80078cfc a7ff1b96c255034c
+region main_bss_80078dd4 b432ab59aa339e0f
+region main_bss_8007a6a8 8cb4f9a3ed746145
+region g_Particles_pool a00251c7eacd401d
+region g_LevelMobys_pool a088016a7ba4ef65
+region g_DynMobys_pool b8b4df02d088beb0
+region g_Sparx_moby b04c85b7d64baa3c
+region libcd_CdLastCom 2569c0ed845a8edf
+region crt0_heap 202bb1a6014ecf08
+region crt0_exec_return 14e8342dee97bb77

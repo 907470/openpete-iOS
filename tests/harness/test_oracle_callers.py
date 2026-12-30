@@ -982,12 +982,14 @@ class Callers(unittest.TestCase):
                 self.assertEqual(run.returncode, {4: 0, 64: 64}.get(code, 2), f"{code}: {run.stdout}{run.stderr}")
 
     def test_dist_gate(self):
-        """The package check ends at once on any verdict but PASS, on the recorded clock."""
+        """The package check ends at once on any verdict but PASS, on the recorded clock as on the package's own timing."""
         text = (ROOT / "scripts/check_dist_first_boot.sh").read_text()
         call = re.findall(r'^scripts/lib/oracle_plain\.sh "\$GAME" "\$BIN" "\$TRACE_ABS" "\$oracle_rc" "\$WORK/oracle\.log" \\\n'
                           r'    \|\| \{ echo [^\n]*;\n[^\n]*exit 2; \}$', text, re.M)
         self.assertEqual(len(call), 1)
         self.assertRegex(text, r'(?m)^OPENPETE_PSXTRACE_CLOCK_REPLAY="\$\{REFERENCE_CLOCK:-0\}" "\$\{APP\[@\]\}" --headless')
+        own = re.findall(r'^    scripts/check_own_timing\.sh "\$WORK/own-program" stored "\$GAME" \\\n    \|\| \{ echo [^\n]*exit 2; \}$', text, re.M)
+        self.assertEqual(len(own), 1)
 
     def test_guard_and_ubsan_rows(self):
         """The RAM guard's row and the UBSan row are green on the gate's 0 alone, whatever the log says."""

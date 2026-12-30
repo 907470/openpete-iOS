@@ -198,6 +198,7 @@ if (( ! WIN_SMOKE )); then
     done
     echo "  runahead, windowed, re-extract, RAM guard, VBL hold and load-window rows (ctest -L oracle)"
     echo "  each side's card commands, order and VBLANK, on the card rows' recordings, and the cards the games leave (ctest -L card), loop trace (ctest -L loop-trace), drive head (ctest -L cd), cutscene audio (ctest -R cutscene_audio)"
+    echo "  the demos on openpete's own timing, against stored digests (ctest -L own-timing)"
     echo "  live pad (ctest -L livepad): records from the earlier reference on every run, whose test binary no script here builds"
 fi
 if (( skipped )); then

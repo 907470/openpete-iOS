@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""tests/harness/test_own_timing.py - tools/own_timing.py over made-up runs: what it stores, and that a red run says where it begins and in which regions."""
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import own_timing  # noqa: E402
+
+ROWS = 2500
+
+
+class Digests(unittest.TestCase):
+    """A run of 2,500 rows over two regions."""
+
+    def setUp(self):
+        """Write the run and store it."""
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.log, self.file = Path(held.name) / "run.csv", Path(held.name) / "own-timing.txt"
+        self.rows = [[str(i), str(i + 7), f"{i:x}", f"{i * 3:x}", f"{i * 5:x}"] for i in range(1, ROWS + 1)]
+        self.head = ["frame", "vbl", "fnv1a64", "g_Spyro", "g_Pad"]
+        self.asked("write")
+
+    def asked(self, verb):
+        """Write the rows as a run, ask for VERB, and return the exit code and what was said."""
+        self.log.write_text("".join(",".join(row) + "\n" for row in [self.head, *self.rows]))
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            code = own_timing.main([verb, str(self.log), str(self.file)])
+        return code, said.getvalue()
+
+    def test_the_same_run(self):
+        """The stored run passes, and writing it again changes nothing."""
+        before = self.file.read_text()
+        self.assertEqual(self.asked("show"), (0, "the run does what is stored\n"))
+        self.assertEqual((self.asked("write")[0], self.file.read_text()), (0, before))
+
+    def test_a_difference_says_where(self):
+        """One hash of one row names its block and its region; a VBLANK count alone names no region."""
+        self.rows[1500][4] = "0"
+        code, said = self.asked("show")
+        self.assertEqual((code, "1 of 3 blocks differ, from rows 1001 2000 on" in said, "1 regions differ: g_Pad\n" in said), (1, True, True), said)
+        self.rows[1500][4], self.rows[2100][1] = f"{1501 * 5:x}", "9"
+        code, said = self.asked("show")
+        self.assertEqual((code, "from rows 2001 2500 on" in said, "0 regions differ: none" in said), (1, True, True), said)
+
+    def test_another_length_or_table(self):
+        """A run that ends early or late, and one without a region, are red."""
+        whole = list(self.rows)
+        for rows in (whole[:-1], whole[:1000], [*whole, [str(ROWS + 1), "9", "0", "0", "0"]]):
+            self.rows = rows
+            self.assertEqual(self.asked("show")[0], 1, len(rows))
+        self.rows, self.head = [row[:4] for row in whole], self.head[:4]
+        self.assertEqual(self.asked("show")[0], 1)
+        self.assertIn("g_Pad", self.asked("show")[1])
+
+    def test_no_whole_run(self):
+        """A log with a row cut, missing or twice there is refused and stored by no `write`; so is a file with a broken line."""
+        whole, before = list(self.rows), self.file.read_text()
+        for rows in ([], whole[:700] + whole[701:], whole[:700] + whole[699:], [*whole[:-1], whole[-1][:3]]):
+            self.rows = rows
+            self.assertEqual((self.asked("show")[0], self.asked("write")[0], self.file.read_text()), (2, 2, before))
+        self.rows = whole
+        for text in ("", before + "region g_Pad 0\n", before + "rows 1 2\n", before + "more\n"):
+            self.file.write_text(text)
+            self.assertEqual(self.asked("show")[0], 2, text[-20:])
+
+    def test_the_stored_files(self):
+        """Each game's file reaches the last VBLANK of the demo that its recipe names and holds a digest for each region of its manifest."""
+        for game in ("spyro-1", "spyro-2", "spyro-3"):
+            stored = own_timing.read_file(ROOT / f"games/{game}/manifest/own-timing.txt")
+            recipe = (ROOT / f"games/{game}/oracle.conf").read_text()
+            last = int(next(line for line in recipe.splitlines() if line.startswith("DEMO_VBLS=")).split("=")[1])
+            blocks = [n.split() for n in stored if n.startswith("rows ")]
+            self.assertEqual([int(b[1]) for b in blocks], [1, *(int(b[2]) + 1 for b in blocks[:-1])], game)
+            self.assertGreaterEqual(int(stored[" ".join(blocks[-1])].split()[1]), last, game)
+            self.assertEqual(sum(n.startswith("region ") for n in stored), (ROOT / f"games/{game}/manifest/gameplay_state_regions.toml").read_text().count("[[region"), game)
+
+
+if __name__ == "__main__":
+    unittest.main()
