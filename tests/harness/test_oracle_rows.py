@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import oracle_rows as rows  # noqa: E402
+import own_timing  # noqa: E402
 
 GATE = "tests/harness/check_psx_oracle.sh"
 # What an instrument says -> what the run returns; None is an instrument that says nothing.
@@ -211,7 +212,7 @@ class Wrappers(unittest.TestCase):
         (self.tree / "calls").unlink()
         self.assertEqual([self.run_it(*check, "--all", "--part", f"{n}/3")[0] for n in (1, 2, 3)], [0, 0, 0])
         self.assertEqual([line.split("/")[-2] for line in (self.tree / "calls").read_text().splitlines()], ["a-s0", "d-s0", "b-s0", "e-s0", "c-s0"])
-        for wrong in (("--all", "--part", "6/6"), ("--session", "nobody")):
+        for wrong in (("--all", "--part", "6/6"), ("--session", "nobody"), ("--sesion", "c-s0"), ()):
             code, printed = self.run_it(*check, *wrong)
             self.assertEqual(code, 2, printed)
         (self.tree / rows.LIST).write_text("session spyro-2/a-s0\n")
@@ -245,7 +246,8 @@ class Wrappers(unittest.TestCase):
             self.assertEqual(code, want, (args, printed))
         code, printed = self.save_row(spoil="commands")
         self.assertEqual(("commands: " in printed, "command 7 is write of sector 71 at VBLANK 8, on the reference write of sector 71 at VBLANK 7" in printed), (True, True), printed)
-        self.assertEqual(self.run_it("tests/harness/check_card_boot.sh", "--row=nothing")[0], 64)
+        self.assertEqual(self.run_it("tests/harness/check_card_boot.sh", "--row=nothing")[0], 2)
+        self.assertEqual(self.run_it("tests/harness/check_card_boot.sh", "--rows=boot")[0], 2)
 
     def test_card_rows_without_a_recording(self):
         """check_card_boot.sh's own rows: a run that ends badly is red, one without its program was not run, and both rows of the default are owed."""
@@ -287,22 +289,23 @@ class Wrappers(unittest.TestCase):
         (self.tree / "says").write_text("PASS")
         (self.tree / "code").write_text("7")
         self.assertEqual(self.run_it(*check, "--row=ending")[0], 2)
-        self.assertEqual(self.run_it(*check, "--row=nothing")[0], 2)
+        self.assertEqual([self.run_it(*check, wrong)[0] for wrong in ("--row=nothing", "--rows=ending")], [2, 2])
         self.program.unlink()
         self.assertEqual(self.run_it(*check, "--row=ending")[0], 64)
 
-    def own_timing(self, code=0, log="", env=None, args=("stored",), demo=None):
+    def own_timing(self, code=0, log="", env=None, args=("stored",), demo=None, options=(), more=(), run=None):
         """Run check_own_timing.sh on a made-up demo of 30 rows whose program ends with CODE and prints LOG."""
         game = self.tree / "games/spyro-2"
         (game / "manifest").mkdir(exist_ok=True)
         whole = "frame,vbl,fnv1a64,g_Pad\n" + "".join(f"{n},{n},{n:x},{n:x}\n" for n in range(1, 31))
         (game / "oracle.conf").write_text(f"DEMO_VBLS=30\nDISC=games/spyro-2/spyro-2/build/SCUS-94425.cue\n")
         (self.tree / "whole.csv").write_text(whole)
-        subprocess.run([sys.executable, self.tree / "tools/own_timing.py", "write", self.tree / "whole.csv", game / "manifest/own-timing.txt"], check=True, capture_output=True)
+        stored = game / "manifest/own-timing.txt"
+        stored.write_text("".join(f"{name} {value}\n" for name, value in own_timing.read_run(self.tree / "whole.csv").items()))
         (self.tree / "demo.csv").write_text(demo or whole)
         (self.tree / "demo.log").write_text(log or "log: said 0 error(s) and 1 warning(s)\nopenpete-exit: reason=frame-limit frames=30 key=31 key_kind=vbl ms=1 code=0\n")
-        program(self.program, f'env | grep ^ALSOFT_ > sound\nwhile [ $# -gt 0 ]; do [ "$1" != --gameplay-hash-log ] || cp demo.csv "$2"; shift; done\ncat demo.log\nexit {code}\n')
-        return self.run_it("scripts/check_own_timing.sh", self.program, *args, "spyro-2", env=env)
+        program(self.program, f'env | grep ^ALSOFT_ > sound\necho "$*" > given\nwhile [ $# -gt 0 ]; do [ "$1" != --gameplay-hash-log ] || cp demo.csv "$2"; shift; done\ncat demo.log\nexit {code}\n')
+        return self.run_it("scripts/check_own_timing.sh", *options, run or self.program, *args, "spyro-2", *more, env=env)
 
     def test_own_timing(self):
         """check_own_timing.sh: green for the stored run alone, played to its end by a program that ended well and logged no error."""
@@ -336,6 +339,34 @@ class Wrappers(unittest.TestCase):
         self.assertEqual((code, "first difference at row 17" in printed), (2, True), printed)
         self.assertEqual(self.own_timing(args=(self.tree / "whole.csv",))[0], 0)
         self.assertEqual(self.own_timing(args=(self.tree / "whole.csv",), code=3)[0], 2)
+
+    def test_own_timing_stores_what_it_kept(self):
+        """The folder a red run was kept in is what `write` takes; one that was given a flag it does not."""
+        off = "frame,vbl,fnv1a64,g_Pad\n" + "".join(f"{n},{n},{n:x},{n + 1:x}\n" for n in range(1, 31))
+        for name, more, code in (("plain", (), 0), ("flagged", ("--", "--no-lod"), 2)):
+            kept = self.tree / name
+            self.assertEqual(self.own_timing(demo=off, env={"OPENPETE_OWN_TIMING_KEEP": str(kept), "OPENPETE_BENCH_DIR": str(self.tree)}, more=more)[0], 2)
+            run = subprocess.run([sys.executable, "tools/own_timing.py", "write", kept, "games/spyro-2/manifest/own-timing.txt", "the pad is read once more"], cwd=self.tree, capture_output=True, text=True)
+            self.assertEqual((run.returncode, "it was given: --no-lod" in run.stderr), (code, code == 2), run.stderr)
+
+    def test_own_timing_of_a_module(self):
+        """--module reaches the program as its own option and is named; a Windows program gets both paths translated and no sound device; a missing one is not run, a word that is no option red."""
+        module = self.tree / "spyro2.so"
+        module.write_text("")
+        code, printed = self.own_timing(options=("--module", "spyro2.so"))
+        self.assertEqual((code, "with: module spyro2.so" in printed, f"--recomp-module {module}" in (self.tree / "given").read_text()), (0, True, True), printed)
+        program(self.tree / "bin/wslpath", 'echo "W:$2"\n')
+        exe = self.tree / "openpete.exe"
+        path = {"PATH": f"{self.tree / 'bin'}:{os.environ['PATH']}"}
+        program(exe, 'echo "$*" > given\nenv | grep -E "^(ALSOFT_|WSLENV=)" > sound\nexit 1\n')
+        self.own_timing(options=("--module", "spyro2.so"), env=path, run=exe)
+        given, sound = (self.tree / "given").read_text(), (self.tree / "sound").read_text()
+        self.assertEqual((f"--recomp-module W:{module}" in given, "--disc W:" in given, "ALSOFT_DRIVERS=null" in sound, "ALSOFT_DRIVERS/w" in sound), (True,) * 4, given + sound)
+        self.assertEqual(self.own_timing(options=("--module", "none.so"))[0], 64)
+        for wrong in (("--module",), ("--modul", "spyro2.so")):
+            self.assertEqual(self.own_timing(options=wrong)[0], 2, wrong)
+        self.assertEqual(self.run_it("scripts/check_own_timing.sh", self.program, "stored", "spyro-9")[0], 2)
+        self.assertEqual(self.run_it("scripts/check_own_timing.sh", self.program)[0], 2)
 
     def test_own_timing_waits_for_a_build(self):
         """The program's build directory is held: a build that holds it ends the check with 75."""

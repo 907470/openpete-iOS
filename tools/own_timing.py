@@ -2,11 +2,20 @@
 """own_timing.py - what a game's attract demo does on openpete's own timing, stored as digests and compared with a run.
 
   own_timing.py show CSV FILE     what a run does otherwise than FILE says
-  own_timing.py write CSV FILE    store the run, reviewed as a change like any other
-  own_timing.py judge CSV FILE LOG CODE
-                                  scripts/check_own_timing.sh: `show` for a run that
-                                  printed LOG and ended with CODE, told to the run of
-                                  tools/oracle_rows.py that the environment names
+  own_timing.py write FOLDER FILE CAUSE
+                                  store the run that scripts/check_own_timing.sh left in
+                                  FOLDER (OPENPETE_OWN_TIMING_KEEP), reviewed as a change
+                                  like any other
+  own_timing.py judge FOLDER FILE VBLS [WITH...]
+                                  scripts/check_own_timing.sh: `show` for the run in
+                                  FOLDER (program.csv, .log, .code), which owes VBLS and was
+                                  given WITH, told to the run of tools/oracle_rows.py that
+                                  the environment names and written to FOLDER/verdict.json
+
+`write` takes a run only with its verdict: it ended by itself at the demo's end with
+no error, its state moved in every block, nothing was added to it, and the stored
+digests are all it was red for. CAUSE is a sentence that says what moved them; it is
+stored with them.
 
 CSV is what --gameplay-hash-log wrote: a row for each wait for the VBLANK, with
 its number, the VBLANK count and a hash of every region of the oracle's manifest.
@@ -26,6 +35,7 @@ Exit: 0 the same or written, 1 different, 2 a file that cannot be read or is no
 whole run."""
 import csv
 import hashlib
+import json
 import re
 import sys
 from pathlib import Path
@@ -36,7 +46,7 @@ import oracle_rows  # noqa: E402  (the path is set above)
 BLOCK = 1000
 HEAD = """# What the attract demo does on openpete's own timing: a digest of every thousand
 # waits for the VBLANK and one of each region. Written by
-# `python3 tools/own_timing.py write CSV FILE` and reviewed as a change; no digest
+# `python3 tools/own_timing.py write` from a run that was judged and reviewed as a change; no digest
 # is edited by hand. scripts/check_own_timing.sh plays the demo and compares.
 """
 
@@ -74,7 +84,7 @@ def read_file(path):
     """Return the stored lines of PATH, or raise Unreadable."""
     out = {}
     for line in Path(path).read_text(encoding="ascii").splitlines():
-        if not line or line.startswith("#"):
+        if not line or line.startswith(("#", "cause: ")):
             continue
         word = line.split(" ")
         size = {"rows": 3, "region": 2}.get(word[0])
@@ -112,35 +122,81 @@ def ended(log, code):
     return None if said == ["0"] else f"the program says it wrote {' and '.join(said) or 'nothing about its'} error(s)"
 
 
-def judge(csv_path, path, log, code):
-    """Tell whether the run is a whole one that does what the file at PATH stores."""
+def unfit(path, least):
+    """Return why the run at PATH is no whole demo, or None: it reaches VBLANK LEAST, and no block holds one state throughout."""
+    with open(path, encoding="ascii", newline="") as f:
+        rows = list(csv.reader(f))[1:]
+    if int(rows[-1][1]) < least:
+        return f"the run ends at VBLANK {rows[-1][1]}, before the demo's last, {least}"
+    for i in range(0, len(rows), BLOCK):
+        block = rows[i:i + BLOCK]
+        if len(block) > BLOCK // 10 and len({row[2] for row in block}) == 1:
+            return f"the state stands still from row {block[0][0]} to {block[-1][0]}"
+    return None
+
+
+def digest_of(path):
+    """Return the SHA-256 of the file at PATH."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def judge(folder, path, least, given):
+    """Tell whether the run in FOLDER is a whole one that does what the file at PATH stores, and write the verdict beside it."""
+    folder, found, other = Path(folder), [], []
+    said = {"file": Path(path).as_posix(), "with": given}
     try:
-        why = ended(log, code)
-        found = [why] if why else differences(read_file(path), read_run(csv_path))
+        said |= {name: digest_of(folder / f"program.{name}") for name in ("csv", "log")}
+        run = read_run(folder / "program.csv")
+        found = [why for why in (ended(folder / "program.log", int((folder / "program.code").read_text())), unfit(folder / "program.csv", least)) if why]
+        other = differences(read_file(path), run)
     except (OSError, ValueError, Unreadable) as e:
-        found = [str(e)]
+        found.append(str(e))
+    (folder / "verdict.json").write_text(json.dumps({**said, "found": found, "differs": other}, indent=1) + "\n")
+    found += other
     oracle_rows.say("demo", "[own-timing] " + ("; ".join(found) or "the run does what is stored"), not found)
+
+
+def to_store(folder, path):
+    """Return the lines to store of the run in FOLDER for the file at PATH, or raise Unreadable when its verdict does not allow it."""
+    folder = Path(folder)
+    try:
+        said = json.loads((folder / "verdict.json").read_text())
+        found, given, name = list(said["found"]), list(said["with"]), said["file"]
+        same = all(said[n] == digest_of(folder / f"program.{n}") for n in ("csv", "log"))
+    except (ValueError, KeyError, TypeError) as e:
+        raise Unreadable(f"{folder}/verdict.json is no verdict of a run: {e!r}") from e
+    if not same:
+        raise Unreadable(f"{folder}/verdict.json is not the verdict of the run beside it")
+    if Path(name).resolve() != Path(path).resolve():
+        raise Unreadable(f"the run was judged by {name}, not by {path}")
+    if found:
+        raise Unreadable("the run is red for more than the stored digests, which comes first: " + "; ".join(found))
+    if given:
+        raise Unreadable("the run is not the demo as it stands; it was given: " + "; ".join(given))
+    return read_run(folder / "program.csv")
 
 
 def main(argv):
     """Do what the arguments ask and return the exit code."""
-    if argv[:1] == ["judge"] and len(argv) == 5:
-        judge(argv[1], argv[2], argv[3], int(argv[4]))
+    if argv[:1] == ["judge"] and len(argv) >= 4:
+        judge(argv[1], argv[2], int(argv[3]), argv[4:])
         return 0
-    if len(argv) != 3 or argv[0] not in ("show", "write"):
+    if len(argv) != {"show": 3, "write": 4}.get(argv[0] if argv else ""):
         print(__doc__, file=sys.stderr)
         return 2
-    verb, log, path = argv
+    verb, log, path = argv[:3]
     try:
-        run = read_run(log)
+        cause = oracle_rows.sentence(argv[3]) if verb == "write" else ""
+        run = to_store(log, path) if verb == "write" else read_run(log)
         stored = read_file(path) if verb == "show" or Path(path).exists() else {}
-    except (OSError, ValueError, Unreadable) as e:
+    except (OSError, ValueError, Unreadable, oracle_rows.Refused) as e:
         print(f"own_timing: {e}", file=sys.stderr)
         return 2
     found = differences(stored, run)
     print("\n".join(found) or "the run does what is stored")
     if verb == "write":
-        Path(path).write_text(HEAD + "".join(f"{name} {value}\n" for name, value in run.items()), encoding="ascii")
+        if found:
+            Path(path).write_text(HEAD + f"cause: {cause}\n" + "".join(f"{name} {value}\n" for name, value in run.items()), encoding="ascii")
         return 0
     return 1 if found else 0
 

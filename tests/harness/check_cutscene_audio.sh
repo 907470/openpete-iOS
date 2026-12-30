@@ -72,7 +72,7 @@ for a in "$@"; do
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
         --game=*) only_game="${a#--game=}";;
         --row=*) only_row="${a#--row=}";;
-        *) echo "check_cutscene_audio: unknown argument $a" >&2; exit 64;;
+        *) echo "check_cutscene_audio: unknown argument $a" >&2; exit 2;;
     esac
 done
 

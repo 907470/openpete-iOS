@@ -57,16 +57,16 @@ while [[ $# -gt 0 ]]; do
         --all) ALL=1; shift ;;
         --part) PART="$2"; shift 2 ;;
         -h|--help) sed -n '2,/^set -uo/s/^# \{0,1\}//p' "$0" | sed '$d'; exit 0 ;;
-        *) echo "[soak-oracle] unknown argument: $1" >&2; exit 64 ;;
+        *) echo "[soak-oracle] unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 case "$GAME" in
     spyro-2) DISC=games/spyro-2/spyro-2/build/SCUS-94425.cue; LEVEL_WORD=0x80066F90 ;;
     spyro-3) DISC=games/spyro-3/spyro-3/build/SCUS-94467.cue; LEVEL_WORD=0x8006C5BC ;;
-    *) echo "[soak-oracle] --game spyro-2|spyro-3" >&2; exit 64 ;;
+    *) echo "[soak-oracle] --game spyro-2|spyro-3" >&2; exit 2 ;;
 esac
 [[ "$MODE" == check && -n "$NAME$( ((ALL)) && echo all)" || "$MODE" == movie && -n "$LEVEL_ARG" ]] \
-    || { echo "[soak-oracle] usage: check --game G --session NAME | --all; movie --game G --level NAME" >&2; exit 64; }
+    || { echo "[soak-oracle] usage: check --game G --session NAME | --all; movie --game G --level NAME" >&2; exit 2; }
 BIN="${OPENPETE_BIN:-build/linux-release/openpete}"
 OUT="${OPENPETE_SOAK_ORACLE_OUT:-build/soak-oracle/$GAME}"
 [[ -x "$BIN" ]] || { echo "[soak-oracle] SKIP: binary missing: $BIN" >&2; exit 64; }

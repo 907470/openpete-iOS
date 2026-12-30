@@ -136,7 +136,7 @@ for a in "$@"; do
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
         --game=*) SAVE_REF_GAME="${a#--game=}";;
         --row=*) ROWS=("${a#--row=}");;
-        *) echo "card-boot: unknown argument $a" >&2; exit 64;;
+        *) echo "card-boot: unknown argument $a" >&2; exit 2;;
     esac
 done
 
@@ -655,7 +655,7 @@ for i in "${!ROWS[@]}"; do
         save|autosave) ROWS[i]="spyro-2/${ROWS[$i]}"; owes+=("${ROWS[$i]}:card") ;;
         save-ref|load-ref) ROWS[i]="$SAVE_REF_GAME/${ROWS[$i]}"; owes+=("${ROWS[$i]}:gate,exit,commands,card") ;;
         format-ref|full-save-ref) ROWS[i]="spyro-2/${ROWS[$i]}"; owes+=("${ROWS[$i]}:gate,exit,commands,card") ;;
-        *) echo "card-boot: unknown row ${ROWS[$i]}" >&2; exit 64 ;;
+        *) echo "card-boot: unknown row ${ROWS[$i]}" >&2; exit 2 ;;
     esac
 done
 ORACLE_RUN="$(python3 tools/oracle_rows.py open "${owes[@]}")" || exit 2

@@ -29,7 +29,9 @@ stored digests (`games/<game>/manifest/own-timing.txt`, `tools/own_timing.py`): 
 does what it did before, not that the reference does the same. A red row names the first
 thousand waits in which a hashed region or the VBLANK count differs; the cause can lie
 before them, where it touched neither. A change that moves a digest by intent stores the
-new ones with `own_timing.py write`, so its own diff shows them, as with `replay.txt`. openpete's own model of
+new ones with `own_timing.py write DIR FILE CAUSE`, from a red run kept with
+`OPENPETE_OWN_TIMING_KEEP=DIR` whose digests are all it is red for, so its own diff shows
+them and why, as with `replay.txt`. openpete's own model of
 the drive's position, which answers the game in play, is held to the recorded
 answers beside the row, in every game (`tests/harness/check_cd_head.sh`): how fast the
 head runs on, not when it arrives.
@@ -1301,13 +1303,16 @@ sessions that stop before the end of their recording leave the polls after the
 stop, and Spyro 2's `ocean_speedway-s0` leaves 1.
 
 ```sh
+PSXTRACE_KEEP_GOING=1 OPENPETE_ORACLE_LOG=/tmp/s2.log OPENPETE_ORACLE_RESULT=/tmp/s2.json tests/harness/check_psx_oracle.sh --game spyro-2
 python3 tools/oracle_replay.py show /tmp/s2.log games/spyro-2/manifest/replay.txt "ares/psxtrace-demo-20k clock"
-python3 tools/oracle_replay.py write /tmp/s2.log games/spyro-2/manifest/replay.txt "ares/psxtrace-demo-20k clock"
+python3 tools/oracle_replay.py write /tmp/s2.log games/spyro-2/manifest/replay.txt "ares/psxtrace-demo-20k clock" /tmp/s2.json \
+    "what moved the numbers, in one sentence"
 ```
 
-`write` prints what changes and stores the block of a full run. A change of
-openpete that moves a number is explained in the change that stores it, as a
-tolerated difference is.
+`write` prints what changes and stores the block with that sentence (`cause:`). It
+takes a log only with the gate's verdict of it: every check the row owes ran, the
+stored numbers are all that was found, and the run was given no flag or knob of its
+own. Anything else the gate finds is settled first.
 
 ### What a replayed run does not show
 
@@ -1331,6 +1336,9 @@ not what ran. These faults leave a row green, each with what would show it:
 | a completion whose callback is missing or wrong | the line is written before the callback is called | the callback's address and result in the line; its effect on RAM is compared as far as the hashed regions go |
 | the wrong last pad is held on a VBLANK without pad data | the bytes compared are the ones the port itself chose to show | the reference's pad buffer at that VBLANK |
 | Spyro 1's memory card answers at once: its libmcrd calls are host functions that finish in the call, where the reference reads a sector in two VBLANKs | no golden of Spyro 1 has a card or presses a button, and the demo without either is equal throughout | a recording with a card and a movie, which differs from the title screen's look at the card on; Spyro 2 and 3 run their own card library over the modelled BIOS |
+| a wrong value in the PSYQ library's own data | no region and no `--memory` range covers 16,207 of its 16,224 bytes in Spyro 1, 15,094 of 15,116 in Spyro 2 and 16,774 of 16,796 in Spyro 3. In Spyro 1 openpete fills 442 of them as the library would; no instruction of the game outside the library has one of their addresses, and the 26 library functions the game calls that read some are host functions, which do not read them back. For the rest, and for Spyro 2 and 3, that was not looked at | `--memory` over the areas and a list of the differences that are expected; the hash says that a byte differs and not which |
+| a wrong word openpete's kernel seed holds in a free entry of the event table | [the reference's word replaces it](#controller-drive-and-kernel-recorders) before the first record: 0xA000E27C in Spyro 2; 0xA000E20C, 0xA000E238 and 0xA000E27C in Spyro 3. What reads such an entry before an event takes it would read another word in play | the seed's own words beside the sidecar's |
+| a flag that changes the game only with a memory card in the slot | `scripts/check_psx_oracle_all.sh -- FLAG` hands it to the demo rows alone | the gate on a card's recipe: `--recipe games/spyro-2/oracle-card.conf -- FLAG` |
 | a level a session was not in | the rows of its level are openpete's own reading | the same word read from the reference's hashed RAM |
 
 The digest of `disc reads completed` holds the record and VBL each completion

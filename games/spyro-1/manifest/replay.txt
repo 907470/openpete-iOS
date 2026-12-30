@@ -1,6 +1,6 @@
 # How a green run replays each golden: every number openpete prints about it, by
-# golden and timing. Written by `python3 tools/oracle_replay.py write LOG FILE ROW`
-# and reviewed as a change; no number is edited by hand.
+# golden and timing. Written by `python3 tools/oracle_replay.py write` from a run
+# the gate judged, and reviewed as a change; no number is edited by hand.
 # docs/src/developer/psx-oracle.md, "The replay's numbers".
 
 [ares/psxtrace-demo-20k clock]

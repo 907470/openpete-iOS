@@ -3,7 +3,9 @@
 # their own timing, and both have to reach the same gameplay state in every
 # tick.
 #
-# Usage: scripts/check_own_timing.sh [--control] PROGRAM REFERENCE GAME [-- FLAG...]
+# Usage: scripts/check_own_timing.sh [--control] [--module PATH] PROGRAM REFERENCE GAME [-- FLAG...]
+#   PATH       the module of recompiled code PROGRAM plays, instead of the one it
+#              finds beside itself: a package's, which its first boot built.
 #   PROGRAM    what is checked: a package's program, or a script that starts
 #              it. A Windows exe (*.exe) runs through WSL.
 #   REFERENCE  a build of the same commit, a *.csv that this script wrote with
@@ -46,8 +48,10 @@
 # Any other OPENPETE_ variable is held like in the gate (scripts/lib/oracle_inputs.sh):
 # one that changes what runs or what it logs is refused, the rest is named. So are the
 # flags. The program's build directory is held against a build.
+# `python3 tools/own_timing.py write DIR games/<game>/manifest/own-timing.txt CAUSE`
+# stores the run that was kept in DIR.
 # Exit (tools/oracle_rows.py): 0 equal (--control: different where it was planted), 2
-# anything else, 64 an input is missing, 75 a build holds the program.
+# anything else and wrong use, 64 an input is missing, 75 a build holds the program.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 wrong() { echo "[own-timing] verdict=FAIL: $1" >&2; exit 2; }
@@ -62,28 +66,35 @@ source scripts/lib/scratch_cards.sh
 source scripts/lib/mem_claim.sh
 # shellcheck source=scripts/lib/wslenv.sh
 source scripts/lib/wslenv.sh
-CONTROL=0
-[[ "${1:-}" == --control ]] && { CONTROL=1; shift; }
+CONTROL=0 MODULE=""
+while [[ "${1:-}" == --* ]]; do
+    case "$1" in
+        --control) CONTROL=1; shift ;;
+        --module) [[ -n "${2:-}" ]] || wrong "--module needs a path"; MODULE="$2"; shift 2 ;;
+        *) wrong "no option $1" ;;
+    esac
+done
 FLAGS=()
 [[ $# -lt 4 || "$4" != -- ]] || { FLAGS=("${@:5}"); set -- "$1" "$2" "$3"; }
-[[ $# -eq 3 ]] || { sed -n '2,/^set -euo/s/^# \{0,1\}//p' "$0" | sed '$d' >&2; exit 64; }
+[[ $# -eq 3 ]] || { sed -n '2,/^set -euo/s/^# \{0,1\}//p' "$0" | sed '$d' >&2; exit 2; }
 OWN_PROGRAM="$1" OWN_REFERENCE="$2" GAME="$3"   # names no recipe sets
-[[ "$GAME" =~ ^spyro-[123]$ && -f "games/$GAME/oracle.conf" ]] || { echo "[own-timing] no game $GAME" >&2; exit 64; }
+[[ "$GAME" =~ ^spyro-[123]$ && -f "games/$GAME/oracle.conf" ]] || wrong "no game $GAME"
 DEMO_VBLS="" DISC="" RUN_ARGS=()
 # shellcheck disable=SC1090
 source "games/$GAME/oracle.conf"
 op_oracle_environment
 op_oracle_flags "${FLAGS[@]}"
 (( ! ${#ALLOWED[@]} )) || wrong "a knob is allowed here: ${ALLOWED[*]}"
+[[ -z "$MODULE" ]] || WITH+=("module $MODULE")
 (( ! ${#WITH[@]} )) || echo "[own-timing] with: ${WITH[*]}"
 [[ "$DEMO_VBLS" =~ ^[1-9][0-9]*$ ]] || { echo "[own-timing] the recipe of $GAME has no DEMO_VBLS" >&2; exit 2; }
 DISC="${OPENPETE_DISC:-$DISC}"
 STORED="games/$GAME/manifest/own-timing.txt" beside="$OWN_REFERENCE"
 if [[ "$OWN_REFERENCE" == stored ]]; then
-    (( ! CONTROL )) || { echo "[own-timing] --control needs a program or a file to compare with" >&2; exit 64; }
+    (( ! CONTROL )) || wrong "--control needs a program or a file to compare with"
     beside="$STORED"
 fi
-for need in "$OWN_PROGRAM" "$beside" "$DISC"; do
+for need in "$OWN_PROGRAM" "$beside" "$DISC" ${MODULE:+"$MODULE"}; do
     [[ -f "$need" ]] || { echo "[own-timing] SKIP: no $need" >&2; exit 64; }
 done
 OUT="${OPENPETE_OWN_TIMING_KEEP:-}"
@@ -102,13 +113,16 @@ export ORACLE_RUN
 # play NAME PROGRAM [NAME=VALUE]: PROGRAM's demo into $OUT/NAME.csv and .log, its exit
 # code in $OUT/NAME.code.
 play() {
-    local name="$1" program="$2" disc="$DISC" csv="$OUT/$1.csv" rc=0 flags=()
+    local name="$1" program="$2" disc="$DISC" csv="$OUT/$1.csv" rc=0 flags=() module=""
     [[ "$name" != program ]] || flags=("${FLAGS[@]}")
+    [[ "$name" != program || -z "$MODULE" ]] || module="$(realpath "$MODULE")"
     rm -f "${csv:?}" "${OUT:?}/$name.log"
     if [[ "$program" == *.exe ]]; then
         disc="$(wslpath -w "$(realpath "$disc")")"
         csv="$(wslpath -w "$OUT")\\$name.csv"
+        [[ -z "$module" ]] || module="$(wslpath -w "$module")"
     fi
+    [[ -z "$module" ]] || flags+=(--recomp-module "$module")
     # Through WSL no OPENPETE_ variable reaches a Windows program by itself.
     # The helper adds the card and scratch folders, translated.
     wslenv_forward OPENPETE_VIBRATION=0 ${3:+"$3"}
@@ -122,7 +136,7 @@ PLANTED=""
 (( CONTROL )) && PLANTED="OPENPETE_LEVELWARP_TEST=2000:${ELSEWHERE[$GAME]}"
 play program "$OWN_PROGRAM" "$PLANTED"
 if [[ "$OWN_REFERENCE" == stored ]]; then
-    python3 tools/own_timing.py judge "$OUT/program.csv" "$STORED" "$OUT/program.log" "$(< "$OUT/program.code")"
+    python3 tools/own_timing.py judge "$OUT" "$STORED" "$DEMO_VBLS" "${WITH[@]}"
     python3 tools/oracle_rows.py close "$ORACLE_RUN"
     exit
 fi

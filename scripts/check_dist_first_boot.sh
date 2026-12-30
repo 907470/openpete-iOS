@@ -415,11 +415,11 @@ echo "[dist-gate] the same demo on the package's own timing..."
 # The check gives its runs a sandbox, in which the package would not find the
 # module it built; this run belongs to the scratch home of the ones above. It
 # also names the disc image, and a run of an image outside the library builds a
-# module of its own, so the library entry's is named to it.
-{ printf '#!/usr/bin/env bash\nunset OPENPETE_SANDBOX OPENPETE_CARD_DIR\nexec'; printf ' %q' "${APP[@]}" --recomp-module "$module"; printf ' "$@"\n'; } > "$WORK/own-program"
+# module of its own, so --module names it the library entry's.
+{ printf '#!/usr/bin/env bash\nunset OPENPETE_SANDBOX OPENPETE_CARD_DIR\nexec'; printf ' %q' "${APP[@]}"; printf ' "$@"\n'; } > "$WORK/own-program"
 chmod +x "$WORK/own-program"
 OPENPETE_OWN_TIMING_KEEP="$WORK/own-timing" OPENPETE_BENCH_DIR="$BENCH_DIR" OPENPETE_DISC="$DISC_ABS" \
-    scripts/check_own_timing.sh "$WORK/own-program" stored "$GAME" \
+    scripts/check_own_timing.sh --module "$module" "$WORK/own-program" stored "$GAME" \
     || { echo "[dist-gate] FAIL: on its own timing the package plays otherwise than the build it was made from" >&2; exit 2; }
 ! grep -q "first-boot module build" "$WORK/own-timing/program.log" \
     || { echo "[dist-gate] FAIL: the run on its own timing did not use the module of the first boot" >&2; exit 2; }

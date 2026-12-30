@@ -92,6 +92,13 @@ def say(part, text, ok=False, vacuous=""):
     tell(os.environ["ORACLE_RUN"], os.environ["ORACLE_ROW"], part, verdict, vacuous or ("" if ok else text))
 
 
+def sentence(text):
+    """Return TEXT when it can stand beside stored numbers as why they changed: one line of plain text of four words or more; raise Refused otherwise."""
+    if not text.isascii() or not text.isprintable() or len(re.findall(r"[A-Za-z]{2,}", text)) < 4:
+        raise Refused(f"the cause {text!r} is no sentence: say in one line what moved the numbers")
+    return text.strip()
+
+
 def ran(folder, row, code, log):
     """Tell how the gate of ROW ended: 64 is a row that was not run, for the reason in LOG; any other CODE has to be that of its verdict file."""
     if code == 64:

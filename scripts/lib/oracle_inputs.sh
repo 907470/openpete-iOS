@@ -39,7 +39,7 @@ op_oracle_environment() {
                 echo "[psx-oracle] WARNING: $k=${!k} from the environment; allowed: $reason"
                 ALLOWED+=("$k=${!k}: $reason") ;;
             OPENPETE_ORACLE_*|OPENPETE_BIN|OPENPETE_DISC|OPENPETE_BIOS|OPENPETE_SANDBOX*|OPENPETE_CARD_DIR|OPENPETE_CARD_GUARD|\
-            OPENPETE_BACKGROUND|OPENPETE_VIBRATION|OPENPETE_HARNESS_*|OPENPETE_TSAN_*|OPENPETE_THREAD_ROLE_*) ;;
+            OPENPETE_BACKGROUND|OPENPETE_VIBRATION|OPENPETE_OWN_TIMING_KEEP|OPENPETE_BENCH_DIR|OPENPETE_HARNESS_*|OPENPETE_TSAN_*|OPENPETE_THREAD_ROLE_*) ;;
             *) WITH+=("$k=${!k}") ;;
         esac
     done

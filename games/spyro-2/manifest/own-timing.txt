@@ -1,6 +1,6 @@
 # What the attract demo does on openpete's own timing: a digest of every thousand
 # waits for the VBLANK and one of each region. Written by
-# `python3 tools/own_timing.py write CSV FILE` and reviewed as a change; no digest
+# `python3 tools/own_timing.py write` from a run that was judged and reviewed as a change; no digest
 # is edited by hand. scripts/check_own_timing.sh plays the demo and compares.
 rows 1 1000 vblank 1573 100e47525a905dfb
 rows 1001 2000 vblank 2573 eea5dc3b557eebcc

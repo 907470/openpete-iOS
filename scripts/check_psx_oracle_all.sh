@@ -65,7 +65,7 @@ done
 (( WIN_SMOKE )) || export OPENPETE_ORACLE_REQUIRE="${OPENPETE_ORACLE_REQUIRE:-1}"
 PASSTHRU=("$@")
 JOBS="${OPENPETE_ORACLE_JOBS:-$(( WIN_SMOKE ? 2 : 3 ))}"
-[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "[psx-oracle-all] OPENPETE_ORACLE_JOBS=$JOBS is not a positive count" >&2; exit 64; }
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "[psx-oracle-all] OPENPETE_ORACLE_JOBS=$JOBS is not a positive count" >&2; exit 2; }
 
 # The rows owed are those of the committed list, and the tree has to have the same.
 ROWS="$(python3 tools/oracle_rows.py owed recipe)" || exit 2

@@ -2,6 +2,9 @@
 """tests/harness/test_own_timing.py - tools/own_timing.py over made-up runs: what it stores, and that a red run says where it begins and in which regions."""
 import contextlib
 import io
+import json
+import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -12,6 +15,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import own_timing  # noqa: E402
 
 ROWS = 2500
+ENDED = "log: said 0 error(s) and 1 warning(s)\nopenpete-exit: reason=frame-limit frames=2500 key=2508 key_kind=vbl ms=1 code=0\n"
 
 
 class Digests(unittest.TestCase):
@@ -21,18 +25,41 @@ class Digests(unittest.TestCase):
         """Write the run and store it."""
         held = tempfile.TemporaryDirectory()
         self.addCleanup(held.cleanup)
-        self.log, self.file = Path(held.name) / "run.csv", Path(held.name) / "own-timing.txt"
+        self.dir = Path(held.name)
+        self.log, self.file = self.dir / "program.csv", self.dir / "own-timing.txt"
         self.rows = [[str(i), str(i + 7), f"{i:x}", f"{i * 3:x}", f"{i * 5:x}"] for i in range(1, ROWS + 1)]
         self.head = ["frame", "vbl", "fnv1a64", "g_Spyro", "g_Pad"]
-        self.asked("write")
+        self.lay()
+        self.file.write_text("".join(f"{name} {value}\n" for name, value in own_timing.read_run(self.log).items()))
 
-    def asked(self, verb):
-        """Write the rows as a run, ask for VERB, and return the exit code and what was said."""
+    def lay(self):
+        """Write the rows as a run."""
         self.log.write_text("".join(",".join(row) + "\n" for row in [self.head, *self.rows]))
+
+    def call(self, *args):
+        """Run the command and return the exit code and what was said."""
         said = io.StringIO()
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
-            code = own_timing.main([verb, str(self.log), str(self.file)])
+            code = own_timing.main([str(a) for a in args])
         return code, said.getvalue()
+
+    def asked(self, verb):
+        """Write the rows as a run, judge it for `write`, ask for VERB, and return the exit code and what was said."""
+        self.lay()
+        if verb == "show":
+            return self.call("show", self.log, self.file)
+        self.judged()
+        return self.call("write", self.dir, self.file, "the title waits one VBLANK longer")
+
+    def judged(self, *given, code="0", log=ENDED, least=ROWS):
+        """Judge the run that lies there, which owes VBLANK LEAST, was GIVEN more, printed LOG and ended with CODE; return the verdict of its row."""
+        (self.dir / "program.code").write_text(code)
+        (self.dir / "program.log").write_text(log)
+        run = own_timing.oracle_rows.open_run({"spyro-2/own-timing": ["demo"]})
+        self.addCleanup(shutil.rmtree, run, True)
+        os.environ.update(ORACLE_RUN=str(run), ORACLE_ROW="spyro-2/own-timing")
+        self.assertEqual(self.call("judge", self.dir, self.file, least, *given)[0], 0)
+        return own_timing.oracle_rows.told(run, "spyro-2/own-timing", "demo")
 
     def test_the_same_run(self):
         """The stored run passes, and writing it again changes nothing."""
@@ -69,6 +96,48 @@ class Digests(unittest.TestCase):
         for text in ("", before + "region g_Pad 0\n", before + "rows 1 2\n", before + "more\n"):
             self.file.write_text(text)
             self.assertEqual(self.asked("show")[0], 2, text[-20:])
+
+    def test_what_may_be_stored(self):
+        """`write` takes a whole run whose sole fault are the stored digests, as it was judged, with a sentence; it refuses any other for its reason and stores nothing."""
+        cause, before = "the title waits one VBLANK longer", self.file.read_text()
+        whole = [list(row) for row in self.rows]
+        self.rows[1500][4] = "0"
+        moved = [list(row) for row in self.rows]
+        still = [[*row[:2], *(moved[999][2:] if 1000 <= n < 2000 else row[2:])] for n, row in enumerate(moved)]
+        def refused(why, rows=moved, **k):
+            """Judge ROWS and ask to store them: refused for WHY, and nothing stored."""
+            self.rows = rows
+            self.lay()
+            verdict, said = self.judged(*k.pop("given", ()), **k), self.call("write", self.dir, self.file, cause)
+            self.assertEqual((verdict[0], said[0], why in said[1], self.file.read_text()), ("FAIL", 2, True, before), (why, said))
+        refused("ended with code 3", code="3")
+        refused("wrote 1 error(s)", log=ENDED.replace("0 error", "1 error"))
+        refused("not by itself", log=ENDED.replace("frame-limit", "fault"))
+        refused("before the demo's last", least=ROWS + 100)
+        refused("before the demo's last", rows=moved[:1700], least=ROWS)
+        refused("stands still from row 1001 to 2000", rows=still)
+        refused("it was given: --no-lod", given=("--no-lod",))
+        self.rows = moved
+        self.lay()
+        self.assertEqual(self.judged()[0], "FAIL")
+        good = (self.dir / "verdict.json").read_text()
+        for name, text, why in (("verdict.json", "{}", "no verdict of a run"), ("verdict.json", good.replace("own-timing.txt", "another.txt"), "judged by"),
+                                ("program.csv", self.log.read_text().replace("2500,", "2500,1", 1), "not the verdict of the run"), ("program.log", ENDED + "x", "not the verdict of the run")):
+            kept = (self.dir / name).read_text()
+            (self.dir / name).write_text(text)
+            code, said = self.call("write", self.dir, self.file, cause)
+            self.assertEqual((code, why in said, self.file.read_text()), (2, True, before), (name, said))
+            (self.dir / name).write_text(kept)
+        for no in ("", "because", "one line and\nanother line of it"):
+            code, said = self.call("write", self.dir, self.file, no)
+            self.assertEqual((code, "is no sentence" in said, self.file.read_text()), (2, True, before), said)
+        self.assertEqual(self.call("write", self.dir, self.file, cause)[0], 0)
+        self.assertIn(f"\ncause: {cause}\n", self.file.read_text())
+        self.assertEqual(self.judged()[0], "PASS")
+        self.rows = whole
+        self.lay()
+        self.assertEqual(self.judged()[0], "FAIL")
+        self.assertEqual(json.loads((self.dir / "verdict.json").read_text())["found"], [])
 
     def test_the_stored_files(self):
         """Each game's file reaches the last VBLANK of the demo that its recipe names and holds a digest for each region of its manifest."""

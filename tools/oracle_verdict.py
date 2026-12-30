@@ -1025,7 +1025,7 @@ def judge(want, log, checks=CHECKS):
     verdict = FAIL if FAIL in levels else VACUOUS if levels else clean
     return {"schema": SCHEMA, "verdict": verdict, "exit": EXIT[verdict], "game": want["game"], "golden": want["golden"],
             "reference_id": want["reference_id"], "log": "-", "binary": want["binary"], "module": want["module_ran"], "disc": want["disc"], "with": want["with"], "records": run.records, "compared": run.compared, "golden_records": want["records"],
-            "owed": owed, "ran": ran, "unknown_causes": run.unknown, "findings": findings, "notes": run.notes, "allowed": want["allowed"]}
+            "replay": want["replay"], "owed": owed, "ran": ran, "unknown_causes": run.unknown, "findings": findings, "notes": run.notes, "allowed": want["allowed"]}
 
 
 def verdict_line(result):
@@ -1055,7 +1055,7 @@ def one_line(text):
 def unreadable(reason):
     """Return the FAIL for an input that cannot be judged."""
     return {"schema": SCHEMA, "verdict": FAIL, "exit": EXIT[FAIL], "game": "-", "golden": "-", "reference_id": "-", "log": "-", "binary": "-", "module": "-", "disc": "-", "with": [], "records": -1,
-            "compared": -1, "golden_records": -1, "owed": [], "ran": [], "unknown_causes": 0, "notes": [], "allowed": [],
+            "compared": -1, "golden_records": -1, "replay": "-", "owed": [], "ran": [], "unknown_causes": 0, "notes": [], "allowed": [],
             "findings": [{"level": FAIL, "check": "input", "text": reason, "kind": ""}]}
 
 

@@ -601,6 +601,56 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
                 got, printed, _ = self.run_gate(self.healthy(), more=f'REPLAY="{file.name}"\n')
                 self.assertEqual(got, code, printed)
 
+    def test_numbers_are_stored_from_a_judged_run_alone(self):
+        """oracle_replay.py write takes the log of a whole run of that row whose sole findings are the stored numbers, with a sentence; anything else leaves the file as it was."""
+        file, said, ran = self.dir / "replay.txt", self.dir / "said.json", self.dir / "ran.log"
+        row, cause = "ares/golden stock", "the wait loop polls the drive once more"
+        def judged(log, *args, env=None):
+            """Run the gate on LOG against the file, keep its verdict as `said` and its log as `ran`, and return (exit code, verdict)."""
+            code, _, result = self.run_gate(log, *args, more=f'REPLAY="{file}"\n', env={"OPENPETE_ORACLE_LOG": str(ran), **(env or {})})
+            said.write_text(json.dumps(result))
+            return code, result
+        def write(log=ran, name=row, result=said, why=cause):
+            """Return why `write` refused and left the file as it was, or 0 when it wrote or had nothing to change."""
+            before = file.read_text()
+            run = subprocess.run([sys.executable, ROOT / "tools/oracle_replay.py", "write", log, file, name, result, why], capture_output=True, text=True)
+            self.assertTrue(run.returncode in (0, 2) and (run.returncode == 0 or file.read_text() == before), run.stderr)
+            return run.stderr if run.returncode else 0
+        def fresh():
+            """Lay down a file whose numbers the healthy run does not say."""
+            shutil.copy(oracle_fake.replay_file(True), file)
+        fresh()
+        code, good = judged(self.healthy())
+        self.assertEqual((code, {f["check"] for f in good["findings"]}), (2, {"replay"}))
+        more = {"level": "VACUOUS", "check": "music", "kind": "", "text": "x"}
+        for other, why in (({"log": "0" * 64}, "is not the verdict of"), ({"ran": good["ran"][1:]}, "did not run: " + good["ran"][0]), ({"owed": [], "ran": []}, "did not run"),
+                           ({"findings": [*good["findings"], more]}, "more than the stored numbers, which comes first: music"), ({"with": ["--no-lod"]}, "it was given: --no-lod"),
+                           ({"allowed": ["OPENPETE_LOAD_DELAY=1: why"]}, "it was given: OPENPETE_LOAD_DELAY"), ({"replay": good["replay"].replace("stock", "clock")}, "judged by ares/golden clock"),
+                           ({"replay": f"/none:{row}"}, "of /none, not by"), ({"records": good["records"] - 1}, "records"), ({"records": 0, "golden_records": 0}, "compared 0 of 0")):
+            said.write_text(json.dumps({**good, **other}))
+            self.assertIn(why, str(write()), other)
+        said.write_text("{}")
+        self.assertIn("is no verdict of the gate", str(write()))
+        said.write_text(json.dumps(good))
+        self.assertIn("No such file", str(write(result=self.dir / "none.json")))
+        self.assertIn("judged by", str(write(name="ares/golden clock")))
+        for why in ("", "because", "one line and\nanother line of it"):
+            self.assertIn("is no sentence", str(write(why=why)))
+        self.assertEqual(write(), 0)
+        self.assertIn(f"[{row}]\ncause: {cause}\n", file.read_text())
+        self.assertEqual(judged(self.healthy())[0], 0)
+        stored = file.read_text()
+        self.assertEqual((write(why="a sentence for no change at all"), file.read_text()), (0, stored))
+        # Real verdicts: a run cut short, one with a fault beside the numbers, one that was given a flag.
+        for log, args, why in ((self.healthy(reached=9), ("--truncate", "9"), "before the golden did"), (self.healthy(), ("--", "--no-lod"), "it was given: --no-lod"),
+                               (self.healthy().replace("said 0 error(s)", "said 1 error(s)"), (), "more than the stored numbers")):
+            fresh()
+            self.assertNotEqual(judged(log, *args)[0], 0)
+            self.assertIn(why, str(write()), args)
+        # A run ahead names its depth in its row, and every record is compared on request.
+        self.assertEqual(judged(self.healthy("runahead"), "--", "--runahead", "2", env={"PSXTRACE_KEEP_GOING": "1"})[0], 2)
+        self.assertEqual(write(name=f"{row} runahead 2"), 0)
+
     def test_the_scratch_card_can_be_written(self):
         """A read-only fixture is copied to a card the game can save on; the fixture itself stays as it was."""
         self.golden_of("spyro-2")
@@ -995,7 +1045,7 @@ class Callers(unittest.TestCase):
         self.assertEqual(len(call), 1)
         self.assertRegex(text, r'(?m)^oracle_env="\$\(scripts/lib/oracle_plain\.sh --env "\$GAME" "\$TRACE_ABS"\)" && \[\[ -n "\$oracle_env" \]\] \\\n    \|\| \{[^\n]*exit 2; \}\n'
                                r'mapfile -t oracle_env <<< "\$oracle_env"\nenv "\$\{oracle_env\[@\]\}" "\$\{APP\[@\]\}" --headless --input-lock 1 ')
-        own = re.findall(r'^    scripts/check_own_timing\.sh "\$WORK/own-program" stored "\$GAME" \\\n    \|\| \{ echo [^\n]*exit 2; \}$', text, re.M)
+        own = re.findall(r'^    scripts/check_own_timing\.sh --module "\$module" "\$WORK/own-program" stored "\$GAME" \\\n    \|\| \{ echo [^\n]*exit 2; \}$', text, re.M)
         self.assertEqual(len(own), 1)
         # A pad that is connected to the machine is none of the game's.
         for run in (text, (ROOT / "scripts/check_own_timing.sh").read_text()):
