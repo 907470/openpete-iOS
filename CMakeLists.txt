@@ -542,16 +542,21 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
 
     # Materials under the texture filter: a painted colour over transparent
     # texels draws as with the filter off (mat-fx-solid, sixteen headless
-    # runs), and base and a shading written by hand equal the engine's under
+    # runs), a moby shadow's material gets the shadow of the player's setting
+    # (mat-fx-shadow, ten), and base and a shading written by hand equal the engine's under
     # the fog and under the filter (mat-fx-fog, nine runs per game). A change
     # to the filter or to core/mods/mod_mat_link.c runs `ctest -L mod-filter`.
-    # One case alone, four runs of the attract demo, stays in "mods".
+    # Two cases stay in "mods": four runs of the attract demo, and the ten of
+    # the shadow.
     add_test(NAME material_solid_spyro2
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh)
     add_test(NAME material_solid_quick_spyro2
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh
                      --case model-add)
-    set_tests_properties(material_solid_quick_spyro2 PROPERTIES
+    add_test(NAME material_shadow_spyro2
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh
+                     --case shadow)
+    set_tests_properties(material_solid_quick_spyro2 material_shadow_spyro2 PROPERTIES
         LABELS "mods"
         RESOURCE_LOCK openpete_game
         TIMEOUT 1800
@@ -677,7 +682,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    # Sixteen runs of three to four minutes each on a loaded machine.
+    # 26 runs, sixteen of them three to four minutes each on a loaded machine.
     set_tests_properties(material_solid_spyro2 PROPERTIES TIMEOUT 7200)
     # Up to 26 runs, the ones with the retained cache on the software device the
     # slowest.
