@@ -216,12 +216,9 @@ if (( ! WIN_SMOKE )); then
     echo
     echo "[psx-oracle-all] not run by this script:"
     for g in "${GAMES[@]}"; do
-        list="games/$g/soak-sessions.txt"
+        list="games/$g/bk2/soak/sessions.txt"
         [[ -f "$list" ]] || continue
-        held=("tests/golden/$g/soak"/*/trace.bin)
-        [[ -f "${held[0]}" ]] || held=()
-        echo "  $g soak sessions: ${#held[@]} recorded here, $(grep -cvE '^(#|$)' "$list") listed (tests/harness/soak_oracle.sh check --game $g --all)," \
-             "$(find "games/$g/manifest/tolerated/soak" -name '*.toml' 2>/dev/null | wc -l) known to differ"
+        echo "  $g play sessions: $(grep -cvE '^(#|$)' "$list") listed (tests/harness/soak_oracle.sh check --game $g --all)"
     done
     echo "  runahead, windowed, re-extract, RAM guard, VBL hold and load-window rows (ctest -L oracle)"
     echo "  the cards the games leave (ctest -L card), loop trace (ctest -L loop-trace), drive head (ctest -L cd), cutscene audio (ctest -R cutscene_audio)"

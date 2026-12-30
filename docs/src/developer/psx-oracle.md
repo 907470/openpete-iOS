@@ -687,12 +687,7 @@ at the first call of each main-loop iteration, record every sidecar
 (Spyro 2 without the raw-register floor: its own code never touches the
 controller's registers), skip libcd's own `VSync(-1)` polls, and boot
 with `--no-card` on both sides; every PC comes from the game's `psyq.toml`.
-`games/<game>/oracle-card.conf` is the card-present recipe of Spyro 2 and
-3: the same recorders with the fork's formatted card in slot 1 and slot 2
-empty, the card exported to `tests/golden/<game>/card-v6-blank.mcd`;
-`tests/harness/check_psx_oracle.sh --game <game> --recipe
-games/<game>/oracle-card.conf` runs openpete on a scratch copy of it. A
-recipe whose fixture is derived defines `card1_fixture_make DST`
+A recipe whose fixture is derived defines `card1_fixture_make DST`
 (`games/spyro-2/reference-ares/oracle-card-full-save.conf`:
 `tests/harness/make_full_card.py`), and the gate
 writes a missing fixture with it before a capture or a run. Without
@@ -1312,8 +1307,7 @@ Of the drive's commands, those libcd sends are answered from their rows, and the
 replay's line `library queries` counts the rows no query met. Three are the
 boot's. For Spyro 2 and 3 there is one more for each Pause libcd sends inside a
 `CdRead` because the drive is still reading: openpete answers the `CdRead` as one
-call. One recording has such a Pause, a soak session of Spyro 2 in which a load
-begins while the music streams; it reads four.
+call. No recording of today has such a Pause: every one reads three.
 `tests/harness/test_load_regions.py` (ctest `psx_oracle_load_regions`) flips one
 bit of the golden in each of the 15 regions a load fills, at a record inside a
 load, and requires the gate to fail at that record and region.
@@ -1436,9 +1430,8 @@ The drive's position, status and responses have no such count.
 `cdrom: controller streams` counts the CdlReadS whose first sector was compared
 with the reference's last CdlSetloc before it; another sector fails the schedule
 with the record and both, and so does a CdlReadS the reference did not send. A
-recording can end between a stream's CdlSetfilter and its CdlReadS, as that of
-Spyro 3's soak session `frozen_altars-s2` does. The CdlReadS that follows is
-right when every recorded command is used, the last two are a CdlSetloc and a
+recording can end between a stream's CdlSetfilter and its CdlReadS. The CdlReadS
+that follows is right when every recorded command is used, the last two are a CdlSetloc and a
 CdlSetfilter, and it starts at that sector with that file and channel; one such
 is let pass, and a line of its own says so.
 
@@ -1491,8 +1484,7 @@ does not say which of the two is right.
 A golden with known differences has one list per row of the gate, in
 `games/<game>/manifest/tolerated/`: `<golden>.toml` for the stock row,
 `<golden>-clock.toml` for its clock row, `<reference>-<golden>.toml` for a
-golden of a reference this checkout builds, `soak/<level>-s<seed>.toml` for a
-soak session. A row without a list tolerates nothing, a region its manifest
+golden of a reference this checkout builds. A row without a list tolerates nothing, a region its manifest
 declares neutral or transient included.
 
 A list holds every record that differs, with the values of both sides:
@@ -1517,11 +1509,7 @@ stops a run at the first row the list does not hold.
 `tools/oracle_verdict.py` compares the whole run with the list, in both
 directions: a row more, a row less, another value at a listed record, a
 cause without its sentence and another golden all fail. A run cut short owes
-the rows it reached. A soak recording that ends inside a disc read differs from
-that record on, and every run stops there: such a run owes the rows before the
-record and its unmade calls, and its list is written with `rewrite --cut RECORD`.
-What it did not reach any more, register accesses among it, is held by the
-numbers of its replay. The gate finds the list by the golden's name;
+the rows it reached. The gate finds the list by the golden's name;
 `--tolerated FILE` names another, `--tolerated strict` none.
 
 A list is written by one command from a complete run's log, never by hand:

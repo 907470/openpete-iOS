@@ -1032,10 +1032,8 @@ class Callers(unittest.TestCase):
                 path.write_text(json.dumps(result))
                 why, vac = soak_oracle_row.gate_reasons(path, result["exit"], False)
                 self.assertTrue(why or vac, name)
-                verdict = soak_oracle_row.judge(why, vac, False)
-                self.assertIn(verdict, ("FAIL", "VACUOUS"), name)
-                if {f["kind"] for f in result["findings"]} - {"stopped", "divergence"}:
-                    self.assertNotEqual(soak_oracle_row.gate_reasons(path, result["exit"], True), ([], []), name)
+                self.assertIn(soak_oracle_row.judge(why, vac), ("FAIL", "VACUOUS"), name)
+                self.assertNotEqual(soak_oracle_row.gate_reasons(path, result["exit"], True), ([], []), name)
             for text in (None, "", "{}", '{"verdict": "PASS"}'):
                 path.unlink(missing_ok=True)
                 if text is not None:

@@ -35,7 +35,7 @@
 # in a recipe makes its row the clock row (OPENPETE_ORACLE_CLOCK below), and
 # LOAD_WINDOWS=1 beside it lets a region differ inside the golden's load windows.
 # --recipe PATH sources another recipe of the game in place of its
-# oracle.conf (games/spyro-3/oracle-card.conf: the card-present golden),
+# oracle.conf (games/spyro-3/reference-ares/oracle-card.conf: with a card),
 # and the capture it names uses the same recipe. A recipe that sets
 # CARD1_FIXTURE (the slot 1 card image its capture exported) runs openpete
 # with a scratch copy of that image as --card1, so the fixture itself is
@@ -273,7 +273,7 @@ CONF="${RECIPE:-games/$GAME/oracle.conf}"
 [[ -f "$CONF" ]] || wrong "no recipe: $CONF"
 CAPTURE_RECIPE=()
 [[ -n "$RECIPE" ]] && CAPTURE_RECIPE=(--recipe "$RECIPE")
-GOLDEN=""; REPLAY=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; EXIT_LIMIT=120; REFERENCE=earlier; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
+GOLDEN=""; REPLAY=""; ENDS_THERE=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; EXIT_LIMIT=120; REFERENCE=earlier; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
@@ -663,7 +663,7 @@ if [[ "$REFERENCE" != earlier ]]; then
 else
     _replay="$(python3 tools/oracle_goldens.py name "$GAME" "$TRACE")"
 fi
-_replay="${REPLAY:-games/$GAME/manifest/replay.txt}:${_replay#"$GAME"/} $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)"
+_replay="${REPLAY:-games/$GAME/manifest/replay.txt}:${_replay#"$GAME"/} $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)${ENDS_THERE:+ $TRUNCATE}"
 # The records a short run consumes: openpete's VBLANK count and the golden's
 # stamps differ by one number over the whole golden, the recipe's VBL_OFFSET.
 _reach=0

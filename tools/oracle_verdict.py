@@ -405,15 +405,18 @@ def check_clock(run):
 
 
 def check_replay(run):
-    """What openpete says about replaying the golden is what is stored for it: every line, once, with the same numbers."""
+    """What openpete says about replaying the golden is what is stored for it: every line, once, with the same numbers.
+
+    A run that always ends at the same VBLANK owes a row of its own, named by it, and is held to the numbers it ends with too."""
     path, _, row = run.want["replay"].rpartition(":")
+    short = run.want["truncate"] > 0 and not run.complete and not row.endswith(f" {run.want['truncate']}")
     try:
         stored, seen = replay.read_file(path).get(row), replay.read_log(run.log)
     except (OSError, replay.Malformed) as e:
         return [fail(f"replay: {e}")]
     if not stored:
         return [fail(f"replay: {path} holds nothing for {row}; tools/oracle_replay.py writes it from a run that was looked at")]
-    found = replay.differences(stored, seen, short=run.want["truncate"] > 0 and not run.complete, gte=run.want["gte"])
+    found = replay.differences(stored, seen, short=short, gte=run.want["gte"])
     run.note(f"replay: {len(seen)} lines, {len(found)} other than stored for {row}")
     return [fail("replay: " + text) for text in found[:12]]
 

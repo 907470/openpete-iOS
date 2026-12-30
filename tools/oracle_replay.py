@@ -20,6 +20,9 @@ and says each `ended` line once with numbers of its own.
   oracle_replay.py show LOG FILE ROW     what differs from the stored block
   oracle_replay.py write LOG FILE ROW    store the block of a full run,
                                          reviewed as a change like any other
+
+ROW is "GOLDEN TIMING", and "GOLDEN TIMING VBLS" for a run that is always ended at
+that VBLANK count: a run ended there is held to the `ended` lines too.
 """
 import hashlib
 import re
@@ -144,9 +147,10 @@ def main():
     try:
         text = Path(log).read_text(errors="replace")
         rows, seen = read_file(path), read_log(text)
-        # A session may stop at a divergence past its cut, at the same record each time.
-        if not re.search(r"^openpete-exit: reason=psxtrace-(eof|divergence)", text, re.M):
-            raise Malformed("the run ended neither at the golden's end nor at a divergence")
+        # A run to the golden's end, or one ended at the VBLANK count its row is named by.
+        limit = re.fullmatch(r".* (?:stock|clock) ([1-9]\d*)", row)
+        if not re.search(r"^openpete-exit: reason=" + ("frame-limit" if limit else "psxtrace-eof") + r"\b", text, re.M):
+            raise Malformed("the run ended " + (f"otherwise than at VBLANK {limit[1]}" if limit else "before the golden did"))
     except (OSError, Malformed) as e:
         print(f"oracle_replay: {e}", file=sys.stderr)
         return 2
