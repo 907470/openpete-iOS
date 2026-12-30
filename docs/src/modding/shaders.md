@@ -479,6 +479,15 @@ are unchanged and the engine picks the include from the draw path. The
 occlusion verdict is applied before `op_material` runs. Shadows blend
 subtractively, so a brighter tint darkens the ground more.
 
+With `--shadow-quality high` the shadow is a smooth circle instead of the
+game's sprite. `base` is then the circle's colour, with alpha 0 outside it, so
+a material that tints or scales `base` follows the circle with no change.
+Three kinds of material keep the sprite: one that reads it itself, a prebuilt
+shader from an SDK older than the setting, until it is built again, and one
+that computes its own shape from `op_uv()`. The circle has no texels, so a
+texture filter leaves it alone. A mod that replaces the sprite's picture in
+VRAM shows with `classic` only.
+
 `mods/channel-gallery` registers one highlight shader once per channel
 with a different selector each time, toggled live; it shows what each
 selector claims. It loads on all three games from one source; each row's

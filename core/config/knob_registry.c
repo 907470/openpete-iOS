@@ -1785,17 +1785,18 @@ static const knob_desc_t g_builtin[] = {
           "that is on). Native renderer only." },
 
     { "shadow_quality", "Shadow quality", "Display", "--shadow-quality", NULL,
-      "classic = Spyro's shadow as on the PSX, a few flat triangles with "
-      "corners; high = the same shape with its corners rounded and no edges "
-      "inside, about as dark.",
+      "classic = the shadows as on the PSX, with corners under Spyro and rings "
+      "under the other characters; high = the same shapes smooth: Spyro's with "
+      "its corners rounded, the others' a circle, about as large and as dark.",
       KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_shadowq_names), 0, 0,
       shadowq_get, shadowq_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .opt_num = shadowq_opt,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
       .def_str = "classic",
       .help_arg = "MODE", .help_order = 327,
-      .help_text = "the shadow under Spyro: {def} (default = the PSX shape) | high (the\n"
-          "same shape, smooth). Native renderer only." },
+      .help_text = "shadows on the ground: {def} (default = the PSX shapes) | high\n"
+          "(smooth: Spyro's with its corners rounded, a circle under the\n"
+          "other characters). Native renderer only." },
 
     { "lod", "LOD", "Display", "--lod", NULL,
       "classic = authentic PSX detail bands; extended = full detail at any "

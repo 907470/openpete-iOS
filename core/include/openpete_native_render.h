@@ -751,18 +751,18 @@ void openpete_native_set_vertex_precision(int integer_snap);
  * @return 1 for the integer grid, 0 for sub-pixel. */
 int openpete_native_get_vertex_precision(void);
 
-/** @brief Choose the shape of the player's shadow: the game's fan, or the fan with a smooth outline.
+/** @brief Choose the shape of the shadows on the ground: the game's own, or a smooth fan and circle.
  *
  * Stores a wanted value from any thread; the feeds take it at the next
  * openpete_native_producer_knobs_latch. Logs the new setting. Renderer state only.
- * @param high Non-zero for the smooth outline, zero for the game's fan. */
+ * @param high Non-zero for the smooth shapes, zero for the game's. */
 void openpete_native_set_shadow_quality(int high);
 
 /** @brief Return the shadow quality the next latch applies, for the settings rows and the settings save.
- * @return 1 for the smooth outline, 0 for the game's fan. */
+ * @return 1 for the smooth shapes, 0 for the game's. */
 int openpete_native_get_shadow_quality(void);
 
-/** @brief Return whether the feeds draw the smooth outline, as latched on the sim thread.
+/** @brief Return whether the feeds draw the smooth shadows, as latched on the sim thread.
  * @return 1 when they do, else 0. */
 int openpete_native_shadow_quality_high(void) OP_REQUIRES_SHARED(sim);
 

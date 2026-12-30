@@ -506,3 +506,5 @@ sunrise-spring-material@bilinear|2473|2||2473|--skip-to-level sunrise_spring --t
 # @high: the row under --shadow-quality high. icy-peak-half-on-ice: the player's
 # shadow across the edge between opaque ground and see-through ice.
 icy-peak-half-on-ice@high|1729|2||1729|--skip-to-level icy_peak --player-pose 68219,99233,9948 --shadow-quality high
+# Eight mobys' shadows as circles, near and far.
+enchanted-towers-intro-dialogue@high|1741|50||1741|--shadow-quality high

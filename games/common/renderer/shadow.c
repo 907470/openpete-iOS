@@ -410,16 +410,18 @@ void shadow_project(const int R[3][3], const double TR[3], double ofx, double of
  * R'·(-sinA, cosA, 0). Each product is shadow_mvmva_ir. The sine of index i
  * is the halfword at game_layout.sin_table + i*8, its cosine 0x80 bytes on.
  *
- * game_layout.shadow.matrix_fold_a selects the idxB block's handwritten
- * variant: it discards the new column-1 X term and instead adds idxA*8 into
+ * `fold` selects the idxB block's handwritten variant of a game whose layout
+ * sets shadow.matrix_fold_a. It is not a rotation and stretches the quad by up
+ * to an eighth: it discards the new column-1 X term and instead adds idxA*8 into
  * the R11/R12 word, so R12 becomes 0 (or the carry of that addition) and R11
  * is biased before the idxA rotation reads it.
  * @param cpu The guest CPU state; supplies the sine table.
  * @param C The camera matrix, Q12.
  * @param idxA The A index, bits 22..27 of the ground word.
  * @param idxB The B index, bits 16..21 of the ground word.
+ * @param fold 1 for the handwritten variant, 0 for the rotation.
  * @param Rp Receives R'. */
-static void assemble_matrix(CPUState* cpu, const int C[3][3], int idxA, int idxB, int Rp[3][3]) {
+static void assemble_matrix(CPUState* cpu, const int C[3][3], int idxA, int idxB, int fold, int Rp[3][3]) {
     const uint32_t sinb = game_layout.sin_table;
     memcpy(Rp, C, sizeof(int)*9);
     if (idxB != 0) {
@@ -429,7 +431,7 @@ static void assemble_matrix(CPUState* cpu, const int C[3][3], int idxA, int idxB
         shadow_mvmva_ir(Rp, 0,  cosB, sinB, P);     /* C·(0, cosB, sinB) */
         shadow_mvmva_ir(Rp, 0, -sinB, cosB, Q);     /* C·(0, -sinB, cosB) */
         int n[3][3];
-        if (game_layout.shadow.matrix_fold_a) {
+        if (fold) {
             int packed11 = (Rp[0][0] & 0xFFFF) + (idxA << 3);
             n[0][0]=shadow_s16(packed11 & 0xFFFF); n[0][1]=shadow_s16((packed11>>16)&0xFFFF);
         } else {
@@ -527,6 +529,19 @@ float shadow_slot_koff(int slot) {
 }
 
 #define MOBY_SHADOW_SKIP (-2)
+/* In place of the slot: a triangle of a shadow drawn as a circle. */
+#define MOBY_SHADOW_CIRCLE (-3)
+/* How far a circle's corners reach, in the game's corner distances, on the ground
+ * and in texels: the triangles hold the whole circle (shadow_circle.glsl,
+ * OP_CIRCLE_REACH), and a texel lies where the sprite's does. */
+#define SHADOW_CIRCLE_REACH 1.03
+
+/** @brief The slot key of a circle's triangle: below 0, and naming the anchor's texel (shadow_circle.glsl).
+ * @param u The anchor's texel column in its page, 0 to 255.
+ * @param v Its row, 0 to 255.
+ * @return The key. */
+static float shadow_circle_mark(int u, int v) { return -(float)(1 + u + 256 * v); }
+
 /** @brief The ordering-table slot of one moby shadow triangle (anchor, p1, p2).
  *
  * The key is (SZ1 + SZ2) * 3/2 + SZA on the GTE's integer SZ (each sum's
@@ -794,7 +809,8 @@ static int shadow_entry_world(CPUState* cpu, const ngte_view* v, uint32_t mob,
 /* One walk's invariants: the projection view, the camera in world/4 units
  * (fractional for the drawn geometry, the game's floored camera/4 for the
  * integer evaluation), the GTE's H, the FT3 material the fans share, the
- * screen-test mode, and whether the walk runs for a sub-tick present. */
+ * screen-test mode, whether the walk runs for a sub-tick present, and whether
+ * the shadows are drawn as circles in place of the sprite. */
 typedef struct {
     const ngte_view* v;
     int C[3][3];
@@ -806,6 +822,7 @@ typedef struct {
     shadow_wide_census* cs;
     int game_only;
     int subtick;
+    int circle;
 } shadow_walk;
 
 /* One admitted list record: the projected ground anchor, the four diamond
@@ -934,7 +951,8 @@ static int shadow_record_verdict(CPUState* cpu, const shadow_walk* w, const shad
     if (mac[2] - 0x1000 >= 0) return SHADOW_REJ_Z;
 
     int Rp[3][3];
-    assemble_matrix(cpu, w->C, (int)((sd >> 22) & 0x3F), (int)((sd >> 16) & 0x3F), Rp);
+    assemble_matrix(cpu, w->C, (int)((sd >> 22) & 0x3F), (int)((sd >> 16) & 0x3F),
+                    game_layout.shadow.matrix_fold_a, Rp);
     const uint32_t radius = rec->size << game_layout.shadow.size_shl;
     const int rlo = shadow_s16((int)(radius & 0xFFFF)), rhi = shadow_s16((int)((radius >> 16) & 0xFFFF));
     const int nlo = shadow_s16(-rlo);
@@ -976,13 +994,33 @@ static double shadow_record_radius(CPUState* cpu, const shadow_walk* w, const sh
     return r;
 }
 
+/** @brief Moves a projected corner away from the anchor to SHADOW_CIRCLE_REACH times its distance.
+ *
+ * The step is taken in view space through the corner as it was projected, the
+ * GTE's divide cap and screen bound included, so every point of the triangle
+ * inside the old corner stays where it was on the screen. A corner that would
+ * pass the eye plane stays.
+ * @param a The projected anchor.
+ * @param c The projected corner; moved. */
+static void shadow_corner_reach(const shadow_pt* a, shadow_pt* c) {
+    const double t = SHADOW_CIRCLE_REACH;
+    const double z = a->sz + t * ((double)c->sz - a->sz);
+    if (z < 1.0) return;
+    const double x = a->sx * (double)a->sz, y = a->sy * (double)a->sz;
+    c->sx = (float)((x + t * (c->sx * (double)c->sz - x)) / z);
+    c->sy = (float)((y + t * (c->sy * (double)c->sz - y)) / z);
+    c->sz = (float)z;
+}
+
 /** @brief Projects one list record's shadow in float: the ground anchor, its view-space Z and the four corners.
  *
  * The corners are V0 = (0, 0, r), V1 = (r, 0, 0), V2 = (0, 0, -r),
  * V3 = (-r, 0, 0) through the oriented-quad matrix from the ground word's two
  * angle indices; r is shadow_record_radius shifted by shadow.size_shl. The
  * size word is a byte, so the high half the game loads as V1's second
- * component is zero.
+ * component is zero. A circle's corners take the rotation in every game, so
+ * they lie at one distance from the anchor, and then reach further
+ * (shadow_corner_reach).
  * @param cpu The guest CPU state, read only.
  * @param w The walk; supplies the fractional camera.
  * @param rec The list record.
@@ -998,13 +1036,25 @@ static void shadow_record_project(CPUState* cpu, const shadow_walk* w, const sha
     const double ZERO[3] = {0, 0, 0};
     shadow_project(w->C, ZERO, ofx, ofy, w->v, vx, vy, vz, &f->anchor);
     int Rp[3][3];
-    assemble_matrix(cpu, w->C, (int)((ep->sd >> 22) & 0x3F), (int)((ep->sd >> 16) & 0x3F), Rp);
+    assemble_matrix(cpu, w->C, (int)((ep->sd >> 22) & 0x3F), (int)((ep->sd >> 16) & 0x3F),
+                    game_layout.shadow.matrix_fold_a && !w->circle, Rp);
     const double r = shadow_record_radius(cpu, w, rec) * (double)(1 << game_layout.shadow.size_shl);
     shadow_project(Rp, TR, ofx, ofy, w->v,  0.0, 0.0,  r,   &f->c[0]);
     shadow_project(Rp, TR, ofx, ofy, w->v,  r,   0.0,  0.0, &f->c[1]);
     shadow_project(Rp, TR, ofx, ofy, w->v,  0.0, 0.0, -r,   &f->c[2]);
     shadow_project(Rp, TR, ofx, ofy, w->v, -r,   0.0,  0.0, &f->c[3]);
+    for (int k = 0; w->circle && k < 4; k++) shadow_corner_reach(&f->anchor, &f->c[k]);
     f->trz = TR[2];
+}
+
+/** @brief Marks a shadow's four triangles as a circle's, or leaves them when the game inserts none of them.
+ *
+ * A circle is drawn whole or not at all.
+ * @param slot The four slots. */
+static void shadow_slots_circle(int slot[4]) {
+    int any = 0;
+    for (int k = 0; k < 4; k++) any |= slot[k] != MOBY_SHADOW_SKIP;
+    for (int k = 0; any && k < 4; k++) slot[k] = MOBY_SHADOW_CIRCLE;
 }
 
 /** @brief Admits one list record by the game's integer verdict and projects its drawn shadow in float.
@@ -1033,6 +1083,7 @@ static int shadow_record_admit(CPUState* cpu, const shadow_walk* w, const shadow
     if (moby_native_late_shadow_deferred(mob)) return 0;
     shadow_record_project(cpu, w, rec, &ep, f);
     memcpy(f->slot, ip.slot, sizeof f->slot);
+    if (w->circle) shadow_slots_circle(f->slot);
     moby_native_late_shadow_trace(mob, 0);
     return 1;
 }
@@ -1079,8 +1130,12 @@ static void shadow_moby_build(CPUState* cpu, shadow_wide_census* cs, int game_on
     const uint32_t desc = game_layout.shadow.desc;
     if (!desc || !s_list_base) return;
     ngte_view view; ngte_view_build(cpu, &view);   /* one projection view per walk */
-    shadow_walk w = { .cs = cs, .game_only = game_only, .subtick = !cs && !game_only };
+    shadow_walk w = { .cs = cs, .game_only = game_only, .subtick = !cs && !game_only,
+                      .circle = !game_only && openpete_native_shadow_quality_high() };
     shadow_walk_init(cpu, desc, &view, &w);
+    /* The circle's stage counts on corners 31 texels right of and below the anchor
+     * (shadow_circle.glsl); a descriptor that names others keeps its sprite. */
+    w.circle = w.circle && w.u[1] - w.u[0] == 31 && w.vt[1] == w.vt[0];
     /* Hand the depth-aware decal the camera-reconstruction params so the TEXTURED
      * moby-shadow decal (shadow_decal_tex.frag) can reject wall/steep/raised
      * terrain per pixel. Set here (not only in a player-shadow feeder) so moby
@@ -1717,7 +1772,8 @@ void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
  *
  * Each shadow is four textured FT3 fan triangles, blended by the tpage's ABR,
  * under the moby-shadow scene tag. A triangle the game does not insert
- * (MOBY_SHADOW_SKIP) is not fed. Depth is the world/4 MAC3 scaled by 4,
+ * (MOBY_SHADOW_SKIP) is not fed. A circle's triangles keep their fractional corners
+ * under the integer vertex snap. Depth is the world/4 MAC3 scaled by 4,
  * biased by shadow_bias_moby; pvz is unbiased. Nothing is fed, and the scene
  * frame is not begun, when the walk yields no triangle.
  * @param cpu The guest CPU state.
@@ -1729,24 +1785,29 @@ static void shadow_moby_feed_native(CPUState* cpu, shadow_wide_census* cs) OP_RE
     render_material_level_push(cpu);
     openpete_native_scene_begin_frame(openpete_frame);
     openpete_native_scene_set_tag(OPENPETE_TAG_SHADOW(OPENPETE_TAG_SHADOW_MOBY, 0));
+    openpete_native_scene_set_presnap(openpete_native_shadow_quality_high());
     for (int i = 0; i < s_mosh_n; i++) {
         moshtri* m = &s_mosh[i];
         if (m->slot == MOBY_SHADOW_SKIP) continue;
         openpete_scene_tri st = {0};
         float bias = shadow_bias_moby();
+        const float reach = m->slot == MOBY_SHADOW_CIRCLE ? (float)SHADOW_CIRCLE_REACH : 1.0f;
         for (int k = 0; k < 3; k++) {
             st.v[k].sx = m->sx[k]; st.v[k].sy = m->sy[k];
             st.v[k].z  = shadow_depth(m->sz[k], 4.0f, bias);  /* world/4 MAC3 -> full-world */
             st.v[k].pvz = shadow_depth(m->sz[k], 4.0f, 1.0f); /* true (unbiased) view-Z */
-            st.v[k].u = (float)m->u[k]; st.v[k].v = (float)m->v[k];
+            st.v[k].u = (float)m->u[0] + (float)(m->u[k] - m->u[0]) * reach;
+            st.v[k].v = (float)m->v[0] + (float)(m->v[k] - m->v[0]) * reach;
             st.v[k].rgba = (m->rgb & 0xFFFFFFu) | 0xFF000000u;
         }
         st.textured = 1; st.tpage_x = m->tpx; st.tpage_y = m->tpy;
         st.clut_x = m->clx; st.clut_y = m->cly; st.bpp = m->bpp; st.blend = m->blend;
-        st.koff = shadow_slot_koff(m->slot);           /* the fan triangle's ordering-table slot; the decal does not read it */
+        /* the fan triangle's ordering-table slot, which nothing reads, or the circle's mark */
+        st.koff = m->slot == MOBY_SHADOW_CIRCLE ? shadow_circle_mark(m->u[0], m->v[0]) : shadow_slot_koff(m->slot);
         openpete_scene_tri_bound_box(&st);             /* every fan triangle has the sprite's three corners */
         openpete_native_scene_add_tri(&st, OPENPETE_SCENE_SHADOW, 0);
     }
+    openpete_native_scene_set_presnap(0);
     openpete_native_scene_set_tag(0);
 }
 

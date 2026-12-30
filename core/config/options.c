@@ -1053,7 +1053,7 @@ void openpete_options_init(openpete_options_t* opts) {
     opts->psycross_native_raster = 0;  /* reference renders on the window-derived square-pixel grid */
     opts->texture_mapping = OPENPETE_TEXTURE_MAPPING_PERSPECTIVE;  /* --texture-mapping affine for the PSX texture swim */
     opts->texture_filter  = OPENPETE_TEXTURE_FILTER_NEAREST;  /* --texture-filter bilinear blends the four texels around a fragment */
-    opts->shadow_quality  = OPENPETE_SHADOW_QUALITY_CLASSIC;  /* --shadow-quality high rounds the fan's corners off */
+    opts->shadow_quality  = OPENPETE_SHADOW_QUALITY_CLASSIC;  /* --shadow-quality high draws the shadows smooth */
     /* Retained-terrain GPU cache (default on) and the resident disc image
      * (default auto); -1 = unset until resolve_env_spellings applies the env
      * spelling (OPENPETE_TERRAIN_CACHE, OPENPETE_DISC_CACHE) or the default. */

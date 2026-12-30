@@ -44,6 +44,7 @@
 
 #include "psx_key_contest.glsl"
 #include "depth_slope.glsl"
+#include "shadow_circle.glsl"
 
 layout(set = 0, binding = 0) uniform sampler2D  op_opaque_depth; /* terrain-opaque pre-pass */
 
@@ -97,7 +98,7 @@ vec2 op_run_uv_ = vUV;
 #define OP_RUN_UV_ vUV
 #endif
 layout(location = 1) in vec4 vColor;
-layout(location = 2) flat in float op_vkoff;   /* the fan triangle's slot key */
+layout(location = 2) flat in float op_vkoff;   /* the fan triangle's slot key; below 0 = a circle */
 
 /* Texel coords within the texture page; in a filter run the run's texel. */
 vec2 op_uv() { return OP_RUN_UV_; }
@@ -157,12 +158,14 @@ uint op_decal_word(int u, int v)
 #define OP_HI_ 1.0
 #endif
 
-/* The stock shadow colour: sprite texel * vertexColour / 128. Alpha 0 is
+/* The stock shadow colour: sprite texel * vertexColour / 128, or under the high
+ * shadow quality the smooth circle's colour in the texel's place. Alpha 0 is
  * the transparent sentinel; main() discards it, otherwise the whole fan
  * quad would paint. */
 vec4 op_decal_shade()
 {
-    vec4 c = op_decode555(op_decal_word(int(OP_RUN_UV_.x), int(OP_RUN_UV_.y)));
+    vec4 c = op_circle_on(op_vkoff) ? op_circle_texel(vUV, op_vkoff)
+                                    : op_decode555(op_decal_word(int(OP_RUN_UV_.x), int(OP_RUN_UV_.y)));
     if (c.a == 0.0) return c;
     return vec4(clamp(c.rgb * vColor.rgb * (255.0 / 128.0), 0.0, OP_HI_), c.a);
 }
@@ -298,7 +301,7 @@ vec3 op_band_own_ = vec3(1.0), op_band_next_ = vec3(1.0);
 #define OP_FORM_SHARE_ 1
 #include "psx_tap_form.glsl"
 #include "psx_filter_counts_n.glsl"
-#define OP_FS_ON true
+#define OP_FS_ON (!op_circle_on(op_vkoff))   /* a circle has no texels to filter */
 #define OP_FS_UV op_run_uv_
 #define OP_FS_TEXEL ivec2(op_run_uv_)
 #define OP_FS_RGB vColor.rgb
@@ -318,7 +321,7 @@ vec3 op_band_own_ = vec3(1.0), op_band_next_ = vec3(1.0);
  * tap op_sf_shade reads (op_sf_taps). */
 vec4 op_decal_runs_(out float cov)
 {
-    const bool on = op_sf_on(false);
+    const bool on = op_sf_on(false) && !op_circle_on(op_vkoff);   /* a circle has no texels: one run */
     int near;
     const vec4 w = op_sf_taps(vUV, ivec2(vUV), op_tap_t_, near);
 #if defined(OP_FILTER_FORM) && !OP_FORM_WORDS_

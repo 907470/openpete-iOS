@@ -3,6 +3,7 @@
 #include "psx_key_contest.glsl"
 #include "psx_clut.glsl"
 #include "depth_slope.glsl"
+#include "shadow_circle.glsl"
 
 /* Textured depth-aware shadow decal - the MOBY drop-shadows.
  *
@@ -67,7 +68,7 @@ int bpp_of()  { return 4 << ((pc.clut >> 20) & 3); }   /* 0/1/2 -> 4/8/16 */
 
 layout(location = 0) in vec2 vUV;
 layout(location = 1) in vec4 vColor;
-layout(location = 2) flat in float vKoff;  /* the fan triangle's slot key */
+layout(location = 2) flat in float vKoff;  /* the fan triangle's slot key; below 0 = a circle */
 
 layout(location = 0) out vec4 outColor;
 
@@ -103,7 +104,7 @@ uint sample_word(int u, int v)
 #undef OP_SF_LIT
 #define OP_SF_LIT(rgb, sf, col) rgb     /* no fog band */
 #endif
-bool sprite_filt;          /* whether the sprite is filtered, and its filtered texel */
+bool sprite_filt = false;  /* whether the sprite is filtered, and its filtered texel */
 OpSceneTexel sprite_sf;
 #endif
 
@@ -201,7 +202,7 @@ void main()
 
     /* Sprite texel: gates the soft fan shape (transparent sentinel -> discard)
      * and carries the grey the subtract blend removes from the ground. */
-    vec4 c = sprite_texel();
+    vec4 c = op_circle_on(vKoff) ? op_circle_texel(vUV, vKoff) : sprite_texel();
     if (c.a == 0.0) discard;
 
     /* Depth-aware occlusion - mirror shadow_decal.frag. */

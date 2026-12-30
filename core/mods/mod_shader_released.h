@@ -43,7 +43,7 @@ static const struct {
       "a847131fb07cdb24df842eae1cd360bad941c8b842d85d5202ded4e65e4c9614" },
     { "v0.5.1", OPENPETE_MOD_IFACE_DECAL,
       "e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7",
-      "b01d18c02ebec4e95707940e8d38114e63aea11ef61859351f1dc015786184fe" },
+      "2015115b6e846fa84829d73d8a948ad9f7c11b00c9b524d41a72c5afcec901f8" },
 };
 
 #endif

@@ -66,9 +66,9 @@ smooth instead.
 | Default | `nearest` (sharp) <!-- id: knob:texture_filter --> |
 
 It covers the level, Spyro and the other characters, reflections on metal,
-flames, sparkles and other effects, and the drop shadows of characters. What a
-[mod](../customizing/mods.md) paints on them is filtered with them. Menus,
-text and flat pictures stay sharp.
+flames, sparkles and other effects, and the `classic` [shadows](#shadows) of
+the other characters. What a [mod](../customizing/mods.md) paints on them is
+filtered with them. Menus, text and flat pictures stay sharp.
 
 A mod can bring texture filters of its own. While it is on it is one more
 choice, listed by its label, or as `mod:` and its id for the flag and the
@@ -133,10 +133,11 @@ until the game goes on. The native renderer only.
 
 ## Shadows
 
-The original draws the shadow under Spyro as a few flat triangles, and close up
-it shows its corners. `high` keeps the shape, which follows Spyro's pose, and
-rounds its corners off, about as large and as dark. The shadows of the other
-characters stay as they are.
+The original draws the shadow under Spyro as a few flat triangles and the one
+under every other character as a small picture. Close up the first shows its
+corners and the second rings and steps. `high` draws both smooth: Spyro's keeps
+its shape and has its corners rounded off, and the others get a circle, about as
+large and as dark as the originals.
 
 | | |
 | --- | --- |
