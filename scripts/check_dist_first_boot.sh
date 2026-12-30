@@ -408,7 +408,7 @@ mapfile -t oracle_env <<< "$oracle_env"
 env "${oracle_env[@]}" "${APP[@]}" --headless --input-lock 1 \
       --psxtrace-verify "$TRACE_ABS" \
       --frame-limit 200000 "${RUN_ARGS[@]}" > "$WORK/oracle.log" 2>&1 && oracle_rc=0 || oracle_rc=$?
-scripts/lib/oracle_plain.sh "$GAME" "$BIN" "$TRACE_ABS" "$oracle_rc" "$WORK/oracle.log" \
+scripts/lib/oracle_plain.sh "$GAME" "$BIN" "$TRACE_ABS" "$oracle_rc" "$WORK/oracle.log" "$module" \
     || { echo "[dist-gate] FAIL: the oracle's verdict is not PASS" >&2;
          tail -20 "$WORK/oracle.log" >&2; exit 2; }
 

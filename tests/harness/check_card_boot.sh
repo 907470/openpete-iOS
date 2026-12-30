@@ -201,8 +201,9 @@ row_boot() {
 row_save() {
     local GAME=spyro-2 LIMIT=1400 MOVIE=games/spyro-2/bk2/s2-create-save.bk2
     pg_resolve "$GAME"
-    [[ -x "$PG_BIN" && -f "$PG_DISC" && -f "$MOVIE" ]] ||
-        { say SKIP "row=save" "binary, disc or movie missing"; return; }
+    [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
+        { say SKIP "row=save" "binary or disc missing"; return; }
+    [[ -f "$MOVIE" ]] || { say FAIL "row=save" "no $MOVIE, which the repository holds"; return; }
     local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
     mkdir -p "$OUT"
     local CARD="$OUT/card1.mcr" LOG="$OUT/save.log" CW="$OUT/card-window.txt"
@@ -575,8 +576,9 @@ PY
 row_autosave() {
     local GAME=spyro-2 LIMIT=3600 PRE_LIMIT=1400 MOVIE=games/spyro-2/bk2/s2-create-save.bk2
     pg_resolve "$GAME"
-    [[ -x "$PG_BIN" && -f "$PG_DISC" && -f "$MOVIE" ]] ||
-        { say SKIP "row=autosave" "binary, disc or movie missing"; return; }
+    [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
+        { say SKIP "row=autosave" "binary or disc missing"; return; }
+    [[ -f "$MOVIE" ]] || { say FAIL "row=autosave" "no $MOVIE, which the repository holds"; return; }
     local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
     mkdir -p "$OUT"
     local CARD="$OUT/autosave-card1.mcr" PRE="$OUT/autosave-pre-card1.mcr"

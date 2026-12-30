@@ -116,8 +116,9 @@ class Gate(identity.GoldenIdentity):
         """Return the log of a healthy run of ROW on this golden."""
         return oracle_fake.healthy(row, reached=reached, golden=str(self.golden), build=self.id, module=str(self.module))[1]
 
-    def run_gate(self, log, *args, code=0, env=None, script=GATE, more="", game="spyro-1", reference="ares", cwd=ROOT):
+    def run_gate(self, log, *args, code=0, env=None, script=GATE, more="", game="spyro-1", reference="ares", cwd=None):
         """Run the gate on LOG and return (exit code, output, verdict file or None); MORE is added to the recipe, CWD is the checkout."""
+        cwd = cwd or self.links
         self.log.write_text(log)
         self.code.write_text(str(code))
         recipe = self.dir / "recipe.conf"
@@ -463,6 +464,32 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
             more = re.sub(r'CARD1_END=.*', f'CARD1_END="{other}"', more)
             self.assertEqual(self.run_gate(self.healthy("card"), *args, env=env, more=more, game=game)[0], 2)
 
+    def test_a_card_and_a_short_run(self):
+        """A run asked to end early has not reached the card the reference left: it says so, and is no failure by it."""
+        self.golden_of("spyro-2")
+        card, end = self.dir / "card.mcd", self.dir / "end.mcd"
+        card.write_bytes(bytes(131072))
+        end.write_bytes(b"x" + bytes(131071))
+        more = f'CARD1_FIXTURE="{card}"\nCARD1_END="{end}"\n'
+        short = self.healthy("card", reached=21)
+        code, _, result = self.run_gate(short, "--truncate", "9", more=more, game="spyro-2")
+        self.assertEqual((code, [n for n in result["notes"] if n.startswith("card image")]), (4, ["card image: not compared, since the run was asked to end before the recording"]), result)
+
+    def test_a_golden_by_hand(self):
+        """A golden given by hand is judged by no other recording's card."""
+        self.golden_of("spyro-2")
+        other = self.dir / "golden2.bin"
+        for path in self.dir.glob("golden.bin*"):
+            shutil.copy(path, self.dir / path.name.replace("golden.bin", "golden2.bin"))
+        code, printed, _ = self.run_gate(self.healthy("card"), other, more=f'CARD1_FIXTURE="{self.dir}/card.mcd"\n', game="spyro-2")
+        self.assertEqual((code, "whose card the run would be judged by" in printed), (2, True), printed)
+
+    def test_an_option_twice(self):
+        """An option of the gate that is given twice is refused: the second would decide unseen."""
+        for args, script in ((("--truncate", "9", "--truncate", "8"), GATE), (("9", "--truncate", "8"), "scripts/lib/oracle_call.sh"), (("--game", "spyro-2"), GATE)):
+            code, printed, _ = self.run_gate(self.healthy(reached=9), *args, script=script)
+            self.assertEqual((code, " is given twice" in printed), (2, True), printed)
+
     def test_golden_of_short_or_broken_files(self):
         """A golden with another record count, or without a sidecar the recipe records, is refused."""
         self.assertEqual(self.run_gate(self.healthy(), more="FRAMES=41\n")[0], 2)
@@ -570,8 +597,8 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         """Return a checkout of its own games, pins and tools; the rest is linked."""
         tree = self.dir / "tree"
         if not tree.exists():
-            (tree / "baselines/oracle").mkdir(parents=True)
             shutil.copytree(ROOT / "tools", tree / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+            (tree / "baselines").symlink_to(self.links / "baselines")
             for part in ("scripts", "tests", "packaging"):
                 (tree / part).symlink_to(ROOT / part)
         (tree / f"games/{game}").mkdir(parents=True, exist_ok=True)
@@ -698,8 +725,8 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
             (shim / "python3").chmod(0o755)
             self.assertEqual(self.run_gate(self.healthy(), env={"PATH": f"{shim}:{os.environ['PATH']}"})[0], 75)
 
-    def run_plain(self, log, code=0, env=None, game="spyro-1", more=""):
-        """Judge LOG as a package's own run, in a tree whose recipe names the made-up golden and ends with MORE; return (exit code, output)."""
+    def run_plain(self, log, code=0, env=None, game="spyro-1", more="", module=()):
+        """Judge LOG as a package's own run, in a tree whose recipe names the made-up golden and ends with MORE; MODULE is the one the caller names. Return (exit code, output)."""
         tree = self.tree(game)
         (tree / f"games/{game}/oracle.conf").write_text(
             identity.RECIPE.format(reference="ares", golden=self.golden, disc=self.disc, args=" ".join(identity.ARGS), anchor="0x80010200")
@@ -707,7 +734,7 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         self.log.write_text(log)
         full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or k == "OPENPETE_BIOS_SHA256"}
         full.update({"OPENPETE_BIOS": str(self.bios), **(env or {})})
-        run = subprocess.run([ROOT / "scripts/lib/oracle_plain.sh", game, self.stub, self.golden, str(code), self.log], cwd=tree, env=full, text=True,
+        run = subprocess.run([ROOT / "scripts/lib/oracle_plain.sh", game, self.stub, self.golden, str(code), self.log, *module], cwd=tree, env=full, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return run.returncode, self.without_image(run.stdout)
 
@@ -715,6 +742,17 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         """Return the log of a healthy run of a package, which brings up no native renderer."""
         log = self.healthy(row)
         return log if row == "psycross" else oracle_fake.drop("native-feed: captures")(log)
+
+    def test_plain_module(self):
+        """A package's run is of the module its launcher names, not of whichever it attached; where none lies beside the program and none is named, it is not judged."""
+        self.golden_of("spyro-1")
+        own, other = self.dir / "library/own.so", self.dir / "library/other.so"
+        own.parent.mkdir()
+        shutil.copy(self.module, own)
+        other.write_text("another module")
+        log = self.plain().replace(str(self.module), str(own))
+        self.module.unlink()
+        self.assertEqual([self.run_plain(log, module=m)[0] for m in ((own,), (other,), (), (self.dir / "gone.so",))], [0, 2, 2, 2])
 
     def test_plain_judge_on_the_clock(self):
         """A recipe on the recorded clock owes the package's run the clock replay and its own numbers; a run without the replay is red."""
@@ -1045,7 +1083,7 @@ class Callers(unittest.TestCase):
     def test_dist_gate(self):
         """The package check ends at once on any verdict but PASS, on the recorded clock as on the package's own timing."""
         text = (ROOT / "scripts/check_dist_first_boot.sh").read_text()
-        call = re.findall(r'^scripts/lib/oracle_plain\.sh "\$GAME" "\$BIN" "\$TRACE_ABS" "\$oracle_rc" "\$WORK/oracle\.log" \\\n'
+        call = re.findall(r'^scripts/lib/oracle_plain\.sh "\$GAME" "\$BIN" "\$TRACE_ABS" "\$oracle_rc" "\$WORK/oracle\.log" "\$module" \\\n'
                           r'    \|\| \{ echo [^\n]*;\n[^\n]*exit 2; \}$', text, re.M)
         self.assertEqual(len(call), 1)
         self.assertRegex(text, r'(?m)^oracle_env="\$\(scripts/lib/oracle_plain\.sh --env "\$GAME" "\$TRACE_ABS"\)" && \[\[ -n "\$oracle_env" \]\] \\\n    \|\| \{[^\n]*exit 2; \}\n'

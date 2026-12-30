@@ -29,7 +29,7 @@ while (( $# )); do
     esac
 done
 [[ -n "$GAME" && -f "$RECIPE" ]] || refuse "--game and an existing --recipe are required"
-REFERENCE="" GOLDEN="" PINS="" FRAMES="" DISC="" MANIFEST="" ANCHOR_PC="" CAPTURE_ARGS=()
+REFERENCE="" GOLDEN="" FRAMES="" DISC="" MANIFEST="" ANCHOR_PC="" CAPTURE_ARGS=()
 # shellcheck disable=SC1090
 source "$RECIPE"
 OUT="${OUT:-$GOLDEN}"
@@ -111,9 +111,8 @@ python3 tools/reference/golden_manifest.py write "$WORK/golden/$NAME" --referenc
 for f in "$WORK/golden/$NAME".*; do mv "$f" "$(dirname "$OUT")/"; done
 mv "$WORK/golden/$NAME" "$OUT"
 if [[ "$OUT" == "$GOLDEN" ]]; then
-    PINS="${PINS:-baselines/oracle/goldens.sha256}"
-    python3 tools/oracle_goldens.py pin "$GAME" "$OUT" "$PINS"
-    echo "[capture-golden] its line stands in $PINS"
+    python3 tools/oracle_goldens.py pin "$GAME" "$OUT" baselines/oracle/goldens.sha256
+    echo "[capture-golden] its line stands in baselines/oracle/goldens.sha256"
 else
     echo "[capture-golden] $OUT is not where the recipe looks ($GOLDEN): no line was written for it, and the gate refuses it"
 fi

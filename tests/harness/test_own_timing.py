@@ -89,7 +89,7 @@ class Digests(unittest.TestCase):
     def test_no_whole_run(self):
         """A log with a row cut, missing or twice there is refused and stored by no `write`; so is a file with a broken line."""
         whole, before = list(self.rows), self.file.read_text()
-        for rows in ([], whole[:700] + whole[701:], whole[:700] + whole[699:], [*whole[:-1], whole[-1][:3]]):
+        for rows in ([], whole[-1:], whole[1:], whole[:700] + whole[701:], whole[:700] + whole[699:], [*whole[:-1], whole[-1][:3]]):
             self.rows = rows
             self.assertEqual((self.asked("show")[0], self.asked("write")[0], self.file.read_text()), (2, 2, before))
         self.rows = whole

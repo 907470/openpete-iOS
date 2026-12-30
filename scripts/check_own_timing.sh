@@ -94,6 +94,7 @@ if [[ "$OWN_REFERENCE" == stored ]]; then
     (( ! CONTROL )) || wrong "--control needs a program or a file to compare with"
     beside="$STORED"
 fi
+[[ "$OWN_REFERENCE" != stored || -f "$STORED" ]] || wrong "no $STORED, which the repository holds"
 for need in "$OWN_PROGRAM" "$beside" "$DISC" ${MODULE:+"$MODULE"}; do
     [[ -f "$need" ]] || { echo "[own-timing] SKIP: no $need" >&2; exit 64; }
 done

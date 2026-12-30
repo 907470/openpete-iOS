@@ -69,8 +69,8 @@ def read_run(path):
         head, *rows = list(csv.reader(f)) or [[]]
     if head[:3] != ["frame", "vbl", "fnv1a64"] or len(head) < 4 or not rows:
         raise Unreadable(f"{path}: no log of the regions' hashes")
-    if any(len(row) != len(head) for row in rows) or [int(r[0]) for r in rows] != list(range(int(rows[0][0]), int(rows[0][0]) + len(rows))):
-        raise Unreadable(f"{path}: a row is cut, missing or twice there")
+    if any(len(row) != len(head) for row in rows) or [int(r[0]) for r in rows] != list(range(1, len(rows) + 1)):
+        raise Unreadable(f"{path}: a row is cut, missing or twice there, or the first is not there")
     out = {}
     for i in range(0, len(rows), BLOCK):
         block = rows[i:i + BLOCK]

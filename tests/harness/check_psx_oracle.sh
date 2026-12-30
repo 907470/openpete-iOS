@@ -219,7 +219,12 @@ TRUNCATE=0
 _truncate_next=0
 TOLERATED=""
 _tolerated_next=0
+_given="" _twice=""
 for _a in "$@"; do
+    if (( ! _sep && ! _game_next && ! _recipe_next && ! _truncate_next && ! _tolerated_next )) && [[ "$_a" == --@(game|recipe|truncate|tolerated) ]]; then
+        [[ "$_given" != *"$_a "* ]] || _twice="$_a"
+        _given+="$_a "
+    fi
     if   (( _game_next ));      then GAME="$_a"; _game_next=0
     elif (( _recipe_next ));    then RECIPE="$_a"; _recipe_next=0
     elif (( _sep ));            then PASSTHRU+=("$_a")
@@ -262,6 +267,7 @@ fi
 for _a in "$@"; do
     [[ "$_a" != *[[:cntrl:]]* ]] || wrong "an argument holds a control character"
 done
+[[ -z "$_twice" ]] || wrong "$_twice is given twice"
 [[ "$TRUNCATE" =~ ^(0|[1-9][0-9]{0,8})$ && ( "$TRUNCATE" != 0 || " $* " != *" --truncate "* ) ]] && (( ! _truncate_next && ! _game_next && ! _recipe_next && ! _tolerated_next )) \
     || wrong "--truncate, --game, --recipe and --tolerated each need a value, --truncate a count of VBLs"
 op_oracle_flags "${PASSTHRU[@]}"
@@ -270,10 +276,12 @@ CONF="${RECIPE:-games/$GAME/oracle.conf}"
 [[ -f "$CONF" ]] || wrong "no recipe: $CONF"
 CAPTURE_RECIPE=()
 [[ -n "$RECIPE" ]] && CAPTURE_RECIPE=(--recipe "$RECIPE")
-GOLDEN=""; PINS=""; REPLAY=""; ENDS_THERE=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; EXIT_LIMIT=120; REFERENCE=""; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
+GOLDEN=""; REPLAY=""; ENDS_THERE=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; EXIT_LIMIT=120; REFERENCE=""; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
+[[ -z "$TRACE" || "$TRACE" == "$GOLDEN" || -z "$CARD1_FIXTURE$CARD1_IMPORT$CARD1_END" ]] \
+    || wrong "$TRACE is not the golden of $CONF, whose card the run would be judged by; name a recipe of its own"
 TRACE="${TRACE:-$GOLDEN}"
 # shellcheck source=scripts/lib/reference.sh
 source scripts/lib/reference.sh

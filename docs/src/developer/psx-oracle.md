@@ -1318,7 +1318,8 @@ python3 tools/oracle_replay.py write /tmp/s2.log games/spyro-2/manifest/replay.t
 `write` prints what changes and stores the block with that sentence (`cause:`). It
 takes a log only with the gate's verdict of it: every check the row owes ran, the
 stored numbers are all that was found, and the run was given no flag or knob of its
-own. Anything else the gate finds is settled first.
+own. Anything else the gate finds is settled first. A block without a `cause:` was
+stored before `write` asked for one.
 
 ### What a replayed run does not show
 
@@ -1332,13 +1333,14 @@ not what ran. These faults leave a row green, each with what would show it:
 | openpete's counter gains VBLANKs in record 0 | the first answer from record 1 on sets the distance the others keep; the line does not say how large it is | the distance beside the reference's, whose boot has another length |
 | `VSync(2)` waits another number of VBLANKs | no recording holds one, though Spyro 2 (`func_80012488`) and Spyro 3 (`func_level_41_8007FDC0`) call it | a recording that reaches the call |
 | a wait without a row of its own lasts another number of VBLANKs: one charged to the anchor's stamp, one inside a load window | there is no recorded length to compare | the waits inside a window recorded with it |
-| a `CdSync` or `SpuIsTransferCompleted` poll the reference did not make | with no row left openpete's own answer is given, and nothing counts the call | a count of the polls answered without a row, stored at 0 where the golden has the sidecar |
+| a `CdSync` poll the reference did not make, or a `SpuIsTransferCompleted` one after an answer that the transfer was done | with no row left openpete's own answer is given, and nothing counts the call; a `SpuIsTransferCompleted` poll after "not done" ends the run | a count of the polls answered without a row, stored at 0 where the golden has the sidecar |
 | a VBLANK delivered at another point of a tick, at an access of the row's word and number by the same caller | the comparison is of RAM at the anchor, and the digest of the deliveries holds the caller and not the instruction; a recording of `.vblpos` version 2 has no digest | the clock of each delivery, compared one by one with `.vblpos` |
 | a VBLANK whose place is a store, where the VBL body updates the stored word wrongly | the store erases the update, as it does on the reference: the body runs before it, not after | a test of the body's update without a schedule; the VBLANKs of the same body at other places |
 | a library's own store counted for the game's | the recorder leaves out the library's stores of a counted word, and openpete those of a host call and of the VBL body alone | the count of stores, a stored number, where one is added; the digest, where the caller differs |
 | a read that would complete at another time in play | a replayed read completes at the reference's VBLANK, after its recorded polls | openpete's own completion time beside it; a run without the replay is what a player has |
 | a stream whose seek takes another time than the reference's | the recorded position answers replace openpete's, and `cd_head` compares how fast the head runs on and not when it arrives | [a console's seeks](#the-drives-seek) |
 | which call of a run of equal polls the read completed in | a sidecar's row holds the first call's clock and the count | a recorder that starts a new row at the completion |
+| root counter 2 answers with a wrong value in play | where the golden has `.rcnt2` the recorded answers replace openpete's, which is one value per game | the run on openpete's own timing, once a console's values are known |
 | a completion whose callback is missing or wrong | the line is written before the callback is called | the callback's address and result in the line; its effect on RAM is compared as far as the hashed regions go |
 | the wrong last pad is held on a VBLANK without pad data | the bytes compared are the ones the port itself chose to show | the reference's pad buffer at that VBLANK |
 | Spyro 1's memory card answers at once: its libmcrd calls are host functions that finish in the call, where the reference reads a sector in two VBLANKs | no golden of Spyro 1 has a card or presses a button, and the demo without either is equal throughout | a recording with a card and a movie, which differs from the title screen's look at the card on; Spyro 2 and 3 run their own card library over the modelled BIOS |

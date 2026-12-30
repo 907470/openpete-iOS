@@ -3,7 +3,7 @@
 # the gate, as a package's own program is run.
 #
 #   scripts/lib/oracle_plain.sh --env GAME GOLDEN
-#   scripts/lib/oracle_plain.sh GAME PROGRAM GOLDEN EXIT_CODE LOG
+#   scripts/lib/oracle_plain.sh GAME PROGRAM GOLDEN EXIT_CODE LOG [MODULE]
 #
 # --env prints what such a run is started with, one NAME=VALUE a line, and starts
 # nothing: the settings the gate gives the same row. A Windows program gets them
@@ -20,12 +20,12 @@
 set -euo pipefail
 _ask=0
 [[ "${1:-}" != --env || $# -ne 3 ]] || { _ask=1; set -- "$2" - "$3" - -; }
-[[ $# -eq 5 ]] || { echo "usage: $0 GAME PROGRAM GOLDEN EXIT_CODE LOG | --env GAME GOLDEN" >&2; exit 2; }
+[[ $# -eq 5 || $# -eq 6 ]] || { echo "usage: $0 GAME PROGRAM GOLDEN EXIT_CODE LOG [MODULE] | --env GAME GOLDEN" >&2; exit 2; }
 wrong() { printf '[psx-oracle] %s\n[psx-oracle] verdict: FAIL (not judged)\n' "$1" >&2; exit 2; }
 # shellcheck source=scripts/lib/oracle_inputs.sh
 source scripts/lib/oracle_inputs.sh
-_game="$1" _program="$2" _golden="$3" _code="$4" _log="$5"
-FRAMES="" ANCHOR_PC="" MODE_RT_CLEARED_MIN="" READS_RT_CLEAR_MAX="" CONSTANT_REGIONS_REASON="" REFERENCE="" REFERENCE_CLOCK="" CARD1_FIXTURE="" MOVIE="" REPLAY="" PINS="" CAPTURE_ARGS=()
+_game="$1" _program="$2" _golden="$3" _code="$4" _log="$5" _module="${6:-}"
+FRAMES="" ANCHOR_PC="" MODE_RT_CLEARED_MIN="" READS_RT_CLEAR_MAX="" CONSTANT_REGIONS_REASON="" REFERENCE="" REFERENCE_CLOCK="" CARD1_FIXTURE="" MOVIE="" REPLAY="" CAPTURE_ARGS=()
 declare -A CONSTANT_REGION_REASON=()
 [[ -f "games/$_game/oracle.conf" ]] || wrong "no recipe: games/$_game/oracle.conf"
 # shellcheck disable=SC1090
@@ -47,8 +47,11 @@ DISC="${OPENPETE_DISC:-$DISC}"
 op_oracle_environment
 op_golden_accepted "$_game" "$_golden" || wrong "golden $_golden is not the one that was captured"
 op_module_digests "$_program" "$_log"
-# A package builds its module on first boot, so none lies beside the program.
-[[ "$MODULE" != - ]] || MODULE="$MODULE_RAN"
+# A package builds its module on first boot, so none lies beside the program, and
+# whoever started it says which one that is (MODULE).
+[[ -z "$_module" || -f "$_module" ]] || wrong "no module at $_module"
+[[ -z "$_module" ]] || MODULE="$(sha256sum < "$_module" | cut -c1-64)"
+[[ "$MODULE" != - ]] || wrong "no module lies beside $_program, and none is named"
 _constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$_r" "${CONSTANT_REGION_REASON[$_r]}"; done |
     python3 -c 'import json, sys; print(json.dumps(dict(l.rstrip("\n").split("\t", 1) for l in sys.stdin)))')"
 _lines() { python3 -c 'import json, sys; print(json.dumps([l for l in sys.stdin.read().split("\n") if l]))'; }

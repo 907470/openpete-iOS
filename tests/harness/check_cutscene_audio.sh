@@ -148,8 +148,9 @@ for row in "${PITCH_ROWS[@]}"; do
     pg_resolve "$game"
     ORACLE_ROW="$game/$name"
     bk2p="games/$game/bk2/$bk2.bk2"
-    if [[ ! -x "$PG_BIN" || ! -f "$PG_DISC" || ! -f "$bk2p" ]]; then
-        tell ring SKIP "binary, disc or bk2 missing"
+    [[ -f "$bk2p" ]] || { tell ring FAIL "no $bk2p, which the repository holds"; continue; }
+    if [[ ! -x "$PG_BIN" || ! -f "$PG_DISC" ]]; then
+        tell ring SKIP "binary or disc missing"
         continue
     fi
     out="$ROOT/$game-$name"

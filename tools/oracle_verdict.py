@@ -407,12 +407,17 @@ def check_clock(run):
     return out
 
 
+def asked_short(run):
+    """Return whether the run was asked to end early this once; a row that always ends at that VBLANK has numbers, and a card, of its own."""
+    return run.want["truncate"] > 0 and not run.complete and not run.want["replay"].endswith(f" {run.want['truncate']}")
+
+
 def check_replay(run):
     """What openpete says about replaying the golden is what is stored for it: every line, once, with the same numbers.
 
     A run that always ends at the same VBLANK owes a row of its own, named by it, and is held to the numbers it ends with too."""
     path, _, row = run.want["replay"].rpartition(":")
-    short = run.want["truncate"] > 0 and not run.complete and not row.endswith(f" {run.want['truncate']}")
+    short = asked_short(run)
     try:
         stored, seen = replay.read_file(path).get(row), replay.read_log(run.log)
     except (OSError, replay.Malformed) as e:
@@ -645,6 +650,9 @@ def check_card(run):
         reference = Path(run.want["card_reference"]).read_bytes()
     except OSError as e:
         return [fail(f"card image: {e}")]
+    if asked_short(run):
+        run.note("card image: not compared, since the run was asked to end before the recording")
+        return []
     differ = sum(a != b for a, b in zip(left, reference)) + abs(len(left) - len(reference))
     if differ or not reference:
         return [fail(f"card image: {differ} byte(s) differ from {run.want['card_reference']}")]

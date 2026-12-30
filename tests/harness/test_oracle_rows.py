@@ -289,6 +289,7 @@ class Wrappers(unittest.TestCase):
         self.assertEqual(self.run_it(check, "--row=boot")[0], 3)
         program(self.program, "echo started\nexit 7\n")
         self.assertEqual(self.run_it(check, "--row=boot")[0], 2)
+        self.assertEqual([self.run_it(check, f"--row={row}")[0] for row in ("save", "autosave")], [2, 2])   # the repository holds their movie
         self.program.unlink()
         self.assertEqual((self.run_it(check, "--row=boot")[0], self.run_it(check, "--row=autosave")[0]), (64, 64))
 
@@ -375,6 +376,8 @@ class Wrappers(unittest.TestCase):
             self.assertEqual([("--ref g.bin" in line, "body=reference" in line) for line in called], [(True, True)] if recording == "there" else [])
         lib.write_text(real + accepted["there"])
         (self.tree / "says").write_text("PASS")
+        code, printed = self.run_it("tests/harness/check_cutscene_audio.sh", "--row=credits-pitch")
+        self.assertEqual((code, "which the repository holds" in printed), (2, True), printed)
         (self.tree / "code").write_text("7")
         self.assertEqual(self.run_it(*check, "--row=ending")[0], 2)
         self.assertEqual([self.run_it(*check, wrong)[0] for wrong in ("--row=nothing", "--rows=ending")], [2, 2])
@@ -413,6 +416,8 @@ class Wrappers(unittest.TestCase):
             self.assertEqual(code, 2, (how, printed))
         self.assertIn("with: OPENPETE_SPARE=1", self.own_timing(env={"OPENPETE_SPARE": "1"})[1])
         self.assertEqual(self.own_timing(args=("nowhere.csv",))[0], 64)
+        (self.tree / "games/spyro-2/manifest/own-timing.txt").unlink()
+        self.assertEqual(self.run_it("scripts/check_own_timing.sh", self.program, "stored", "spyro-2")[0], 2)
 
     def test_own_timing_reference(self):
         """A folder to keep that holds something is refused, the reference in it above all, and stays as it was; two programs are compared row by row."""

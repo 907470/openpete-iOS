@@ -512,12 +512,12 @@ class PromoteTest(Scratch):
 class JudgeOnlyTest(unittest.TestCase):
     """JUDGE_ONLY holds as long as nothing a capture runs calls those scripts."""
     # Each caller runs them after a build or a run of its own, which no capture starts. container.sh does in its
-    # `game --oracle` arm alone; oracle_inputs.sh names one in its heading.
+    # `game --oracle` arm alone; oracle_inputs.sh names one in its heading, oracle_rows.py and its list the ctest rows.
     CALLERS = {"CMakeLists.txt", "scripts/check_dist_first_boot.sh", "scripts/container.sh",
                "scripts/lib/oracle_call.sh", "scripts/lib/oracle_inputs.sh", "scripts/lib/oracle_plain.sh",
                "scripts/presentation-blessed.py", "scripts/fences/tests/test_presentation_identity.py",
                "tests/harness/check_card_boot.sh", "tests/harness/check_mods.sh", "tests/harness/check_ubsan.sh",
-               "tests/harness/mods_multigame_rungs.sh", "tools/modtest.py",
+               "tests/harness/mods_multigame_rungs.sh", "tools/modtest.py", "tools/oracle_rows.py", "tests/harness/oracle_owed.txt",
                "tests/harness/oracle_mutants.py", "tests/harness/test_oracle_callers.py"}
 
     def test_callers(self):
