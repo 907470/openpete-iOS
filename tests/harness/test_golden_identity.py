@@ -339,13 +339,17 @@ class GoldenIdentity(unittest.TestCase):
     def capture(self, recorder: str, args: str, out: str = "set/g.bin", more: tuple = ()) -> subprocess.CompletedProcess:
         """Run the real capture script in a checkout of links, with a shell script in place of the recorder, and return the finished process.
 
-        RECORDER runs with $OUT, the golden's path, and $PASS, the number of the pass; it finds the golden of this test in $WHOLE."""
+        OUT is the recipe's golden, in this test's folder or, as tests/golden/..., in the checkout. RECORDER runs with $OUT, the golden's path, and $PASS, the number of the pass; it finds the golden of this test in $WHOLE."""
         tree = self.dir / "tree"
         if not tree.exists():
             (tree / "third_party/reference/build").mkdir(parents=True)
             (tree / "scripts").mkdir()
-            for name in ("tools", "games", "tests", "packaging"):
+            for name in ("tools", "games", "packaging"):
                 (tree / name).symlink_to(ROOT / name)
+            (tree / "tests/golden/spyro-1").mkdir(parents=True)
+            for path in (ROOT / "tests").iterdir():
+                if path.name != "golden":
+                    (tree / "tests" / path.name).symlink_to(path)
             (tree / "baselines").symlink_to(self.links / "baselines")
             for name in ("lib", "bench", "capture_golden.sh"):
                 (tree / "scripts" / name).symlink_to(ROOT / "scripts" / name)
@@ -361,24 +365,25 @@ for f in "$WHOLE" "$WHOLE.gte" "$WHOLE.vsync"; do cp "$f" "$OUT${{f#"$WHOLE"}}";
         stub.chmod(0o755)
         (self.dir / "passes").unlink(missing_ok=True)
         recipe = self.dir / "capture.conf"
-        recipe.write_text(RECIPE.format(reference="ares", golden=self.dir / out, disc=self.disc, args=args, anchor="0x80010200"))
+        recipe.write_text(RECIPE.format(reference="ares", golden=out if out.startswith("tests/") else self.dir / out, disc=self.disc, args=args, anchor="0x80010200"))
         env = {k: v for k, v in os.environ.items() if k not in ("OPENPETE_DISC", "BASH_ENV")}
         return subprocess.run([tree / "scripts/capture_golden.sh", "--game", "spyro-1", "--recipe", recipe, *more], env=dict(env, OPENPETE_BIOS=str(self.bios)),
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def test_a_capture_writes_its_line(self) -> None:
-        """What is captured where the recipe looks has its line, in place of the one before; a capture elsewhere leaves the lines alone and says so."""
-        (self.dir / "set").mkdir()
-        pins = self.pins
+        """What is captured where the recipe looks in the checkout has its line, in place of the one before; a capture aside, or for a recipe
+        whose golden lies elsewhere, as when a session is recorded again to compare it, leaves the lines alone and says so."""
+        pins, own = self.pins, "tests/golden/spyro-1/g.bin"
         pins.write_text("0" * 64 + "  spyro-1/g\n" + "1" * 64 + "  spyro-1/other\n")
         before = pins.read_text()
-        run = self.capture("", "--vsync-pc 1", more=("--out", str(self.dir / "aside/g.bin")))
-        self.assertEqual((run.returncode, "the gate refuses it" in run.stdout, pins.read_text()), (0, True, before), run.stdout)
-        run = self.capture("", "--vsync-pc 1")
+        for args in ({"out": own, "more": ("--out", str(self.dir / "aside/g.bin"))}, {"out": "elsewhere/g.bin"}):
+            run = self.capture("", "--vsync-pc 1", **args)
+            self.assertEqual((run.returncode, "the gate refuses it" in run.stdout, pins.read_text()), (0, True, before), run.stdout)
+        run = self.capture("", "--vsync-pc 1", own)
         self.assertEqual(run.returncode, 0, run.stdout)
         held = oracle_goldens.read_pins(pins)
         self.assertEqual((held["spyro-1/other"], sorted(held)), ("1" * 64, ["spyro-1/g", "spyro-1/other"]))
-        self.assertIsNone(oracle_goldens.pinned("spyro-1", self.dir / "set/g.bin", pins))
+        self.assertIsNone(oracle_goldens.pinned("spyro-1", self.dir / "tree" / own, pins))
 
     def test_capture_takes_its_inputs_first(self) -> None:
         """A capture reads copies of the card and the movie, takes as many as eight passes, and its manifest names the copies' digests."""

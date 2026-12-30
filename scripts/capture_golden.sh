@@ -8,9 +8,10 @@
 # beside the golden and moved into place with its manifest
 # (tools/reference/golden_manifest.py) once complete, so a stopped capture
 # leaves no golden. An existing golden is never replaced: --out names a file in
-# a new folder. A golden that lies where the recipe names it gets its line in
-# baselines/oracle/goldens.sha256, to be reviewed with the change that needed the
-# capture; the gate takes no other recording.
+# a new folder. A golden that lies where the recipe names it, under this checkout's
+# tests/golden, gets its line in baselines/oracle/goldens.sha256, to be reviewed with
+# the change that needed the capture; the gate takes no other recording. One made
+# elsewhere, for a comparison, leaves the list alone.
 #
 # Inputs: OPENPETE_BIOS, the SCPH-1001 image (default
 # .tools/pcsx-redux/scph1001.bin); OPENPETE_DISC in place of the recipe's.
@@ -110,10 +111,10 @@ python3 tools/reference/golden_manifest.py write "$WORK/golden/$NAME" --referenc
 # The golden itself last: its presence is what says the capture is complete.
 for f in "$WORK/golden/$NAME".*; do mv "$f" "$(dirname "$OUT")/"; done
 mv "$WORK/golden/$NAME" "$OUT"
-if [[ "$OUT" == "$GOLDEN" ]]; then
+if [[ "$OUT" == "$GOLDEN" && "$OUT" == tests/golden/* ]]; then
     python3 tools/oracle_goldens.py pin "$GAME" "$OUT" baselines/oracle/goldens.sha256
     echo "[capture-golden] its line stands in baselines/oracle/goldens.sha256"
 else
-    echo "[capture-golden] $OUT is not where the recipe looks ($GOLDEN): no line was written for it, and the gate refuses it"
+    echo "[capture-golden] $OUT is not this checkout's own golden of the recipe: no line was written for it, and the gate refuses it"
 fi
 echo "[capture-golden] $OUT: $FRAMES records from $REFERENCE $REF_ID"
