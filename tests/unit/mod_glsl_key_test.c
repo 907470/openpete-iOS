@@ -93,6 +93,12 @@ static void parts(void) {
     check(strcmp(in.shader_dir, "/mods/m") == 0, "a shader without a folder lies in the mod's own");
     openpete_mod_glsl_input_init(&in, "", OPENPETE_MOD_GLSL_STAGE_FRAG, NULL, "/a/b/x.frag", "/sdk");
     check(strcmp(in.shader_dir, "/a/b") == 0, "a whole path gives its own directory");
+    in = base; openpete_mod_glsl_input_made(&in, "/made/1", "shaders/x.frag"); fresh_input(in, "a directory of made files");
+    check(strcmp(in.made_shader_dir, "/made/1/shaders") == 0, "a shader's directory among the made files");
+    in = base; openpete_mod_glsl_input_made(&in, "/made/2", "shaders/x.frag"); fresh_input(in, "another directory of made files");
+    in = base; openpete_mod_glsl_input_made(&in, "", "shaders/x.frag");
+    openpete_mod_glsl_key(&in, got);
+    check(strcmp(want, got) == 0, "without made files the key is what it was");
 }
 
 /** @brief Change the compiler's hash and each option alone and check the keys. */
@@ -157,6 +163,31 @@ static void named(const char* root) {
     free(none); free(text); free(both); free(file); free(deps);
 }
 
+/** @brief Compile a source whose include lies among the made files, then beside the shader too.
+ * @param root A directory with sdk/ in it. */
+static void made(const char* root) {
+    static const char k_src[] = "#version 450\n#extension GL_GOOGLE_include_directive : require\n"
+                                "#include \"part.glsl\"\nlayout(location = 0) out vec4 o;\nvoid main() { o = part(); }\n";
+    char sdk[200], gen[200];
+    snprintf(sdk, sizeof sdk, "%s/sdk", root);
+    snprintf(gen, sizeof gen, "%s/made", root); mkdir(gen, 0755);
+    put(gen, "part.glsl", "vec4 part() { return vec4(0.5); }\n");
+    openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
+    uint32_t *none = NULL, *from_made = NULL, *from_own = NULL;
+    openpete_mod_glsl_input_t in;
+    openpete_mod_glsl_input_init(&in, k_src, OPENPETE_MOD_GLSL_STAGE_FRAG, root, "x.frag", sdk);
+    check(openpete_mod_glsl_compile(&in, deps, NULL, &none) == 0, "an include that lies among the made files alone fails without them");
+    openpete_mod_glsl_input_made(&in, gen, "x.frag");
+    const size_t n_made = openpete_mod_glsl_compile(&in, deps, NULL, &from_made);
+    check(n_made > 0 && deps->n == 3 && !deps->present[0] && !deps->present[1] && deps->present[2],
+          "with them it compiles, and the two places before them are listed as absent");
+    put(root, "part.glsl", "vec4 part() { return vec4(0.25); }\n");
+    const size_t n_own = openpete_mod_glsl_compile(&in, deps, NULL, &from_own);
+    check(n_own > 0 && deps->n == 2 && deps->present[1] && (n_own != n_made || memcmp(from_own, from_made, n_own * 4) != 0),
+          "a file beside the shader goes ahead of the made one");
+    free(none); free(from_made); free(from_own); free(deps);
+}
+
 /** @brief Run every check.
  * @return 0 when each passes. */
 int main(void) {
@@ -165,7 +196,8 @@ int main(void) {
     parts();
     compiler();
     named(root);
-    static const char* const k_made[] = { "sdk/shaders/colour.glsl", "sdk/shaders", "sdk", "" };
+    made(root);
+    static const char* const k_made[] = { "part.glsl", "made/part.glsl", "made", "sdk/shaders/colour.glsl", "sdk/shaders", "sdk", "" };
     for (size_t i = 0; i < sizeof k_made / sizeof *k_made; i++) {
         snprintf(p, sizeof p, "%s/%s", root, k_made[i]);
         remove(p);

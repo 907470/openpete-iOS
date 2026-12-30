@@ -165,13 +165,13 @@ static entry_t* entry_new(const char* seen, const char* mod_dir, const char* src
     return NULL;
 }
 
-const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const openpete_mod_filter_t* row,
+const openpete_filter_t* openpete_mod_filter_load(const openpete_mod_files_t* at, const openpete_mod_filter_t* row,
                                                   openpete_mod_filter_report_t* said) {
     char path[2048], seen[65];
     size_t len = 0;
     memset(said, 0, sizeof *said);
-    const int fits = snprintf(path, sizeof path, "%s/%s", mod_dir, row->shader) < (int)sizeof path;
-    char* src = fits ? openpete_mod_glsl_read_file(path, &len) : NULL;
+    (void)openpete_mod_files_find(at, row->shader, path, sizeof path);
+    char* src = openpete_mod_glsl_read_file(path, &len);
     if (!src) {
         snprintf(said->why, sizeof said->why, "the file is not there, cannot be read or is larger than %u KB", OPENPETE_MOD_GLSL_SRC_MAX / 1024u);
         return NULL;
@@ -181,7 +181,7 @@ const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const ope
     const entry_t* e = entry_find(seen);
     store_unlock();
     if (!e) {
-        entry_t* fresh = entry_new(seen, mod_dir, src, len, row);
+        entry_t* fresh = entry_new(seen, at->dir, src, len, row);
         store_lock();
         e = fresh ? entry_keep(fresh) : NULL;
         store_unlock();

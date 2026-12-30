@@ -13,4 +13,13 @@
  * @param point The place that asks; it holds only when PREPARE_PROBE_HOLD is `<point>:<dir>`. */
 void probe_hold(const char* point);
 
+struct openpete_mod;
+struct openpete_mod_prepare_api;
+
+/** @brief Write the files that the engine finds by itself.
+ * @param api The step's calls.
+ * @param self The mod.
+ * @return 0, or that of the write that failed. */
+int probe_assets_make(const struct openpete_mod_prepare_api* api, struct openpete_mod* self);
+
 #endif

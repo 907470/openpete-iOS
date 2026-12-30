@@ -148,6 +148,30 @@ static void test_compare(void) {
           OPENPETE_MODSET_SET_DIFFERS);
 }
 
+/** @brief Other made files are told apart from another order and another set, and a tag without them stays as it was. */
+static void test_made_files(void) {
+    const openpete_modset_member_t was[] = {{.id = "a", .version = "1", .files = "d1"}, MEM("b", "2")}, now[] = {{.id = "a", .version = "1", .files = "d2"}, {.id = "b", .version = "2", .files = ""}};
+    const openpete_modset_event_t ab[] = {EV(ENTRY, "a"), EV(ENTRY, "b")}, ba[] = {EV(ENTRY, "b"), EV(ENTRY, "a")};
+    char end[OPENPETE_MODSET_FILES_CAP], saved[256], none[256], order[256], running[256];
+    tags(now, 2, ab, 2);
+    openpete_modset_format_files(end, was, 2);
+    CHECK(strlen(end) == 17 && end[0] == '~');
+    snprintf(saved, sizeof saved, "%s%s", s_ord, end);
+    snprintf(none, sizeof none, "%s", s_ord);
+    openpete_modset_format_files(end, now, 2);
+    snprintf(running, sizeof running, "%s%s", s_ord, end);
+    ab_tag(order, sizeof order, ba, 2);
+    snprintf(order + strlen(order), sizeof order - strlen(order), "%s", end);
+    CHECK(openpete_modset_compare(running, running, s_set) == OPENPETE_MODSET_MATCH);
+    CHECK(openpete_modset_compare(saved, running, s_set) == OPENPETE_MODSET_FILES_DIFFER);
+    CHECK(openpete_modset_compare(none, running, s_set) == OPENPETE_MODSET_FILES_DIFFER);
+    CHECK(openpete_modset_compare(saved, none, s_set) == OPENPETE_MODSET_FILES_DIFFER);
+    CHECK(openpete_modset_compare(order, running, s_set) == OPENPETE_MODSET_ORDER_DIFFERS);
+    CHECK(openpete_modset_compare(saved, running, "a@1") == OPENPETE_MODSET_SET_DIFFERS);
+    openpete_modset_format_files(end, was + 1, 1);
+    CHECK(end[0] == '\0');
+}
+
 /** @brief Judge a tag against the first @p n of the running members and check the verdict and the mods left aside. */
 static int judged(const char* saved, const openpete_modset_member_t* m, int n, const openpete_modset_event_t* ev,
                   int ne, openpete_modset_verdict_t want, const char* want_left) {
@@ -214,6 +238,7 @@ static void test_name_inside(void) {
 int main(void) {
     test_level_data_only();
     test_name_inside();
+    test_made_files();
     test_vanilla();
     test_forms();
     test_order();

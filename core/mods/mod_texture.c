@@ -42,6 +42,7 @@
 
 #include "openpete_mods.h"
 #include "openpete_log.h"
+#include "openpete_paths.h"
 #include "mod_vec.h"
 #include "openpete_thread_roles.h"   /* OP_ROLE_ATOMIC */
 
@@ -240,7 +241,7 @@ int openpete_mods_texture_register(openpete_mod_t* self, uint16_t id,
 /* ── Declarative own-textures: assets/textures/own/<hexid>.png ─────── */
 /* Registers each <hexid>.png under <dir>/textures/own/; see the header. */
 int openpete_mods_texture_scan_root(const char* dir, const char* owner) {
-    char path[1200];
+    char path[OPENPETE_PATH_MAX + 16];
     snprintf(path, sizeof path, "%s/textures/own", dir);
     DIR* d = opendir(path);
     if (!d) return 0;

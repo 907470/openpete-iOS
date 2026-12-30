@@ -96,6 +96,7 @@ static int snd_clip_for(const char* path) {
     int clip = snd_cache_upload(path, pcm.samples, pcm.frame_count,
                                 pcm.channels, pcm.sample_rate);
     op_wav_free(&pcm);
+    if (clip) OPL_INFO_F("mods", "sfx_play: %s loaded", path);
     return clip;
 }
 

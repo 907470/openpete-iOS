@@ -375,6 +375,10 @@ static int press_mod(br_mod_t* m, int i) OP_REQUIRES(sim)
     m->toggles = info.toggles;
     m->last_toggle_tick = info.last_toggle_tick;
     m->mutative = info.sim_mutative;
+    const char *key, *digest;
+    openpete_mods_prepared(i, &key, &digest, &m->overridden);
+    snprintf(m->prepared, sizeof m->prepared, "%s", key);
+    snprintf(m->prepared_files, sizeof m->prepared_files, "%s", digest);
     const int rows = openpete_mods_cfg_row_count(i);
     tbuf_t t = {0};
     tb_printf(&t, "# The declared [[config]] rows' effective values at the press; a row\n"

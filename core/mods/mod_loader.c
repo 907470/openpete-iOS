@@ -72,6 +72,7 @@
 #include "openpete_keymap.h"     /* [keys.mod.<id>] binding overrides */
 #include "game_extras.h"      /* game_get_id: [mod] game targeting */
 #include "mod_config.h"
+#include "mod_files.h"
 #include "mod_prepare_run.h"
 #include "mod_prepare_end.h"
 #include "openpete_build_id.h"
@@ -322,6 +323,8 @@ typedef struct {
     char             key[65];                /* its key */
     char             dir[OPENPETE_PATH_MAX]; /* its directory, "" for none */
     char             why[OPENPETE_PREP_WHY_MAX]; /* why there is none, for MOD_PREP_WITHOUT; "" for the others */
+    char             digest[65];             /* of the files in it, "" for none */
+    int              overridden;             /* how many of them the mod's folder overrides */
 } mod_prep_sel_t;
 
 struct openpete_mod;
@@ -339,7 +342,13 @@ struct openpete_mod {
     char  data_dir[MOD_PATH_MAX + 8]; /* "<dir>/data", made on demand */
     char  assets_dir[MOD_PATH_MAX + 48]; /* "<dir>/assets/<game id>" when
                                           * that directory exists, else
-                                          * "<dir>/assets"; set at load */
+                                          * "<dir>/assets"; set at load.
+                                          * The [[level]] rows read it. */
+    openpete_mod_asset_dirs_t assets; /* where an asset is looked for, own
+                                       * files first (mod_files.h); of an
+                                       * entered mod, its registered roots */
+    char  files_digest[65]; /* what a savestate's tag takes of the made files
+                             * (mod_scan_levels), "" without any */
     char  log_tag[MOD_ID_MAX + 8]; /* "mod:<id>" */
     mod_fvec deps;       /* mod_dep_t */
     mod_game_list_t games; /* [mod] requires_games and optional_games */
@@ -447,7 +456,6 @@ struct openpete_mod {
                           * implied by the entry's order event */
     mod_fvec order_ev;   /* mod_order_ev_t; its override-order events
                           * (mod_order_note), in session order */
-    int   has_assets;    /* assets/ overlay root exists (boot-scoped) */
     /* Set by a deferred entry on the guest thread, taken by the renderer's
      * next compose (openpete_mods_take_entered), which queues the mod's
      * pipelines. */
@@ -2030,11 +2038,14 @@ static void mod_register_key_defaults(const struct openpete_mod* mod, int enable
 static int mod_enter_deferred(struct openpete_mod* mod);
 static int mod_check_prepare(const char* id, void* dl, int declared);
 static int prep_entry_check(struct openpete_mod* mod);
-static int prep_enter_late(struct openpete_mod* mod);
+static int prep_choose_late(struct openpete_mod* mod);
 static int prep_reload_check(struct openpete_mod* mod, int prepares, void* dl, const char* path, int from_src);
 static void prep_ask_again(struct openpete_mod* mod);
 static const char* api_prepared_dir(openpete_mod_t* self);
 static void prep_report(void);
+static void mod_select_assets(struct openpete_mod* mod);
+static void mod_replace_assets(struct openpete_mod* mod, const openpete_mod_asset_dirs_t* was);
+static void modset_tags_drop(void);
 
 static int build_mod(struct openpete_mod* mod, const char* sdk_dir,
                      char* so_path, size_t so_path_len);
@@ -2134,7 +2145,8 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
      * it started stop before its registrations go. */
     (void)mod_run_shutdown_hook(mod, "reload");
     mod_strip_registrations(mod);
-    mod->prep_sel = mod->prep_next;
+    const openpete_mod_asset_dirs_t was = mod->assets;
+    const int prepared = mod->prep_declared;
     /* From here the fresh object is the mod's and the mod set has changed,
      * also when the entry fails: a later reload starts from this object, and
      * rewind history and the runahead snapshot are void. */
@@ -2158,8 +2170,13 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
     openpete_mods_config_load(mod, mod->dir, mod->log_tag);
     (void)config_compute_key(mod->dir, mod->cfg_key);
     (void)openpete_mods_shader_watch_key(mod->dir, mod->shader_key);
-    if (prep_entry_check(mod) != 0) return;
-    if (mod_call_entry(mod, entry, OPENPETE_MODS_CTX_RELOAD_ENTRY) != 0) {
+    mod->prep_sel = mod->prep_next;
+    if (prepared || mod->prep_declared) mod_select_assets(mod);
+    const int rc = prep_entry_check(mod) != 0 ? -1 : mod_call_entry(mod, entry, OPENPETE_MODS_CTX_RELOAD_ENTRY);
+    /* Also when the entry failed: the roots, the result and the savestate tag
+     * name the same files at every moment, and the next reload starts there. */
+    mod_replace_assets(mod, &was);
+    if (rc != 0) {
         OPL_ERROR_F("mods", "%s: reload entry failed - mod is now INERT",
                     mod->id);
         return;
@@ -2414,7 +2431,6 @@ typedef struct {
     int  on;
     int  defer_logged; /* one deferral notice per request, not per tick */
     int  seen;         /* the applying line is logged; once per request */
-    int  prep_logged;  /* one prepare-wait notice per request */
 } toggle_req_t;
 /* Requests the queue allocates up front; it grows past this. */
 #define TOGGLE_Q_INIT 16
@@ -2467,7 +2483,7 @@ int openpete_mods_menu_info(int i, openpete_mods_menu_info_t* out) {
     out->sim_mutative = mod_is_mutative(m);
     out->has_ui      = m->ui_body != NULL || m->status_n > 0;
     out->ui_always   = m->ui_always;
-    out->has_assets  = m->has_assets;
+    out->has_assets  = m->assets.n > 0;
     out->has_src     = m->has_src;
     out->has_cfg     = mod_cfg_count(m);
     out->imgui_calls = m->imgui_calls;
@@ -2477,6 +2493,13 @@ int openpete_mods_menu_info(int i, openpete_mods_menu_info_t* out) {
     out->held            = m->held;
     out->without         = m->prep_sel.why;
     return 1;
+}
+
+void openpete_mods_prepared(int i, const char** key, const char** digest, int* overridden) {
+    const mod_prep_sel_t* sel = &mod_at(i)->prep_sel;
+    *key = sel->key;
+    *digest = sel->digest;
+    *overridden = sel->overridden;
 }
 
 int openpete_mods_bundle_paths(int i, const char** dir, const char** obj) {
@@ -2867,6 +2890,7 @@ typedef struct {
     int  pin;                     /* its mod's api pin */
     int  filter;                  /* a texture filter's file, checked with the keys of row */
     openpete_mod_filter_t row;    /* its name unset, its path that of this item */
+    char made[OPENPETE_PATH_MAX]; /* the directory of its prepared files, "" for none */
 } prep_item_t;
 
 /* The shader prepare job's argument, owned by the job. */
@@ -2900,6 +2924,7 @@ static int prep_add(prep_shaders_t* ps, const struct openpete_mod* mod, const ch
     prep_item_t* it = &ps->items[ps->n++];
     snprintf(it->id, sizeof it->id, "%s", mod->id);
     snprintf(it->dir, sizeof it->dir, "%s", mod->dir);
+    snprintf(it->made, sizeof it->made, "%s", mod->prep_sel.dir);
     snprintf(it->path, sizeof it->path, "%s", path);
     it->pin = (int)mod->api_pin;
     it->filter = 0;
@@ -2936,13 +2961,16 @@ static void prep_collect(const struct openpete_mod* mod, prep_shaders_t* ps, int
     }
     prep_add_filters(ps, mod);
     if (mod->dl) {
-        char dir[MOD_PATH_MAX + 16], rel[160];
+        char dir[OPENPETE_PATH_MAX + 16], rel[160];
         char names[64][128];
-        snprintf(dir, sizeof dir, "%s/shaders", mod->dir);
-        const int n = openpete_mod_shader_list_dir_sorted(dir, ".vert;.frag", names, 64);
-        for (int i = 0; i < n; i++) {
-            snprintf(rel, sizeof rel, "shaders/%.127s", names[i]);
-            (void)prep_add(ps, mod, rel, 1);
+        const char* const from[] = { mod->dir, mod->prep_sel.dir };
+        for (int k = 0; k < 2 && from[k][0]; k++) {
+            snprintf(dir, sizeof dir, "%s/shaders", from[k]);
+            const int n = openpete_mod_shader_list_dir_sorted(dir, ".vert;.frag", names, 64);
+            for (int i = 0; i < n; i++) {
+                snprintf(rel, sizeof rel, "shaders/%.127s", names[i]);
+                (void)prep_add(ps, mod, rel, 1);
+            }
         }
     }
     for (int d = 0; d < mod_dep_count(mod); d++) {
@@ -2973,14 +3001,15 @@ static int mod_entry_neutral(const struct openpete_mod* mod, int depth) {
  * @param it The item.
  * @return 0, or -1 when it failed; the entry logs why. */
 static int prep_item_run(const prep_item_t* it) {
-    if (!it->filter) return openpete_mods_shader_prepare(it->id, it->dir, it->path, it->pin) == 0 ? 0 : -1;
+    const openpete_mod_files_t at = { it->dir, it->made, it->made[0] != '\0' };
+    if (!it->filter) return openpete_mods_shader_prepare(it->id, &at, it->path, it->pin) == 0 ? 0 : -1;
     openpete_mod_filter_t row = it->row;
     char path[sizeof it->path];
     openpete_mod_filter_report_t said;
     snprintf(path, sizeof path, "%s", it->path);
     row.name = NULL;
     row.shader = path;
-    return openpete_mod_filter_load(it->dir, &row, &said) ? 0 : -1;
+    return openpete_mod_filter_load(&at, &row, &said) ? 0 : -1;
 }
 
 /** @brief Prepare-worker step: prepare every listed item for the entry (prep_item_run).
@@ -3018,6 +3047,26 @@ static void prep_forget(const struct openpete_mod* mod, int depth) {
     }
 }
 
+/** @brief Choose the prepared files a live enable of a mod reads, those of the dependencies it enters first included.
+ *
+ * It stands before everything that asks what the mod is made of: the shaders
+ * to compile, and whether the entry can change gameplay state, which made
+ * level data does.
+ * @param mod The mod.
+ * @param depth Dependency depth of @p mod.
+ * @return 0, or -1 at the first mod of the entry's order that may not enter; the entry stops there. */
+static int prep_choose(struct openpete_mod* mod, int depth) {
+    if (mod->entered) return 0;
+    if (depth > MOD_PREP_DEPTH) return -1;
+    for (int d = 0; d < mod_dep_count(mod); d++) {
+        struct openpete_mod* dep = mod_by_id(mod_dep_at(mod, d)->id);
+        if (!dep || prep_choose(dep, depth + 1) != 0) return -1;
+    }
+    if (mod->prep_declared && prep_choose_late(mod) != 0) return -1;
+    mod_select_assets(mod);
+    return 0;
+}
+
 /** @brief Start the off-thread prepare of a neutral mod's live enable when it has shaders to compile.
  *
  * @param mod The mod; its prep is set when a job was queued. */
@@ -3041,19 +3090,22 @@ static void prep_start(struct openpete_mod* mod) {
  * and parked (openpete_mods_shader_prepare) and compiles nothing on this
  * thread, and a compile the worker failed fails again from its memo with
  * the same log lines. A mutative entry runs at once and compiles here, so
- * it lands on the tick its enable was drained on.
+ * it lands on the tick its enable was drained on. The prepared files are
+ * chosen before the job and again after it, since a setting may have changed
+ * meanwhile.
  * @param mod The mod, not yet entered.
- * @param cur The request; its prep_logged gates the wait notice.
  * @return 1 while the prepare runs, 0 when entered, -1 when entry failed. */
-static int toggle_enter(struct openpete_mod* mod, toggle_req_t* cur) {
-    prep_start(mod);
-    if (mod->prep && !mod_prep_done(mod->prep)) {
-        if (!cur->prep_logged) {
+static int toggle_enter(struct openpete_mod* mod) {
+    const int waited = mod->prep != NULL;
+    if (waited && !mod_prep_done(mod->prep)) return 1;
+    const int chosen = prep_choose(mod, 0);
+    if (!waited && chosen == 0) {
+        prep_start(mod);
+        if (mod->prep) {
             OPL_INFO_F("mods", "live toggle: \"%s\" waits for its shader compile on the "
                        "prepare worker", mod->id);
-            cur->prep_logged = 1;
+            return 1;
         }
-        return 1;
     }
     unsigned sim0 = 0, sim1 = 0;
     openpete_mods_shader_compile_counts(&sim0, NULL);
@@ -3171,7 +3223,7 @@ static void toggle_queue_drain(CPUState* cpu, unsigned canonical_tick) {
             *(toggle_req_t*)mod_fvec_at(&s_toggle_q, kept++) = cur;
             continue;
         }
-        const int entry = (on && !mod->entered) ? toggle_enter(mod, &cur) : 0;
+        const int entry = (on && !mod->entered) ? toggle_enter(mod) : 0;
         if (entry > 0) {
             *(toggle_req_t*)mod_fvec_at(&s_toggle_q, kept++) = cur;
             continue;
@@ -3337,6 +3389,9 @@ static int mod_is_mutative(const struct openpete_mod* m) {
 static char* s_tag;
 static int   s_tag_built = 0;
 
+/** @brief Drop the cached modset tags; the next reader builds them again. */
+static void modset_tags_drop(void) { s_tag_built = 0; }
+
 /* Returned by both accessors when the tag block cannot be allocated: no
  * stored tag equals it, so a load is refused rather than admitted under
  * the empty (vanilla) tag. */
@@ -3447,6 +3502,7 @@ static void modset_members(mod_fvec* pick) {
         slot->id = m->id;
         slot->version = m->version;
         slot->level_data_only = !mod_mutates_by_code(m);
+        slot->files = m->files_digest;
     }
 }
 
@@ -3465,14 +3521,17 @@ static void modset_tags_build(void) {
     const uint64_t oh = openpete_modset_order_hash(
         (const openpete_modset_event_t*)mod_fvec_data(&ev), (int)mod_fvec_count(&ev));
     const size_t ord_len = openpete_modset_format_order(NULL, 0, ms, n, oh);
-    s_tag = (char*)malloc(set_len + ord_len + 2);
+    char files[OPENPETE_MODSET_FILES_CAP];
+    openpete_modset_format_files(files, ms, n);
+    s_tag = (char*)malloc(set_len + ord_len + sizeof files + 1);
     if (s_tag) {
         openpete_modset_format_set(s_tag, set_len + 1, ms, n);
         openpete_modset_format_order(s_tag + set_len + 1, ord_len + 1, ms, n,
                                      oh);
+        memcpy(s_tag + set_len + 1 + ord_len, files, strlen(files) + 1);
     } else {
         OPL_ERROR_F("mods", "modset tag: allocation of %zu bytes failed",
-                    set_len + ord_len + 2);
+                    set_len + ord_len + sizeof files + 1);
     }
     mod_fvec_free(&pick);
     mod_fvec_free(&ev);
@@ -3782,7 +3841,7 @@ static uint32_t api_guest_alloc(openpete_mod_t* self, uint32_t size,
 }
 
 
-/** @brief Play `<asset dir>/sfx/own/<name>.wav` once through openpete_mod_sound_play.
+/** @brief Play `sfx/own/<name>.wav` of the mod's asset directories (openpete_mod_files_asset_find) once through openpete_mod_sound_play.
  *
  * Host-side and additive, so it carries no purity gate and is legal from
  * present hooks. A name containing ".." is refused.
@@ -3790,8 +3849,9 @@ static uint32_t api_guest_alloc(openpete_mod_t* self, uint32_t size,
 static int api_sfx_play(openpete_mod_t* self, const char* name,
                           float gain) {
     if (!self || !name || strstr(name, "..")) return -1;
-    char path[MOD_PATH_MAX + 96];
-    snprintf(path, sizeof path, "%s/sfx/own/%s.wav", self->assets_dir, name);
+    char path[OPENPETE_PATH_MAX + 96], rel[MOD_PATH_MAX];
+    snprintf(rel, sizeof rel, "sfx/own/%s.wav", name);
+    (void)openpete_mod_files_asset_find(&self->assets, rel, path, sizeof path);
     return openpete_mod_sound_play(path, gain);
 }
 
@@ -3801,6 +3861,11 @@ const char* openpete_mods_id_of(openpete_mod_t* self) {
 
 const char* openpete_mods_dir_of(openpete_mod_t* self) {
     return self ? self->dir : NULL;
+}
+
+void openpete_mods_files_of(openpete_mod_t* self, openpete_mod_files_t* out) {
+    *out = (openpete_mod_files_t){ 0 };
+    if (self) *out = (openpete_mod_files_t){ self->dir, self->prep_sel.dir, self->prep_declared };
 }
 
 int openpete_mods_load_index_of(openpete_mod_t* self) {
@@ -6277,17 +6342,18 @@ static void mod_register_materials(struct openpete_mod* mod) {
  * mod with an object (mod_call_entry) and of one without. */
 static void mod_register_rows(struct openpete_mod* mod) {
     mod_register_materials(mod);
-    openpete_mods_filters_arm(&mod->filters, mod->id, mod->dir);
+    openpete_mod_files_t at;
+    openpete_mods_files_of(mod, &at);
+    openpete_mods_filters_arm(&mod->filters, mod->id, &at);
 }
 
-/** @brief Register a mod's selected asset directory as an overlay root when it has one.
+/** @brief Register the asset directories mod_select_assets found as overlay roots.
  *
- * The directory is mod->assets_dir, chosen by mod_select_assets. Called
+ * Called
  * after entry, so roots register in entry order; the texture and music
  * namespaces consume them. */
 static void mod_register_assets(struct openpete_mod* mod) {
-    if (!mod->has_assets) return;
-    (void)openpete_mods_register_asset_root(mod->assets_dir, mod->id);
+    (void)openpete_mods_register_asset_roots(&mod->assets, mod->id);
 }
 
 /** @brief Name the running game's i-th level data file below an asset directory.
@@ -6297,17 +6363,46 @@ static int mod_level_file(int i, char* rel, size_t cap) {
     return ops && ops->level_file ? ops->level_file(i, rel, cap) : -1;
 }
 
-/** @brief Return whether an asset directory holds a file the running game reads as level data. */
-static int assets_hold_levels(const char* assets) {
-    char path[OPENPETE_PATH_MAX + 64], rel[64];
+/** @brief Return whether a path below a directory names something. */
+static int is_below(const char* dir, const char* rel) {
+    char path[OPENPETE_PATH_MAX + 64];
     struct stat st;
-    snprintf(path, sizeof path, "%s/wad", assets);
-    if (stat(path, &st) != 0) return 0;
-    for (int i = 0; mod_level_file(i, rel, sizeof rel) == 0; i++) {
-        snprintf(path, sizeof path, "%s/%s", assets, rel);
-        if (stat(path, &st) == 0 && !S_ISDIR(st.st_mode)) return 1;
+    snprintf(path, sizeof path, "%s/%s", dir, rel);
+    return stat(path, &st) == 0;
+}
+
+/** @brief Look for the level data the running game reads from a mod's asset directories, and set files_digest.
+ *
+ * The digest is that of the mod's result, and with it the names of the made
+ * level files that the mod's folder overrides: a state saved with the
+ * folder's file is not one of the made file. What the folder's file holds is
+ * the mod's version to tell, as for a mod without a prepare step.
+ * @param mod The mod, its result chosen and its asset directories listed.
+ * @return 1 when there is a level data file, else 0. */
+static int mod_scan_levels(struct openpete_mod* mod) {
+    const int last = mod->assets.n - 1;
+    const char* const made = mod->prep_sel.dir;
+    const int has_made = last > 0 && made[0] && strncmp(mod->assets.dir[last], made, strlen(made)) == 0;
+    int any = 0, found = 0, overridden = 0;
+    char path[OPENPETE_PATH_MAX], rel[64];
+    openpete_sha256_ctx names;
+    memcpy(mod->files_digest, mod->prep_sel.digest, sizeof mod->files_digest);
+    for (int i = 0; i <= last; i++) any |= is_below(mod->assets.dir[i], "wad");
+    openpete_sha256_init(&names);
+    openpete_sha256_update(&names, mod->files_digest, strlen(mod->files_digest));
+    for (int i = 0; any && mod_level_file(i, rel, sizeof rel) == 0; i++) {
+        const int from = openpete_mod_files_asset_find(&mod->assets, rel, path, sizeof path);
+        found |= from >= 0;
+        if (!has_made || from < 0 || from == last || !is_below(mod->assets.dir[last], rel)) continue;
+        openpete_sha256_update(&names, rel, strlen(rel) + 1);
+        overridden = 1;
     }
-    return 0;
+    if (overridden) {
+        uint8_t sum[32];
+        openpete_sha256_final(&names, sum);
+        openpete_sha256_hex(sum, mod->files_digest);
+    }
+    return found;
 }
 
 /** @brief Record that a mod's assets hold level data, and log it when the manifest declares sim_mutative = false.
@@ -6325,17 +6420,36 @@ static void mod_note_level_files(struct openpete_mod* mod, int found) {
  * `assets/<game id>/` when that directory exists, else `assets/`: a mod
  * shipping content for several games keeps one subtree per game, named in
  * that game's own terms, and a single-game mod keeps its flat tree. Sets
- * mod->assets_dir and mod->has_assets. */
+ * mod->assets_dir, and mod->assets from the folder and the prepared files:
+ * again after each choice of a result, since the savestate tag names the
+ * files the mod runs with. */
 static void mod_select_assets(struct openpete_mod* mod) {
     struct stat st;
+    openpete_mod_files_t at;
+    openpete_mods_files_of(mod, &at);
+    openpete_mod_files_asset_dirs(&at, game_get_id(), &mod->assets);
     snprintf(mod->assets_dir, sizeof mod->assets_dir, "%s/assets/%s",
              mod->dir, game_get_id());
-    mod->has_assets = stat(mod->assets_dir, &st) == 0 && S_ISDIR(st.st_mode);
-    if (!mod->has_assets) {
+    if (stat(mod->assets_dir, &st) != 0 || !S_ISDIR(st.st_mode))
         snprintf(mod->assets_dir, sizeof mod->assets_dir, "%s/assets", mod->dir);
-        mod->has_assets = stat(mod->assets_dir, &st) == 0 && S_ISDIR(st.st_mode);
-    }
-    mod_note_level_files(mod, mod->has_assets && assets_hold_levels(mod->assets_dir));
+    mod_note_level_files(mod, mod_scan_levels(mod));
+    modset_tags_drop();
+}
+
+/** @brief Replace a reloaded mod's overlay roots when its asset directories are no longer those registered.
+ *
+ * Only a mod that has or had a prepare step can come to other directories;
+ * the roots of any other stay as its first entry registered them.
+ * @param mod The mod, its directories selected and its new entry run or refused.
+ * @param was The directories its roots were registered from. */
+static void mod_replace_assets(struct openpete_mod* mod, const openpete_mod_asset_dirs_t* was) {
+    int same = was->n == mod->assets.n;
+    for (int i = 0; same && i < was->n; i++) same = strcmp(was->dir[i], mod->assets.dir[i]) == 0;
+    if (same) return;
+    const int first = openpete_mods_asset_root_count();
+    mod_register_assets(mod);
+    openpete_mods_retire_asset_roots(mod->id, first);
+    s_toggle_epoch++;
 }
 
 /** @brief Register a mod's [[level]] rows with the content registry from its asset directory.
@@ -6516,7 +6630,8 @@ int openpete_mods_take_entered(const char** out, int cap) {
  * priority; a restart slots the mod into enabled.txt order. Each mod it
  * enters gets its late_entered flag set, which the renderer's next compose
  * takes (openpete_mods_take_entered). A no-op for a mod already entered.
- * @return 0, or -1 when a dependency is not loaded or an entry fails. */
+ * The caller has chosen the prepared files of all of them (prep_choose).
+ * @return 0, or -1 when a mod is held, a dependency is not loaded or an entry fails. */
 static int mod_enter_deferred(struct openpete_mod* mod) {
     if (mod->entered) return 0;
     for (int d = 0; d < mod_dep_count(mod); d++) {
@@ -6534,7 +6649,10 @@ static int mod_enter_deferred(struct openpete_mod* mod) {
         }
         if (mod_enter_deferred(dep) != 0) return -1;
     }
-    if (prep_enter_late(mod) != 0) return -1;
+    /* A mod without a prepare step was held for a dependency alone, and each
+     * of them has entered. */
+    if (!mod->prep_declared) mod->held[0] = 0;
+    if (mod->held[0]) return -1;
     if (mod->dl) {
         if (mod_run_entry(mod) != 0) return -1;
     } else {
@@ -7949,6 +8067,22 @@ static void prep_hold(struct openpete_mod* mod, const char* fmt, ...) {
     OPL_ERROR_F("mods", "%s: stays off: %s", mod->id, mod->held);
 }
 
+/** @brief Log each made file the engine takes from the mod's folder instead, and count them.
+ * @param mod The mod.
+ * @param f The outcome, a hit.
+ * @return The number. */
+static int prep_note_overridden(const struct openpete_mod* mod, const openpete_prep_found_t* f) {
+    int n = 0;
+    for (int i = 0; i < f->output_count; i++) {
+        char by[OPENPETE_PATH_MAX];
+        if (!openpete_mod_files_overridden(mod->dir, f->outputs[i], game_get_id(), by, sizeof by)) continue;
+        n++;
+        OPL_WARN_F("mods", "%s: %s in the mod's folder is used in place of the generated %s; delete it to use the "
+                   "generated one", mod->id, by, f->outputs[i]);
+    }
+    return n;
+}
+
 /** @brief Turn the outcome of a lookup or a run into what the mod's entry reads.
  *
  * A mod with `required = false` enters without a directory when its step
@@ -7962,8 +8096,10 @@ static mod_prep_sel_t prep_select(const struct openpete_mod* mod, int optional, 
     if (f->state == OPENPETE_PREP_HIT) {
         snprintf(sel.dir, sizeof sel.dir, "%s", f->dir);
         snprintf(sel.key, sizeof sel.key, "%s", openpete_prep_key_hex(f->key));
+        memcpy(sel.digest, f->digest, sizeof sel.digest);
         sel.state = MOD_PREP_READY;
         OPL_INFO_F("mods", "%s: prepared files: %s", mod->id, sel.dir);
+        sel.overridden = prep_note_overridden(mod, f);
     } else if (optional) {
         sel.state = MOD_PREP_WITHOUT;
         snprintf(sel.why, sizeof sel.why, "%s", f->why[0] ? f->why : "unknown reason");
@@ -8224,22 +8360,16 @@ static int prep_entry_check(struct openpete_mod* mod) {
  * A run belongs to the start, so any other mod stays off until then. To
  * switch it on is to ask for another try: a remembered failure is forgotten.
  * The settings are loaded again first, since the entry reads them from the
- * mod's table and config.toml may have changed since boot. A mod without a
- * prepare step was held for a dependency alone, and each of its dependencies
- * has entered by now.
- * @param mod The mod.
+ * mod's table and config.toml may have changed since boot.
+ * @param mod The mod, with a prepare step.
  * @return 0, or -1 with the reason on the mod's row. */
-static int prep_enter_late(struct openpete_mod* mod) {
-    if (!mod->prep_declared && !mod->held[0]) return 0;
+static int prep_choose_late(struct openpete_mod* mod) {
     openpete_prep_found_t f = { 0 };
     const int pt_was = openpete_present_thread_borrow();   /* the Mods tab reads the settings and the reason */
-    if (mod->prep_declared) {
-        openpete_mods_config_load(mod, mod->dir, mod->log_tag);
-        (void)config_compute_key(mod->dir, mod->cfg_key);
-        prep_stored(mod, openpete_mods_config_table(mod), !mod->prep_optional, &f);
-    }
-    if (!mod->prep_declared) mod->held[0] = 0;
-    else if (f.state == OPENPETE_PREP_HIT || (f.state == OPENPETE_PREP_FAILED && mod->prep_optional)) prep_settle(mod, &f);
+    openpete_mods_config_load(mod, mod->dir, mod->log_tag);
+    (void)config_compute_key(mod->dir, mod->cfg_key);
+    prep_stored(mod, openpete_mods_config_table(mod), !mod->prep_optional, &f);
+    if (f.state == OPENPETE_PREP_HIT || (f.state == OPENPETE_PREP_FAILED && mod->prep_optional)) prep_settle(mod, &f);
     else if (mod->boot_on) prep_hold(mod, "its files are prepared when the game starts; restart the game");
     else {
         char where[MOD_PATH_MAX + 16];

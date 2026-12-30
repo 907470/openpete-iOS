@@ -9,6 +9,7 @@
 #ifndef OPENPETE_MOD_FILTER_STORE_H
 #define OPENPETE_MOD_FILTER_STORE_H
 
+#include "mod_files.h"
 #include "mod_filter.h"
 #include "mod_filter_source.h"
 #include "openpete_texture_filter.h"
@@ -29,11 +30,11 @@ typedef struct {
  * Any thread; the prepare worker calls it so that the entry finds the
  * result. The compiler recurses with the file's expressions: the calling
  * thread needs 512 KB of stack. Logs nothing.
- * @param mod_dir The mod's folder.
+ * @param at The mod's directories; what the check comes to is kept in its folder.
  * @param row The block.
  * @param said Receives what there is to say.
  * @return The filter, or NULL when it is refused. */
-const openpete_filter_t* openpete_mod_filter_load(const char* mod_dir, const openpete_mod_filter_t* row,
+const openpete_filter_t* openpete_mod_filter_load(const openpete_mod_files_t* at, const openpete_mod_filter_t* row,
                                                   openpete_mod_filter_report_t* said);
 
 /** @brief Return how many files were checked, those of equal bytes and keys counted once.

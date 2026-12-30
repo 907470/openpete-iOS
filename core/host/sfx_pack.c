@@ -26,9 +26,9 @@
 #define SP_SPU_SIZE  (512u * 1024u)
 
 typedef struct {
-    char dir[512];
+    char dir[OPENPETE_PATH_MAX + 16];   /* an asset root and /sfx */
     char label[80];
-    char owner[64];     /* "" = base/user source, always serves */
+    int  root;          /* asset root index + 1; 0 = base/user source, always serves */
 } sp_source;
 
 typedef struct {
@@ -37,7 +37,7 @@ typedef struct {
     char     owner[64];  /* code entries: the registering mod ("" = engine) */
     int      raw;        /* code entries: the sample at `rate` under the game's
                           * pitch as written - no base-pitch fold */
-    char     path[640];
+    char     path[OPENPETE_PATH_MAX + 272];   /* a source's directory and a file name */
     long     mtime;
     long     size;
     /* decoded by the decode worker, or by the callback when it reaches an
@@ -48,6 +48,7 @@ typedef struct {
     int      count;
     uint32_t rate;
     int      loop_start, loop_len;
+    int      named;      /* its first use was logged */
 } sp_entry;
 
 typedef struct {
@@ -94,10 +95,10 @@ static sp_entry* entry_push(void) {
 }
 static sp_ident  s_cache[SP_CACHE_MAX];
 static unsigned  s_gen;
-static char      s_dir_override[512];
+static char      s_dir_override[OPENPETE_PATH_MAX];
 static int       s_seen_roots;
 static int       s_verify = -1;
-static int       s_log = -1;     /* OPENPETE_SFXPACK_LOG: name the misses */
+static int       s_log = -1;     /* OPENPETE_SFXPACK_LOG: name the misses, and each file at its first use */
 static sfx_pack_pitch_reader_fn  s_pitch_reader;
 static sfx_pack_name_resolver_fn s_name_resolver;
 static sfx_pack_census_t s_census;
@@ -458,20 +459,21 @@ static void scan_dir(int si)
 /** @brief Append mod asset root r's `sfx` directory as a source and scan it.
  *
  * The source is labelled "mod <owner>" and carries the owner id, which
- * gates its entries on the mod being enabled. Nothing is added when the
- * root does not exist or the source table cannot grow.
+ * gates its entries (entry_enabled). A retired root's source is empty: the
+ * entries name their source by index, which has to stay. Nothing is added
+ * when the source table cannot grow.
  * @param r Asset root index from openpete_mods_asset_root. */
 static void add_root_source(int r)
 {
     const char* owner = NULL;
     const char* root = openpete_mods_asset_root(r, &owner);
-    if (!root) return;
     sp_source* src = src_push();
     if (!src) return;
+    src->root = r + 1;
+    if (!root) return;
     int si = src_count() - 1;
     snprintf(src->dir, sizeof src->dir, "%s/sfx", root);
     snprintf(src->label, sizeof src->label, "mod %s", owner ? owner : "?");
-    snprintf(src->owner, sizeof src->owner, "%s", owner ? owner : "");
     scan_dir(si);
 }
 
@@ -516,7 +518,7 @@ static void add_game_sources(const char* folder, const char* label)
 
 /** @brief Rebuild the source table and refresh the entry table from the directories.
  *
- * Drops file entries whose file no longer stats and keeps code-registered
+ * Drops file entries whose file no longer stats or whose root is retired, and keeps code-registered
  * entries. Sources are then re-added in a fixed order: the dir override or
  * OPENPETE_SFXPACK_DIR as one folder when either is set; otherwise the
  * default folders, `assets/sfx` beside the executable then `assets/sfx` in
@@ -533,7 +535,8 @@ static void rescan(void)
     for (int i = 0; i < entry_count(); i++) {
         struct stat st;
         sp_entry* e = entry_at(i);
-        if (e->src < 0 || stat(e->path, &st) == 0) *entry_at(keep++) = *e;
+        const int root = e->src < 0 ? 0 : src_at(e->src)->root;
+        if (e->src < 0 || ((!root || openpete_mods_asset_root(root - 1, NULL)) && stat(e->path, &st) == 0)) *entry_at(keep++) = *e;
         else entry_release(e);
     }
     mod_fvec_truncate(&s_entries, (size_t)keep);
@@ -595,11 +598,12 @@ static const sp_ident* ident_lookup(uint32_t addr)
 
 /* ── match ───────────────────────────────────────────────────────── */
 
-/** @brief Return 1 when entry e may serve: its owner (the registering mod, or its source's mod) is empty or enabled. */
+/** @brief Return 1 when entry e may serve: the mod that registered it is enabled, or its source is a base folder or a root that serves. */
 static int entry_enabled(const sp_entry* e)
 {
-    const char* owner = e->src < 0 ? e->owner : src_at(e->src)->owner;
-    return !owner[0] || openpete_mods_is_enabled(owner);
+    if (e->src < 0) return !e->owner[0] || openpete_mods_is_enabled(e->owner);
+    const int root = src_at(e->src)->root;
+    return !root || openpete_mods_asset_root_serves(root - 1);
 }
 
 /** @brief Return the enabled entry that best matches the sample identity id keyed at addr, or NULL.
@@ -667,6 +671,34 @@ static const char* verify_fault(const sp_entry* e, const short* pcm, int n, int 
     return ls != e->loop_start || ll != e->loop_len ? "loop differs" : NULL;
 }
 
+/** @brief Return the pitch to fold into an entry's rate, so that it sounds right under the game's pitch writes, or 0.
+ *
+ * A tagged file says "at its own rate this is the sound at base pitch P". With
+ * P folded in, the game's pitch write (p / 0x1000) lands at rate * p / P: the
+ * file's own rate at that base pitch, and the stock transposition for any other
+ * def that shares the sample. A symbolic file has no tag and sounds as it is at
+ * the def's base pitch, which folds instead. An untagged hash file is the raw
+ * sample at the decoder rate, and a pinned (flat) one keeps its own rate.
+ * @param e The entry.
+ * @param base_pitch The def's base pitch, 0 when it is not known.
+ * @return The pitch, 0 for none. */
+static int entry_fold(const sp_entry* e, int base_pitch)
+{
+    if (e->id.flat) return 0;
+    if (e->id.kind == OP_SFX_NAME_HASH && e->id.pitch > 0) return e->id.pitch;
+    return e->id.kind == OP_SFX_NAME_SYMBOLIC && !e->raw && base_pitch > 0 ? base_pitch : 0;
+}
+
+/** @brief Log an entry the first time it plays in place of a sample, when OPENPETE_SFXPACK_LOG is set.
+ * @param e The entry.
+ * @param id The sample's identity, or NULL. */
+static void note_first_use(sp_entry* e, const sp_ident* id)
+{
+    if (s_log <= 0 || e->named) return;
+    e->named = 1;
+    OPL_INFO_F("sfxpack", "%s replaces %016llx", e->src < 0 ? e->id.name : e->path, (unsigned long long)(id ? id->hash : 0));
+}
+
 /** @brief Answer a voice key-on with the pack sample or one-shot PCM that replaces it, or decline.
  *
  * A one-shot arm outranks the pack. Otherwise the sample's identity is
@@ -730,25 +762,9 @@ static int override_cb(int voice, unsigned int addr, int stock_samples,
         return 0;
     }
 
-    uint32_t rate = e->rate;
-    int fold = 0;
-    if (e->id.flat) fold = 0;                 /* pinned: the file's own rate, always */
-    else if (e->id.kind == OP_SFX_NAME_HASH && e->id.pitch > 0) fold = e->id.pitch;
-    else if (e->id.kind == OP_SFX_NAME_SYMBOLIC && !e->raw && base_pitch > 0) fold = base_pitch;
-    if (fold > 0) {
-        /* Tagged: "at its own rate this file is the sound at base pitch
-         * P" (the FILE's tag). Fold P into the buffer rate; the game's
-         * pitch write (p / 0x1000) then lands at rate * p / P, which is
-         * the file's own rate at that base pitch and the stock
-         * transposition for any other def sharing the sample. Round to
-         * nearest, the inverse of the dump's rounding. */
-        /* A symbolic file has no tag: it "sounds as-is at THIS def's
-         * base pitch" (the natural DAW export), so the def's own pitch
-         * folds instead. An untagged hash file is the raw sample at the
-         * decoder rate and folds nothing. */
-        rate = (uint32_t)(((uint64_t)e->rate * 0x1000u + (uint32_t)fold / 2) /
-                          (uint32_t)fold);
-    }
+    const int fold = entry_fold(e, base_pitch);
+    /* Rounds to nearest, the inverse of the dump's rounding. */
+    const uint32_t rate = fold > 0 ? (uint32_t)(((uint64_t)e->rate * 0x1000u + (uint32_t)fold / 2) / (uint32_t)fold) : e->rate;
     out->pcm        = e->pcm;
     out->count      = e->count;
     out->rate       = rate;
@@ -757,6 +773,7 @@ static int override_cb(int voice, unsigned int addr, int stock_samples,
     out->flat       = e->id.flat;
     out->done       = override_done;
     if (openpete_speculative) return 1;
+    note_first_use(e, id);
     s_census.replaced++;
 
     if (s_verify < 0) {

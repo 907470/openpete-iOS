@@ -122,6 +122,29 @@ static void check_module(int m)
     check(!taken(path, hash[k_mod[m].iface]), path, "refused without the module");
 }
 
+/** @brief Check that a module in the mod's folder is taken before a source that its prepare step made, one that does not compile. */
+static void check_made(void)
+{
+    const char *const path = k_mod[1].path;
+    char made[600], hash[65], full[700];
+    openpete_mod_glsl_input_t in;
+    uint32_t *words = NULL;
+    snprintf(made, sizeof made, "%s/made", s_mod_dir);
+    snprintf(full, sizeof full, "made/%s", path);
+    if (mkdir(made, 0755) != 0) { perror(made); exit(1); }
+    put(full, "", "broken", 6);
+    openpete_mod_glsl_input_init(&in, k_mod[1].text, OPENPETE_MOD_GLSL_STAGE_FRAG, s_mod_dir, path, s_sdk_dir);
+    const size_t n = openpete_mod_glsl_compile(&in, NULL, NULL, &words);
+    if (openpete_mod_shader_interface_hash(s_sdk_dir, k_mod[1].iface, hash) != 0) exit(1);
+    put(path, ".spv", words, n * sizeof *words);
+    free(words);
+    s_made_dir = made;
+    check(taken(path, hash), path, "the folder's module is taken before a made source");
+    drop(path, ".spv");
+    check(!taken(path, hash), path, "without it the made source is, and does not compile");
+    s_made_dir = NULL;
+}
+
 /* The reads of the material include under a breadcrumb, and those whose
  * breadcrumb names the mod and the shader. The build key reads the include
  * too, outside glslang and with no breadcrumb. */
@@ -179,6 +202,7 @@ int main(int argc, char **argv)
     snprintf(s_mod_dir, sizeof s_mod_dir, "/tmp/mod_shader_prebuilt.XXXXXX");
     if (!mkdtemp(s_mod_dir)) { perror("mkdtemp"); return 1; }
     for (int m = 0; m < (int)(sizeof k_mod / sizeof *k_mod); m++) check_module(m);
+    check_made();
     check_crumb();
     nftw(s_mod_dir, drop_entry, 8, FTW_DEPTH | FTW_PHYS);
     printf("mod_shader_prebuilt_test: %s\n", s_failed ? "FAIL" : "PASS");

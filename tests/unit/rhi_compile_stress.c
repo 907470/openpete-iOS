@@ -444,6 +444,12 @@ void openpete_mod_link_trace_set(unsigned long long *rec, unsigned long long (*c
 unsigned long long *openpete_mod_link_trace_rec(void) { return NULL; }
 /** @brief Stub of the link trace's clock. */
 unsigned long long openpete_mod_link_trace_now(void) { return 0; }
+/** @brief Stub of an input's directory among a mod's made files: none here. */
+void openpete_mod_glsl_input_made(openpete_mod_glsl_input_t *in, const char *made, const char *path)
+{
+    (void)made; (void)path;
+    in->made_shader_dir[0] = '\0';
+}
 /** @brief Stub of the link trace's file-read switch. */
 int openpete_mod_link_trace_io(int on) { (void)on; return 0; }
 /** @brief Stub of the glslang prewarm: nothing to build. */

@@ -156,28 +156,29 @@ static void log_notes(const char* path, const openpete_mod_filter_notes_t* n) {
 /** @brief Check one filter's file and log a refusal, or what there is to say of an accepted one.
  *
  * @return The filter, or NULL when it is refused. */
-static const openpete_filter_t* arm_one(const openpete_mod_filter_t* row, const char* id, const char* dir) {
+static const openpete_filter_t* arm_one(const openpete_mod_filter_t* row, const char* id, const openpete_mod_files_t* files) {
     char at[16] = "", path[2048];
     openpete_mod_filter_report_t r;
-    const openpete_filter_t* f = openpete_mod_filter_load(dir, row, &r);
-    snprintf(path, sizeof path, "%s/%s", dir, row->shader);
+    const openpete_filter_t* f = openpete_mod_filter_load(files, row, &r);
+    (void)openpete_mod_files_find(files, row->shader, path, sizeof path);
     if (f) {
         log_notes(path, &r.notes);
         OPL_DEBUG_F("mods", "%s: texture filter \"%s\" has the key %s", id, row->name, f->key);
         return f;
     }
-    shader_log(dir, row->shader, r.line, r.why);
+    shader_log(files->dir, row->shader, r.line, r.why);
     if (r.line) snprintf(at, sizeof at, ":%d", r.line);
     OPL_ERROR_F("mods", "%s%s: %s - %s draws hard squares and shows SHADER ERROR in the TEX FILTER row", path, at, r.why, id);
     return NULL;
 }
 
-void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, const char* dir) {
+void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, const openpete_mod_files_t* at) {
     openpete_mod_filter_set_t* s = own->set;
+    const char* const dir = at->dir;
     int refused = 0;
     for (int i = 0; s && i < s->manifest.n; i++) shader_log(dir, s->manifest.filter[i].shader, 0, NULL);
     for (int i = 0; s && i < s->manifest.n; i++) {
-        const openpete_filter_t* f = arm_one(&s->manifest.filter[i], id, dir);
+        const openpete_filter_t* f = arm_one(&s->manifest.filter[i], id, at);
         refused |= !f;
         lock();
         s->filter[i] = f;

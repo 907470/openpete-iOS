@@ -6,6 +6,7 @@
 #ifndef OPENPETE_MOD_LOADER_STUBS_H
 #define OPENPETE_MOD_LOADER_STUBS_H
 
+#include "mod_files.h"
 #include "mod_link_prefetch.h"
 #include "mod_prepare.h"
 #include "openpete_crash.h"
@@ -37,6 +38,9 @@ const char *openpete_mods_id_of(openpete_mod_t *self) { (void)self; return k_mod
  * @param self Unused.
  * @return The directory. */
 const char *openpete_mods_dir_of(openpete_mod_t *self) { (void)self; return s_mod_dir; }
+static const char *s_made_dir; /* the directory of the mod's prepared files, NULL for none */
+/** @brief Loader stub: the mod directory and s_made_dir. */
+void openpete_mods_files_of(openpete_mod_t *self, openpete_mod_files_t *out) { (void)self; *out = (openpete_mod_files_t){ s_mod_dir, s_made_dir, s_made_dir != NULL }; }
 /** @brief Return the staged SDK directory.
  *
  * @return s_sdk_dir. */

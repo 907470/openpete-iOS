@@ -32,6 +32,10 @@ int PsyX_SPUAL_DecodeSample(const u_char* adpcm, int bytes, short* out, int* loo
 int openpete_mods_is_enabled(const char* id) { (void)id; return 0; }
 /** @brief Mod registry stub: no asset roots. */
 int openpete_mods_asset_root_count(void) { return 0; }
+/** @brief Mod registry stub: no root serves. */
+int openpete_mods_asset_root_serves(int i) { (void)i; return 0; }
+/** @brief Mod registry stub: no mod has the file. */
+int openpete_mods_asset_find(int r, const char* rel, char* out, size_t cap) { (void)r; (void)rel; (void)out; (void)cap; return -1; }
 /** @brief Mod registry stub. */
 const char* openpete_mods_asset_root(int i, const char** owner) { (void)i; if (owner) *owner = NULL; return NULL; }
 int openpete_speculative;

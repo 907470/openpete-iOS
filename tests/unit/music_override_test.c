@@ -37,6 +37,10 @@ int openpete_paths_data_dir(const char* sub, char* out, size_t cap, int create) 
     return 0;
 }
 int openpete_mods_asset_root_count(void) { return 0; }
+/** @brief Mod registry stub: no root serves. */
+int openpete_mods_asset_root_serves(int i) { (void)i; return 0; }
+/** @brief Mod registry stub: no mod has the file. */
+int openpete_mods_asset_find(int r, const char* rel, char* out, size_t cap) { (void)r; (void)rel; (void)out; (void)cap; return -1; }
 const char* openpete_mods_asset_root(int i, const char** owner) { (void)i; (void)owner; return NULL; }
 int openpete_mods_is_enabled(const char* id) { (void)id; return 0; }
 unsigned openpete_mods_toggle_epoch(void) { return 0; }

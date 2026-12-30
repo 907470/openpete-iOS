@@ -41,6 +41,7 @@
 #include "mod_spv_reflect.h"
 #include "mod_mat_link.h"
 #include "mod_material_resolve.h"
+#include "mod_files.h"
 #include "mod_prepare.h"
 #include "mod_link_prefetch.h"
 #include "mod_twin.h"
@@ -125,6 +126,7 @@ typedef struct {
     const char* owner;       /* mod id: the loader's string, valid for the process (openpete_mods_id_of) */
     char        path[MOD_SHADER_PATH_MAX]; /* as registered, mod-relative */
     char        mod_dir[MOD_SHADER_PATH_MAX * 2]; /* the owner's directory, for a later source read */
+    char        made_dir[OPENPETE_PATH_MAX]; /* that of the files its prepare step made, "" for none */
     int         stage;       /* GLSLANG_STAGE_VERTEX / _FRAGMENT */
     uint32_t*   spv;         /* malloc'd SPIR-V words */
     size_t      spv_words;
@@ -329,25 +331,49 @@ static int key_update_file(openpete_sha256_ctx* hc, const char* path) {
     return 0;
 }
 
+/** @brief Return the directories a shader record was built from; they are the record's texts. */
+static openpete_mod_files_t files_of(const mod_shader_t* sh) {
+    return (openpete_mod_files_t){ sh->mod_dir, sh->made_dir, sh->made_dir[0] != '\0' };
+}
+
+/** @brief Find a shader's source by its mod-relative path (openpete_mod_files_find).
+ *
+ * A shader may be prebuilt: its path is then the one beside which
+ * `<path>.spv` lies. In each place the source stands before the module, and
+ * the module in the mod's folder before a made source.
+ * @param at The mod's directories.
+ * @param path The shader's mod-relative path.
+ * @param out Receives the path of the source, there or not.
+ * @param cap Size of @p out. */
+static void source_path(const openpete_mod_files_t* at, const char* path, char* out, size_t cap) {
+    char spv[MOD_SHADER_PATH_MAX + 8], module[OPENPETE_PATH_MAX];
+    const int source = openpete_mod_files_find(at, path, out, cap);
+    if (source == 0) return;
+    snprintf(spv, sizeof spv, "%s.spv", path);
+    const int prebuilt = openpete_mod_files_find(at, spv, module, sizeof module);
+    if (prebuilt == 0 || (prebuilt > 0 && source < 0)) snprintf(out, cap, "%.*s", (int)(strlen(module) - 4), module);
+}
+
 /** @brief Fill the compile input of a text that stands in a mod for one of its shaders: the source itself, or a module text made from it.
  *
  * @param in The input.
  * @param text The text; must outlive the input.
  * @param stage Its stage.
- * @param mod_dir The mod's directory.
+ * @param at The mod's directories.
  * @param path The shader's mod-relative path. */
-static void shader_input(openpete_mod_glsl_input_t* in, const char* text, int stage, const char* mod_dir,
+static void shader_input(openpete_mod_glsl_input_t* in, const char* text, int stage, const openpete_mod_files_t* at,
                          const char* path) {
-    openpete_mod_glsl_input_init(in, text, stage, mod_dir, path, openpete_mods_sdk_dir());
+    openpete_mod_glsl_input_init(in, text, stage, at->dir, path, openpete_mods_sdk_dir());
+    openpete_mod_glsl_input_made(in, at->made, path);
 }
 
 /** @brief Compute the key that names a shader source: the build key of its stock module.
  *
  * It changes with the source and with the compiler, not with an included
  * file, which the stamps check (openpete_mod_shader_stamp_current). */
-static void shader_source_key(const char* mod_dir, const char* path, int stage, const char* src, char key[65]) {
+static void shader_source_key(const openpete_mod_files_t* at, const char* path, int stage, const char* src, char key[65]) {
     openpete_mod_glsl_input_t in;
-    shader_input(&in, src, stage, mod_dir, path);
+    shader_input(&in, src, stage, at, path);
     openpete_mod_glsl_key(&in, key);
 }
 
@@ -638,7 +664,7 @@ static int link_eager(void) {
 /* What a one-member compile needs to go through the shader's compile cache. */
 typedef struct {
     cache_slot_t slot;      /* log_path is the compile's own */
-    const char*  mod_dir;   /* the shader's, for its includes */
+    openpete_mod_files_t at; /* the shader's, for its includes */
 } link_cache_t;
 
 /** @brief Compile a one-member module through the shader's compile cache (an openpete_mod_link_compile_fn).
@@ -658,7 +684,7 @@ static size_t link_compile_cached(void* user, const char* text, const char* prea
     cache_slot_t slot = c->slot;
     slot.log_path = log_path;
     openpete_mod_glsl_input_t in;
-    shader_input(&in, text, MOD_SHADER_STAGE_FRAG, c->mod_dir, slot.path);
+    shader_input(&in, text, MOD_SHADER_STAGE_FRAG, &c->at, slot.path);
     in.preamble = preamble;
     MOD_LT_BEGIN(lt);
     const int io_was = openpete_mod_link_trace_io(1);
@@ -780,26 +806,30 @@ static int shader_material_members(int pin, int has_src, const char* id, const c
 static int shader_link_decide_ctx(openpete_mod_link_ctx_t* ctx, mod_shader_t* sh) {
     static const char* const k_suffix[OPENPETE_MOD_LINK_PROFILES] = { ".link", ".terrain.link",
                                                                       ".portal.link" };
-    char src_path[MOD_SHADER_PATH_MAX * 3], build_dir[MOD_SHADER_PATH_MAX * 3];
+    char src_path[MOD_SHADER_PATH_MAX * 3], build_dir[MOD_SHADER_PATH_MAX * 3], read_path[OPENPETE_PATH_MAX];
     char flat[MOD_SHADER_PATH_MAX];
     char log_path[sizeof build_dir + sizeof flat + sizeof ".link.log"];
+    const openpete_mod_files_t at = files_of(sh);
+    openpete_mod_glsl_input_t dirs;
     snprintf(src_path, sizeof src_path, "%s/%s", sh->mod_dir, sh->path);
+    openpete_mod_glsl_input_made(&dirs, at.made, sh->path);
+    source_path(&at, sh->path, read_path, sizeof read_path);
     snprintf(build_dir, sizeof build_dir, "%s/.build/shaders", sh->mod_dir);
     flatten_path(sh->path, flat, sizeof flat);
     snprintf(log_path, sizeof log_path, "%s/%s.link.log", build_dir, flat);
     MOD_LT_BEGIN(lt_src);
-    char* src = ctx ? openpete_mod_glsl_read_file(src_path, NULL) : NULL;
+    char* src = ctx ? openpete_mod_glsl_read_file(read_path, NULL) : NULL;
     MOD_LT_END(MOD_LT_SRC, lt_src);
     if (!src) return 0;
     int decided = 0;
     for (int p = 0; p < sh->link_n; p++) {
         if (sh->link[p].verdict != OPENPETE_MOD_LINK_PENDING) continue;
-        link_cache_t c = { { build_dir, flat, k_suffix[p], 1, NULL, sh->owner, sh->path, NULL, 0 }, sh->mod_dir };
+        link_cache_t c = { { build_dir, flat, k_suffix[p], 1, NULL, sh->owner, sh->path, NULL, 0 }, at };
         /* Covers the member's preprocess; its compile (compile_cached) sets
          * and clears a line of its own. */
         // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): link_n is 0, 1 or the size of k_suffix
         shader_crumb_set("reading", sh->owner, sh->path, k_suffix[p]);
-        openpete_mod_link_prepare(ctx, src, src_path, link_compile_cached, &c, log_path, &sh->link[p]);
+        openpete_mod_link_prepare(ctx, src, src_path, dirs.made_shader_dir, link_compile_cached, &c, log_path, &sh->link[p]);
         openpete_crash_crumb_clear();
         decided++;
     }
@@ -837,7 +867,7 @@ static int shader_prebuilt_vouched(const char* id, const char* path, const char*
                     "refusing the prebuilt", id, path);
         return -1;
     }
-    char side_path[MOD_SHADER_PATH_MAX * 2 + 16];
+    char side_path[OPENPETE_PATH_MAX + 16];
     snprintf(side_path, sizeof side_path, "%s.spv.ihash", src_path);
     char* side = openpete_mod_glsl_read_file(side_path, NULL);
     if (!side) {
@@ -866,7 +896,7 @@ static int shader_prebuilt_vouched(const char* id, const char* path, const char*
  * @return 0, or -1 (logged) for a missing or malformed module, a missing or stale sidecar, or a module declaring the Float64 capability. */
 static int shader_load_prebuilt(const char* id, const char* path, const char* src_path,
                                 uint32_t** words, size_t* n_words) {
-    char pre_path[MOD_SHADER_PATH_MAX * 2 + 8];
+    char pre_path[OPENPETE_PATH_MAX + 8];
     snprintf(pre_path, sizeof pre_path, "%s.spv", src_path);
     size_t len = 0;
     char* pre = openpete_mod_glsl_read_file(pre_path, &len);
@@ -905,27 +935,29 @@ typedef struct {
     char build_dir[MOD_SHADER_PATH_MAX * 2];
     char flat[MOD_SHADER_PATH_MAX];
     char log_path[MOD_SHADER_PATH_MAX * 3 + sizeof ".log"];
-    char src_path[MOD_SHADER_PATH_MAX * 2];
+    char src_path[OPENPETE_PATH_MAX];
 } shader_paths_t;
 
 /** @brief Fill a shader's cache and source paths, creating `<mod>/.build/shaders/` when absent.
  *
- * @param mod_dir The mod's directory.
+ * @param at The mod's directories.
  * @param path The shader's mod-relative path.
  * @param p Receives the paths. */
-static void shader_paths(const char* mod_dir, const char* path, shader_paths_t* p) {
+static void shader_paths(const openpete_mod_files_t* at, const char* path, shader_paths_t* p) {
+    const char* const mod_dir = at->dir;
     snprintf(p->build_dir, sizeof p->build_dir, "%s/.build", mod_dir);
     shader_mkdir(p->build_dir);
     snprintf(p->build_dir, sizeof p->build_dir, "%s/.build/shaders", mod_dir);
     shader_mkdir(p->build_dir);
     flatten_path(path, p->flat, sizeof p->flat);
     snprintf(p->log_path, sizeof p->log_path, "%s/%s.log", p->build_dir, p->flat);
-    snprintf(p->src_path, sizeof p->src_path, "%s/%s", mod_dir, path);
+    source_path(at, path, p->src_path, sizeof p->src_path);
 }
 
 void openpete_mods_shader_cache_path(const char* mod_dir, const char* path, const char* suffix, char* out, size_t cap) {
+    const openpete_mod_files_t at = { mod_dir, NULL, 0 };
     shader_paths_t p;
-    shader_paths(mod_dir, path, &p);
+    shader_paths(&at, path, &p);
     snprintf(out, cap, "%s/%s%s", p.build_dir, p.flat, suffix);
 }
 
@@ -934,7 +966,7 @@ void openpete_mods_shader_cache_path(const char* mod_dir, const char* path, cons
  * Shared by registration and the off-thread prepare, so both produce and
  * read the same cache files. Logs nothing on failure; the caller does.
  * @param id The mod id, for log lines.
- * @param mod_dir The mod's directory.
+ * @param at The mod's directories.
  * @param path The shader's mod-relative path.
  * @param stage Its stage.
  * @param p Its paths (shader_paths).
@@ -943,13 +975,13 @@ void openpete_mods_shader_cache_path(const char* mod_dir, const char* path, cons
  * @param n_words Receives its word count.
  * @param prof Receives the extra profiles.
  * @return 0, or -1 when the stock module failed to build. */
-static int shader_build_source(const char* id, const char* mod_dir, const char* path, int stage,
+static int shader_build_source(const char* id, const openpete_mod_files_t* at, const char* path, int stage,
                                const shader_paths_t* p, const char* src, uint32_t** words,
                                size_t* n_words, mod_shader_t* prof) {
-    shader_source_key(mod_dir, path, stage, src, prof->key);
+    shader_source_key(at, path, stage, src, prof->key);
     const cache_slot_t slot = { p->build_dir, p->flat, "", 1, p->log_path, id, path, NULL, 0 };
     openpete_mod_glsl_input_t in;
-    shader_input(&in, src, stage, mod_dir, path);
+    shader_input(&in, src, stage, at, path);
     *n_words = compile_cached(&slot, &in, NULL, words);
     if (*n_words == 0) return -1;
     compile_material_profiles(&slot, &in, prof);
@@ -959,17 +991,18 @@ static int shader_build_source(const char* id, const char* mod_dir, const char* 
 /** @brief Fill a shader table record from a shader's built modules: its path, directory, stage, modules, stock contract and composition members; owner NULL, live 0.
  *
  * @param sh Receives the record.
- * @param mod_dir The mod's directory.
+ * @param at The mod's directories.
  * @param path The shader's mod-relative path.
  * @param stage Its stage.
  * @param words The stock module; owned by the record.
  * @param n_words Its word count.
  * @param prof The extra profiles and composition members; owned by the record. */
-static void shader_fill(mod_shader_t* sh, const char* mod_dir, const char* path, int stage,
+static void shader_fill(mod_shader_t* sh, const openpete_mod_files_t* at, const char* path, int stage,
                         uint32_t* words, size_t n_words, const mod_shader_t* prof) {
     memset(sh, 0, sizeof *sh);
     snprintf(sh->path, sizeof sh->path, "%s", path);
-    snprintf(sh->mod_dir, sizeof sh->mod_dir, "%s", mod_dir);
+    snprintf(sh->mod_dir, sizeof sh->mod_dir, "%s", at->dir);
+    snprintf(sh->made_dir, sizeof sh->made_dir, "%s", at->made ? at->made : "");
     sh->stage = stage;
     sh->spv = words;
     sh->spv_words = n_words;
@@ -1009,6 +1042,7 @@ static void shader_slot_free(mod_shader_t* sh) {
 typedef struct {
     char path[MOD_SHADER_PATH_MAX];
     char mod_dir[MOD_SHADER_PATH_MAX * 2];
+    char made_dir[OPENPETE_PATH_MAX];
     char key[65];
 } shader_twin_in_t;
 
@@ -1079,11 +1113,12 @@ static void shader_twin_build(openpete_mod_form* f) {
     const shader_twin_in_t* in = (const shader_twin_in_t*)f->head->in;
     shader_paths_t p;
     char key[65], log[sizeof p.log_path + 32];
-    shader_paths(in->mod_dir, in->path, &p);
+    const openpete_mod_files_t at = { in->mod_dir, in->made_dir, in->made_dir[0] != '\0' };
+    shader_paths(&at, in->path, &p);
     snprintf(log, sizeof log, "%s/%s%s%.16s.log", p.build_dir, p.flat, f->filter ? ".flt-" : "", f->filter ? f->filter->key : "");
     const unsigned starved = openpete_mod_glsl_reads_starved();
     char* src = openpete_mod_glsl_read_file(p.src_path, NULL);
-    if (src) shader_source_key(in->mod_dir, in->path, MOD_SHADER_STAGE_FRAG, src, key);
+    if (src) shader_source_key(&at, in->path, MOD_SHADER_STAGE_FRAG, src, key);
     const int changed = !src || strcmp(key, in->key) != 0 || shader_plain_stale(&p, key);
     if (openpete_mod_glsl_reads_starved() != starved) {
         for (int i = 0; i < OPENPETE_MOD_TWIN_PROFILES; i++)
@@ -1098,7 +1133,7 @@ static void shader_twin_build(openpete_mod_form* f) {
         return;
     }
     openpete_mod_glsl_input_t glsl;
-    shader_input(&glsl, src, MOD_SHADER_STAGE_FRAG, in->mod_dir, in->path);
+    shader_input(&glsl, src, MOD_SHADER_STAGE_FRAG, &at, in->path);
     for (int i = 0; i < OPENPETE_MOD_TWIN_PROFILES; i++) {
         if (!form_wants(f, i)) continue;
         form_cache_t c = { { p.build_dir, p.flat, NULL, 1, log, f->head->owner, in->path, NULL, 0 },
@@ -1119,6 +1154,7 @@ static void shader_twin_attach(mod_shader_t* sh) {
     if (!in) return;
     snprintf(in->path, sizeof in->path, "%s", sh->path);
     snprintf(in->mod_dir, sizeof in->mod_dir, "%s", sh->mod_dir);
+    snprintf(in->made_dir, sizeof in->made_dir, "%s", sh->made_dir);
     memcpy(in->key, sh->key, sizeof in->key);
     sh->twin = mod_twin_new(shader_twin_build, sh->owner, in, 1);
     if (!sh->twin) { free(in); return; }
@@ -1145,7 +1181,8 @@ static void stage_twin_build(openpete_mod_form* f) {
     snprintf(path, sizeof path, "shaders/%s", row->source);
     snprintf(flat, sizeof flat, "flt-%.16s-%.*s", f->filter ? f->filter->key : "", (int)strcspn(row->stock, "."), row->stock);
     if (!f->filter) return;   /* the engine has those of its own filter */
-    shader_paths(f->dir, flat, &p);
+    const openpete_mod_files_t at = { f->dir, NULL, 0 };
+    shader_paths(&at, flat, &p);
     char src_path[MOD_SHADER_PATH_MAX * 3];
     snprintf(src_path, sizeof src_path, "%s/%s", openpete_mods_sdk_dir(), path);
     const unsigned starved = openpete_mod_glsl_reads_starved();
@@ -1216,7 +1253,7 @@ static int shader_table_add(mod_shader_t* built, const char* id, unsigned moved)
  * read before the worker re-verified the stamps; present 0 for a path the
  * include resolution probed and found absent. */
 typedef struct {
-    char      path[OPENPETE_MOD_GLSL_PATH_MAX * 2];
+    char      path[OPENPETE_PATH_MAX];
     long long size, mtime_ns;
     int       present;
 } prep_file_t;
@@ -1290,7 +1327,8 @@ static int park_collect(prep_park_t* pk, const shader_paths_t* p, const char* sr
                                              pk->sh.spv_actor };
     char stamp[MOD_SHADER_PROFILES][OPENPETE_MOD_SHADER_CACHE_PATH_MAX], key[MOD_SHADER_PROFILES][65];
     openpete_mod_glsl_input_t in;
-    shader_input(&in, src, pk->sh.stage, pk->sh.mod_dir, pk->sh.path);
+    const openpete_mod_files_t at = files_of(&pk->sh);
+    shader_input(&in, src, pk->sh.stage, &at, pk->sh.path);
     park_add_file(pk, p->src_path);
     for (int i = 0; i < MOD_SHADER_PROFILES; i++) {
         if (!mod[i]) continue;
@@ -1351,7 +1389,7 @@ static int shader_discard_any(int pin, const uint32_t* words, size_t n, const mo
  * hash. A shader whose entry has a line to log (a profile failure, a
  * discard refusal) is not parked, nor one whose stamps no longer hold
  * (park_collect); its entry builds it from the cache as before.
- * @param mod_dir The mod's directory.
+ * @param at The mod's directories.
  * @param path The shader's mod-relative path.
  * @param stage Its stage.
  * @param pin The owner's api pin.
@@ -1360,7 +1398,7 @@ static int shader_discard_any(int pin, const uint32_t* words, size_t n, const mo
  * @param words The stock module; taken.
  * @param n_words Its word count.
  * @param prof The extra profiles; taken. */
-static void shader_park(const char* mod_dir, const char* path, int stage, int pin,
+static void shader_park(const openpete_mod_files_t* at, const char* path, int stage, int pin,
                         const shader_paths_t* p, const char* src, uint32_t* words, size_t n_words,
                         mod_shader_t* prof) {
     const int material = shader_is_material(stage, words, n_words);
@@ -1372,7 +1410,7 @@ static void shader_park(const char* mod_dir, const char* path, int stage, int pi
         return;
     }
     if (material) shader_link_members(1, words, n_words, prof);
-    shader_fill(&pk->sh, mod_dir, path, stage, words, n_words, prof);
+    shader_fill(&pk->sh, at, path, stage, words, n_words, prof);
     pk->pin = pin;
     pk->moved = shader_finish_modules(&pk->sh);
     if (park_collect(pk, p, src) != 0) {
@@ -1388,14 +1426,14 @@ static void shader_park(const char* mod_dir, const char* path, int stage, int pi
 /** @brief Take the newest parked shader of a directory, path, stage and api pin off the list.
  *
  * @return The parked shader, unlinked, or NULL. */
-static prep_park_t* park_take(const char* mod_dir, const char* path, int stage, int pin) {
+static prep_park_t* park_take(const openpete_mod_files_t* at, const char* path, int stage, int pin) {
     if (!s_failed_mx) return NULL;
     prep_park_t* hit = NULL;
     failed_lock();
     for (prep_park_t** pp = &s_parked; *pp; pp = &(*pp)->next) {
         prep_park_t* pk = *pp;
         if (pk->sh.stage != stage || pk->pin != pin || strcmp(pk->sh.path, path) != 0 ||
-            strcmp(pk->sh.mod_dir, mod_dir) != 0)
+            strcmp(pk->sh.mod_dir, at->dir) != 0 || strcmp(pk->sh.made_dir, at->made ? at->made : "") != 0)
             continue;
         *pp = pk->next;
         hit = pk;
@@ -1408,15 +1446,15 @@ static prep_park_t* park_take(const char* mod_dir, const char* path, int stage, 
 /** @brief Install the shader the prepare worker parked for this registration, when there is one and no file it was built from has changed since.
  *
  * @param id The owning mod id.
- * @param mod_dir The mod's directory.
+ * @param at The mod's directories.
  * @param path The shader's mod-relative path.
  * @param stage Its stage.
  * @param pin The owner's api pin.
  * @param handle Receives the handle, or -1 when the table cannot grow.
  * @return 1 when a parked shader was taken (installed or freed with the table full), 0 when the caller builds the shader. */
-static int shader_install_parked(const char* id, const char* mod_dir, const char* path, int stage,
+static int shader_install_parked(const char* id, const openpete_mod_files_t* at, const char* path, int stage,
                                  int pin, int* handle) {
-    prep_park_t* pk = park_take(mod_dir, path, stage, pin);
+    prep_park_t* pk = park_take(at, path, stage, pin);
     if (!pk) return 0;
     if (!park_files_current(pk)) {
         OPL_INFO_F("mods", "%s: shader %s: a file changed since its prepare - building it again",
@@ -1454,14 +1492,14 @@ void openpete_mods_shader_prepare_forget(const char* mod_dir) {
     }
 }
 
-int openpete_mods_shader_prepare(const char* id, const char* mod_dir, const char* path, int pin) {
-    if (!id || !mod_dir || !path || !*path || strstr(path, "..") ||
+int openpete_mods_shader_prepare(const char* id, const openpete_mod_files_t* at, const char* path, int pin) {
+    if (!id || !at || !path || !*path || strstr(path, "..") ||
         strlen(path) >= MOD_SHADER_PATH_MAX)
         return -1;
     const int stage = openpete_mod_glsl_stage_from_path(path);
     if (stage < 0) return -1;
     shader_paths_t p;
-    shader_paths(mod_dir, path, &p);
+    shader_paths(at, path, &p);
     char* src = openpete_mod_glsl_read_file(p.src_path, NULL);
     if (!src) return 0;                /* a prebuilt loads at entry; nothing compiles */
     uint32_t* words = NULL;
@@ -1470,11 +1508,11 @@ int openpete_mods_shader_prepare(const char* id, const char* mod_dir, const char
     memset(&prof, 0, sizeof prof);
     t_preparing = 1;
     t_prep_unlogged = 0;
-    const int rc = shader_build_source(id, mod_dir, path, stage, &p, src, &words, &n_words,
+    const int rc = shader_build_source(id, at, path, stage, &p, src, &words, &n_words,
                                        &prof);
     t_preparing = 0;
     if (rc != 0) shader_modules_free(words, &prof);
-    else shader_park(mod_dir, path, stage, pin, &p, src, words, n_words, &prof);
+    else shader_park(at, path, stage, pin, &p, src, words, n_words, &prof);
     free(src);
     return rc;
 }
@@ -1509,8 +1547,10 @@ static void shader_prewarm_once(void) {
 /** @brief Body of openpete_mods_shader_register, run under the registry write lock. */
 static int openpete_mods_shader_register_locked(openpete_mod_t* self, const char* path) {
     const char* id = openpete_mods_id_of(self);
-    const char* mod_dir = openpete_mods_dir_of(self);
-    if (!id || !mod_dir || !path || !*path) return -1;
+    openpete_mod_files_t files;
+    openpete_mods_files_of(self, &files);
+    const openpete_mod_files_t* const at = &files;
+    if (!id || !files.dir || !path || !*path) return -1;
     if (openpete_mods_in_present) {
         OPL_ERROR_F("mods", "%s: shader_register refused inside a present "
                     "hook (file IO; register at entry)", id);
@@ -1529,9 +1569,9 @@ static int openpete_mods_shader_register_locked(openpete_mod_t* self, const char
     (void)openpete_mod_link_prefetch_end(NULL);
     const int pin = openpete_mods_api_pin_of(self);
     int handle = -1;
-    if (shader_install_parked(id, mod_dir, path, stage, pin, &handle)) return handle;
+    if (shader_install_parked(id, at, path, stage, pin, &handle)) return handle;
     shader_paths_t p;
-    shader_paths(mod_dir, path, &p);
+    shader_paths(at, path, &p);
 
     uint32_t* words = NULL;
     size_t n_words = 0;
@@ -1541,7 +1581,7 @@ static int openpete_mods_shader_register_locked(openpete_mod_t* self, const char
     char* src = openpete_mod_glsl_read_file(p.src_path, NULL);
     if (src) {
         shader_prewarm_once();
-        const int rc = shader_build_source(id, mod_dir, path, stage, &p, src, &words,
+        const int rc = shader_build_source(id, at, path, stage, &p, src, &words,
                                            &n_words, &prof);
         if (rc != 0) {
             OPL_ERROR_F("mods", "%s: shader %s: compile FAILED (see %s) "
@@ -1559,7 +1599,7 @@ static int openpete_mods_shader_register_locked(openpete_mod_t* self, const char
     if (refused) { shader_modules_free(words, &prof); return -1; }
 
     mod_shader_t built;
-    shader_fill(&built, mod_dir, path, stage, words, n_words, &prof);
+    shader_fill(&built, at, path, stage, words, n_words, &prof);
     const unsigned moved = shader_finish_modules(&built);
     return shader_table_add(&built, id, moved);
 }
@@ -2964,7 +3004,7 @@ static int link_member_equal(const openpete_mod_link_member_t* a, const openpete
  * @return 1 for twins, else 0. */
 static int link_shader_twin(const mod_shader_t* a, const mod_shader_t* b) {
     if (a->owner != b->owner || a->stage != b->stage || a->link_n != b->link_n ||
-        strcmp(a->path, b->path) != 0 || strcmp(a->mod_dir, b->mod_dir) != 0)
+        strcmp(a->path, b->path) != 0 || strcmp(a->mod_dir, b->mod_dir) != 0 || strcmp(a->made_dir, b->made_dir) != 0)
         return 0;
     for (int p = 0; p < a->link_n; p++)
         if (!link_member_equal(&a->link[p], &b->link[p])) return 0;

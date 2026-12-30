@@ -14,6 +14,7 @@
 #include "openpete_mods.h"
 
 #include <stdio.h>
+#include <sys/stat.h>
 #include <string.h>
 
 enum { WAD = 37, OFF = 4096, FIRST = WAD + OFF / 2048, STOCK = 2 * 2048, CUSTOM = 4 * 2048 };
@@ -36,6 +37,14 @@ int disc_image_read_user(disc_image_t* img, uint32_t lba, uint8_t* out) {
 const game_disc_layout_t* game_get_disc_layout(void) { return NULL; }
 int openpete_mods_is_enabled(const char* id) { (void)id; return 1; }
 int openpete_mods_asset_root_count(void) { return 1; }
+/** @brief Registry stub: the one root serves. */
+int openpete_mods_asset_root_serves(int i) { return i == 0; }
+/** @brief Registry stub: the file in the test directory, when it is there. */
+int openpete_mods_asset_find(int r, const char* rel, char* out, size_t cap) {
+    struct stat st;
+    snprintf(out, cap, "%s/%s", s_dir, rel);
+    return r == 0 && stat(out, &st) == 0 ? 0 : -1;
+}
 const char* openpete_mods_asset_root(int i, const char** owner) {
     if (owner) *owner = "m";
     return i == 0 ? s_dir : NULL;

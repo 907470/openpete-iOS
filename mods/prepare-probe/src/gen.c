@@ -274,6 +274,7 @@ int openpete_mod_prepare(const openpete_mod_prepare_api_t* api, openpete_mod_t* 
     if (rc == 0) rc = api->read_sectors(self, api->game_id(self), PROBE_LBA, PROBE_SECTORS, buf);
     if (rc == 0) rc = api->output_write(self, "sectors.bin", buf, PROBE_SECTORS * SECTOR);
     free(buf);
+    if (rc == 0 && api->config_int(self, "gen.assets", 0)) rc = probe_assets_make(api, self);
     probe_hold("step");
     if (rc != 0) return 1;
     const int n = snprintf(text, sizeof text, "note=%s scale=%d extra=%s sectors=%u sha256=%s grown=%d", GEN_NOTE,

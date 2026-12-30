@@ -106,6 +106,26 @@ uint64_t openpete_modset_order_hash(const openpete_modset_event_t* ev,
     return h;
 }
 
+void openpete_modset_format_files(char out[OPENPETE_MODSET_FILES_CAP], const openpete_modset_member_t* m, int n) {
+    uint64_t h = openpete_fnv1a64_init();
+    int any = 0;
+    for (int i = 0; i < n; i++) {
+        if (!m[i].files || !m[i].files[0]) continue;
+        /* The NULs keep an id and a digest apart from their neighbours. */
+        h = openpete_fnv1a64_update(h, m[i].id, strlen(m[i].id) + 1);
+        h = openpete_fnv1a64_update(h, m[i].files, strlen(m[i].files) + 1);
+        any = 1;
+    }
+    out[0] = '\0';
+    if (any) snprintf(out, OPENPETE_MODSET_FILES_CAP, "~%016" PRIx64, h);
+}
+
+/** @brief Return the length of an ordered tag without the ending for made files. */
+static size_t ms_order_len(const char* tag) {
+    const size_t n = strlen(tag), end = OPENPETE_MODSET_FILES_CAP - 1;
+    return n > end && tag[n - end] == '~' ? n - end : n;
+}
+
 openpete_modset_verdict_t openpete_modset_compare(const char* saved,
                                                   const char* now_order,
                                                   const char* now_set) {
@@ -118,14 +138,15 @@ openpete_modset_verdict_t openpete_modset_compare(const char* saved,
                                            : OPENPETE_MODSET_SET_DIFFERS;
     if (strcmp(saved, now_order) == 0) return OPENPETE_MODSET_MATCH;
     /* The set part sits between the prefix and the fixed-width hash. */
-    const size_t n = strlen(saved);
+    const size_t n = ms_order_len(saved);
     if (n <= pl + MS_HASH_CHARS || saved[n - MS_HASH_CHARS] != '#')
         return OPENPETE_MODSET_SET_DIFFERS;
     const size_t set_n = n - pl - MS_HASH_CHARS;
-    return (strlen(now_set) == set_n &&
-            strncmp(saved + pl, now_set, set_n) == 0)
-               ? OPENPETE_MODSET_ORDER_DIFFERS
-               : OPENPETE_MODSET_SET_DIFFERS;
+    if (strlen(now_set) != set_n || strncmp(saved + pl, now_set, set_n) != 0)
+        return OPENPETE_MODSET_SET_DIFFERS;
+    return ms_order_len(now_order) == n && strncmp(saved, now_order, n) == 0
+               ? OPENPETE_MODSET_FILES_DIFFER
+               : OPENPETE_MODSET_ORDER_DIFFERS;
 }
 
 /** @brief Return what stands behind a member that a set part lists at a place, or NULL when another text stands there.
@@ -174,11 +195,14 @@ static openpete_modset_verdict_t ms_compare_members(const char* saved, const ope
     const size_t set_len = openpete_modset_format_set(NULL, 0, km, kn);
     const size_t ord_len = openpete_modset_format_order(NULL, 0, km, kn, order_hash);
     char* set = (char*)malloc(set_len + 1);
-    char* order = (char*)malloc(ord_len + 1);
+    char* order = (char*)malloc(ord_len + OPENPETE_MODSET_FILES_CAP);
     openpete_modset_verdict_t v = OPENPETE_MODSET_SET_DIFFERS;
     if (set && order) {
         openpete_modset_format_set(set, set_len + 1, km, kn);
         openpete_modset_format_order(order, ord_len + 1, km, kn, order_hash);
+        char end[OPENPETE_MODSET_FILES_CAP];
+        openpete_modset_format_files(end, km, kn);
+        memcpy(order + ord_len, end, strlen(end) + 1);
         v = openpete_modset_compare(saved, order, set);
     }
     free(set);

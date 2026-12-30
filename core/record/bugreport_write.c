@@ -605,7 +605,9 @@ static void add_mods(br_members_t* m, const br_job_t* j)
                      " then per file: sha256 bytes path\n"
                      "# enabled: running at the press. boot: in the boot enabled set. entered: its\n"
                      "# entry ran this session, so a mutative mod may have written game state even\n"
-                     "# when enabled=0. toggles: live toggles; last_toggle_tick: the last one's tick.\n");
+                     "# when enabled=0. toggles: live toggles; last_toggle_tick: the last one's tick.\n"
+                     "# prepared: the key of the files its prepare step made, which are not in the report; files: their "
+                     "hash; overridden: how many of them files of its own folder replace.\n");
     for (int i = 0; i < j->nmods; i++) {
         const br_mod_t* mod = &j->mods[i];
         mod_walk_t w = {m, &list, mod, mod->enabled, 0};
@@ -616,6 +618,8 @@ static void add_mods(br_members_t* m, const br_job_t* j)
                   mod->id, mod->version[0] ? mod->version : "-", mod->enabled, mod->mutative,
                   w.files, mod->boot, mod->entered, mod->toggles);
         if (mod->toggles) wb_printf(&list, " last_toggle_tick=%u", mod->last_toggle_tick);
+        if (mod->prepared[0])
+            wb_printf(&list, " prepared=%s files=%s overridden=%d", mod->prepared, mod->prepared_files, mod->overridden);
         wb_puts(&list, "\n");
         wb_puts(&list, files.b);
         free(files.b);

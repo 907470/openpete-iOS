@@ -78,6 +78,8 @@ int openpete_mods_is_enabled(const char *id) { return id && id[0] == 'm'; }
 unsigned openpete_mods_toggle_epoch(void) { return 0; }
 /** @brief Mod registry stub: the roots set by the current case. */
 int openpete_mods_asset_root_count(void) { return s_mod_n; }
+/** @brief Mod registry stub: every root set by the case serves. */
+int openpete_mods_asset_root_serves(int i) { return i >= 0 && i < s_mod_n; }
 /** @brief Mod registry stub: root i, owned by mod "m<i>". */
 const char *openpete_mods_asset_root(int i, const char **owner) {
     static const char *const ids[2] = { "m0", "m1" };

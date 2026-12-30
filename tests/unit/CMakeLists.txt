@@ -1805,6 +1805,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
             mod_shader_prebuilt_test.c
             filter_mark_stub.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_files.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
@@ -2061,6 +2062,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_state.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_store.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_files.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_text.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_words.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
@@ -2935,6 +2937,7 @@ set(RHI_STRESS_SOURCES
     rhi_compile_stress.c
     filter_mark_stub.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_files.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
@@ -3268,3 +3271,33 @@ if(NOT WIN32)
 endif()
 set_target_properties(shadow_ellipse_test PROPERTIES C_STANDARD 11)
 add_test(NAME shadow_ellipse_test COMMAND shadow_ellipse_test)
+
+# mod_files_test - where a mod's files are looked for (core/mods/mod_files.c):
+# its folder before the files its prepare step made, for a path, for the asset
+# directories and for the notice of an overridden file.
+add_executable(mod_files_test
+    mod_files_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_files.c)
+target_include_directories(mod_files_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_files_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_files_test COMMAND mod_files_test)
+set_tests_properties(mod_files_test PROPERTIES LABELS unit)
+
+# mod_roots_test - the asset roots of mods (core/mods/mod_services.c): the order
+# of a mod's set, the file found among its roots, a mod switched off, and a set
+# that replaces a retired one while earlier paths stay readable.
+add_executable(mod_roots_test
+    mod_roots_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_services.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(mod_roots_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_roots_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_roots_test COMMAND mod_roots_test)
+set_tests_properties(mod_roots_test PROPERTIES LABELS unit)

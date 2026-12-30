@@ -1396,6 +1396,16 @@ static int state_modset_verdict(const char* path, const char* tag) {
                     "in.",
                     path, tag, now_order);
         return -1;
+    case OPENPETE_MODSET_FILES_DIFFER:
+        OPL_ERROR_F("savestate",
+                    "%s: MODSET MISMATCH (generated files differ) - state "
+                    "saved under [%s], running [%s]: the same mods, but the "
+                    "files a mod prepared from the disc are not the ones "
+                    "the state was saved with (the hash after '~' differs); "
+                    "load refused - running state untouched. Give the mod "
+                    "the version, settings and disc it had then.",
+                    path, tag, now_order);
+        return -1;
     case OPENPETE_MODSET_SET_DIFFERS:
     default:
         OPL_ERROR_F("savestate",

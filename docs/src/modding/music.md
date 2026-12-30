@@ -15,7 +15,8 @@ A `manifest.txt` in the same directory maps other paths to indices, one
 `<index> <relative path>` pair per line; a later line for the same index
 wins. Both forms work in a mod's `assets/music/` and in the base
 directories, and within one directory the manifest mapping is tried
-first.
+first. The list in a mod's folder is used in place of one that the mod's
+[prepare step](manifest.md#prepare) made: entries of the two do not add up.
 
 The WAV is PCM 16-bit, mono or stereo, at 11025, 22050, 32000, 44100, or
 48000 Hz. The engine streams it from the file, at most 2.7 s

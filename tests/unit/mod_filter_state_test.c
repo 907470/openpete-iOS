@@ -160,7 +160,7 @@ static void read_manifest(int m, const char* manifest) {
 static void arm(int m) {
     char dir[1200];
     snprintf(dir, sizeof dir, "%s/%s", s_dir, s_mod[m].id);
-    openpete_mods_filters_arm(&s_mod[m].own, s_mod[m].id, dir);
+    openpete_mods_filters_arm(&s_mod[m].own, s_mod[m].id, &(openpete_mod_files_t){ dir, NULL, 0 });
 }
 
 /** @brief Load a mod that is switched on, or reload it. */
@@ -517,7 +517,7 @@ static int SDLCALL race_check(void* arg) {
     openpete_mod_filter_report_t said;
     snprintf(dir, sizeof dir, "%s/%s", s_dir, s_mod[A].id);
     while (!SDL_GetAtomicInt(&s_stop)) {
-        (void)openpete_mod_filter_load(dir, &k_row, &said);
+        (void)openpete_mod_filter_load(&(openpete_mod_files_t){ dir, NULL, 0 }, &k_row, &said);
         SDL_Delay(1);
     }
     (void)arg;

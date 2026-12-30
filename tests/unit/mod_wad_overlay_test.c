@@ -20,6 +20,14 @@ static char s_dir[512];
 void* openpete_psx_to_host_span(uint32_t va, uint32_t n) { (void)va; (void)n; return NULL; }
 /** @brief Registry stub: one asset root. */
 int openpete_mods_asset_root_count(void) { return 1; }
+/** @brief Registry stub: the one root serves. */
+int openpete_mods_asset_root_serves(int i) { return i == 0; }
+/** @brief Registry stub: the file in the test directory, when it is there. */
+int openpete_mods_asset_find(int r, const char* rel, char* out, size_t cap) {
+    struct stat st;
+    snprintf(out, cap, "%s/%s", s_dir, rel);
+    return r == 0 && stat(out, &st) == 0 ? 0 : -1;
+}
 /** @brief Registry stub: the test directory, owned by mod "m". */
 const char* openpete_mods_asset_root(int i, const char** owner) { if (owner) *owner = "m"; return i == 0 ? s_dir : NULL; }
 /** @brief Registry stub: every mod is enabled. */

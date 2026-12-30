@@ -102,6 +102,14 @@ void openpete_mod_glsl_input_init(openpete_mod_glsl_input_t* in, const char* src
     snprintf(in->sdk_shader_dir, sizeof in->sdk_shader_dir, "%s/shaders", sdk_dir);
 }
 
+void openpete_mod_glsl_input_made(openpete_mod_glsl_input_t* in, const char* made, const char* path) {
+    const char* const slash = strrchr(path, '/');
+    in->made_shader_dir[0] = '\0';
+    if (!made || !made[0]) return;
+    snprintf(in->made_shader_dir, sizeof in->made_shader_dir, "%s%s%.*s", made, slash ? "/" : "",
+             slash ? (int)(slash - path) : 0, path);
+}
+
 int openpete_mod_glsl_has_terrain_profile(const char* src, int stage) {
     return stage == OPENPETE_MOD_GLSL_STAGE_FRAG &&
            strstr(src, "openpete_psx_material.glsl") != NULL;
@@ -156,6 +164,7 @@ static void input_key(const openpete_mod_glsl_input_t* in, const char* compiler,
         key_text(&hc, in->texts[i].text);
     }
     key_text(&hc, in->src);
+    if (in->made_shader_dir[0]) key_text(&hc, in->made_shader_dir);
     uint8_t digest[32];
     openpete_sha256_final(&hc, digest);
     openpete_sha256_hex(digest, hex);
@@ -301,10 +310,10 @@ static glsl_include_result_t* include_load(const include_ctx_t* c, const char* d
     return r;
 }
 
-/** @brief Resolve an include against the input's named texts, the SDK shader directory, then the shader's directory.
+/** @brief Resolve an include against the input's named texts, the SDK shader directory, the shader's directory, then that among the made files.
  *
  * Each probe of a file is recorded in the context's dependency list: the
- * SDK path read, or found absent and then the shader-directory path read. A
+ * path read, and before it each path found absent. A
  * named text is the input's and the key covers it, so it is not listed.
  * @param ctx_v The include_ctx_t.
  * @param name the include name.
@@ -325,7 +334,9 @@ static glsl_include_result_t* include_resolve(void* ctx_v, const char* name,
         return t;
     }
     glsl_include_result_t* r = include_load(c, c->in->sdk_shader_dir, name, 1);
-    return r ? r : include_load(c, c->in->shader_dir, name, 0);
+    const int made = c->in->made_shader_dir[0] != '\0';
+    if (!r) r = include_load(c, c->in->shader_dir, name, made);
+    return r || !made ? r : include_load(c, c->in->made_shader_dir, name, 0);
 }
 
 /** @brief glslang callback for a `<name>` include; resolves like include_resolve. */

@@ -650,6 +650,43 @@ static void check_results() {
     check(make(in, f) == OPENPETE_PREP_HIT, "and the next run works");
 }
 
+/** @brief Run a prepare step that writes two files.
+ * @param in The inputs.
+ * @param out Receives the outcome.
+ * @param turned Write the second one first.
+ * @param text The second one's content. */
+static void make_two(In& in, Found& out, bool turned, const std::string& text) {
+    char why[OPENPETE_PREP_WHY_MAX];
+    look(in, out);
+    openpete_prep_run_t* run = openpete_prep_run_begin(in.get(), out.key, why);
+    openpete_prep_found_free(&out);
+    if (!run) return;
+    for (int i = 0; i < 2; i++) {
+        if ((i == 1) != turned) openpete_prep_run_write(run, "b/2", text.data(), text.size(), why);
+        else openpete_prep_run_write(run, "a/1", "one", 3, why);
+    }
+    openpete_prep_run_finish(run, in.get(), nullptr, &out);
+}
+
+/** @brief The digest stands on the files alone, and the outputs are listed. */
+static void check_digest() {
+    In in("digest-mod"), other("digest-mod", 2);
+    Found f, g, h;
+    make_two(in, f, false, "two");
+    const std::string want = f.digest;
+    check(f.state == OPENPETE_PREP_HIT && want.size() == 64 && f.output_count == 2 && std::string(f.outputs[0]) == "a/1" &&
+          std::string(f.outputs[1]) == "b/2", "a result has a digest and lists its outputs in order");
+    check(look(in, g) == OPENPETE_PREP_HIT && want == g.digest && g.output_count == 2, "a lookup gives the same");
+    make_two(other, g, true, "two");
+    check(key_of(in) != key_of(other) && want == g.digest, "the same files of other inputs, written in another order");
+    make_two(other, h, false, "twO");
+    check(h.digest[0] && want != h.digest, "one changed byte");
+    make_two(other, h, false, "two!");
+    check(h.digest[0] && want != h.digest, "a longer file");
+    In none("digest-none");
+    check(look(none, h) == OPENPETE_PREP_MISS && !h.digest[0] && h.output_count == 0, "no result has none");
+}
+
 /** @brief Remembered failures. */
 static void check_failures() {
     In in("bad-mod");
@@ -946,6 +983,7 @@ int main(int argc, char** argv) {
     check_key();
     check_discs();
     check_results();
+    check_digest();
     check_failures();
     check_clean();
     check_processes();

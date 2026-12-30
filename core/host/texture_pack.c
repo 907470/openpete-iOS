@@ -148,7 +148,7 @@ typedef struct {
     int load_failed;
     SDL_AtomicInt px_state;        /* TP_PX_* - publishes px across threads */
     unsigned char urgent;          /* a draw is waiting on this one */
-    unsigned char src;             /* index into s_srcs */
+    int src;                       /* index into s_srcs */
     char name[96];                 /* filename; for symbolic: asset name (no .png) */
 } tp_pack_entry;
 /* Chunked: the decode worker dereferences an entry by index while a late
@@ -196,9 +196,9 @@ static int  s_repl_active = 0;
  * truth), logged for the resolved-asset assert. */
 #define TP_SRC_BLOCK 17
 typedef struct {
-    char dir[560];
+    char dir[OPENPETE_PATH_MAX + 16];   /* an asset root and /textures */
     char label[64];
-    char owner[64];  /* mod id; "" = base pack (always enabled) */
+    int  root;       /* asset root index + 1; 0 = base pack (always serves) */
 } tp_source;
 /* Chunked for the same reason as s_pack: the decode worker reads a
  * source's dir while a late root appends. */
@@ -224,13 +224,13 @@ static tp_source* src_push(void) {
     return sp;
 }
 
-/** @brief Return 1 when source src serves: a source with no owner (the base and user packs) always, a mod source while its mod is enabled.
+/** @brief Return 1 when source src serves: the base and user packs always, a mod's while its asset root serves.
  *
  * The mod check reads the live enable state, so a toggle takes effect on
  * the next match. An index with no source also returns 1. */
 static int tp_src_enabled(int src) {
     const tp_source *sp = src_at(src);
-    return !sp || !sp->owner[0] || openpete_mods_is_enabled(sp->owner);
+    return !sp || !sp->root || openpete_mods_asset_root_serves(sp->root - 1);
 }
 
 static int tp_add_root_source(int r);
@@ -271,7 +271,7 @@ static void tp_poll_modset(void) OP_REQUIRES_CAP(s_reg_lock) {
         }
     }
 }
-static char s_dir_override[512];   /* --texpack-dir; empty = unset (see set_dir_override) */
+static char s_dir_override[OPENPETE_PATH_MAX];   /* --texpack-dir; empty = unset (see set_dir_override) */
 
 void texture_pack_set_dir_override(const char *dir)
 {
@@ -418,7 +418,7 @@ static int tp_scan_dir(int src)
             continue;
         }
         tp_parse_name(de->d_name, dot, &tmp);
-        tmp.src = (unsigned char)src;
+        tmp.src = src;
         if (!tp_entry_add(src, &tmp)) break;
         touched++;
     }
@@ -428,8 +428,8 @@ static int tp_scan_dir(int src)
 
 /** @brief Add mod asset root r's `textures` directory as a pack source and scan it; return nonzero when any entry was added.
  *
- * The source is labelled and owned by the root's mod, so it serves only
- * while that mod is enabled. It is appended even when its directory holds
+ * The source is labelled after the root's mod and serves while the root
+ * does. A retired root adds none. It is appended even when its directory holds
  * no file. A nonempty scan is logged to stderr. */
 static int tp_add_root_source(int r)
 {
@@ -441,7 +441,7 @@ static int tp_add_root_source(int r)
     int si = src_count() - 1;
     snprintf(sp->dir, sizeof sp->dir, "%s/textures", root);
     snprintf(sp->label, sizeof sp->label, "mod %s", owner ? owner : "?");
-    snprintf(sp->owner, sizeof sp->owner, "%s", owner ? owner : "");
+    sp->root = r + 1;
     int before = pack_count();
     int added = tp_scan_dir(si);
     if (added > 0 || pack_count() != before)
@@ -534,7 +534,7 @@ static int tp_q_push(int ei, int front) {
  * or on the requesting thread when no worker could start. */
 static void tp_decode_one(int ei) {
     tp_pack_entry *e = pack_at(ei);
-    char path[704];
+    char path[sizeof(((tp_source *)0)->dir) + sizeof(((tp_pack_entry *)0)->name) + 8];
     if (!e) return;
     snprintf(path, sizeof path, "%s/%s%s", src_at(e->src)->dir, e->name,
              e->symbolic ? ".png" : "");
@@ -1911,7 +1911,7 @@ static void tp_served_note(int ei, uint64_t thash, int view) OP_REQUIRES_CAP(s_r
 
 /** @brief Write the served census to the file OPENPETE_TEXPACK_SERVED_CENSUS names, one line per (file, upload hash, thread).
  *
- * Line: file name, upload hash, `present` or `sim`, draws, tab-separated.
+ * Line: file name, upload hash, `present` or `sim`, draws, the file's directory, tab-separated.
  * A run that served nothing writes an empty file. A table that overflowed
  * ends with a `# truncated` line. */
 static void tp_served_census_write(void) OP_REQUIRES_CAP(s_reg_lock)
@@ -1924,8 +1924,8 @@ static void tp_served_census_write(void) OP_REQUIRES_CAP(s_reg_lock)
         const tp_scensus_slot *c = &s_scensus[i];
         const tp_pack_entry *e = c->used ? pack_at(c->entry) : NULL;
         if (e)
-            fprintf(f, "%s\t%016llx\t%s\t%llu\n", e->name, (unsigned long long)c->thash,
-                    c->view ? "present" : "sim", (unsigned long long)c->draws);
+            fprintf(f, "%s\t%016llx\t%s\t%llu\t%s\n", e->name, (unsigned long long)c->thash,
+                    c->view ? "present" : "sim", (unsigned long long)c->draws, src_at(e->src)->dir);
     }
     if (s_scensus_full) fprintf(f, "# truncated\n");
     fclose(f);

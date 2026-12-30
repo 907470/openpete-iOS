@@ -139,7 +139,7 @@ static entry_t* add_entry(const char* path, const char* label, int census) {
             fail("a compiled module must read as whole and half of it must not", path);
         openpete_mod_link_inspect(e->contract, p, e->spv[p], e->words[p], &e->m[p]);
         if (e->m[p].verdict != OPENPETE_MOD_LINK_PENDING) fail("inspect not pending", path);
-        openpete_mod_link_prepare(s_ctx, src, path, NULL, NULL, s_log, &e->m[p]);
+        openpete_mod_link_prepare(s_ctx, src, path, NULL, NULL, NULL, s_log, &e->m[p]);
     }
     free(src);
     return e;
