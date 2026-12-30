@@ -13622,8 +13622,9 @@ static uint32_t tgpu_pack_mat1(const tmat* m, const float* u, const float* v, in
 
 /** @brief Logs each texture tile of the level whose art the texel filter leaves alone, once a level and part.
  *
- * Runs after a terrain build, so a tile is named when a face that draws it
- * was first baked. The line names the resident overlay beside the level id,
+ * Information, no warning: the art is the game's own and nothing is wrong
+ * with the run. Runs after a terrain build, so a tile is named when a face
+ * that draws it was first baked. The line names the resident overlay beside the level id,
  * which keeps the last level's value in a scene without one (the title
  * screen after a demo).
  * @param cpu The guest state the level id is read from. */
@@ -13644,7 +13645,7 @@ static void terrain_odd_tiles_report(CPUState* cpu) OP_REQUIRES(sim) {
         s_told[t] |= (uint8_t)now;
         for (int p = 0; p < 4; p++)
             if (now >> p & 1u)
-                OPL_WARN_F("terrain", "level %d, overlay %s: texture tile %d (%s): its art does not fill a square of 32%s texels that "
+                OPL_INFO_F("terrain", "level %d, overlay %s: texture tile %d (%s): its art does not fill a square of 32%s texels that "
                            "starts on a multiple of its size - it draws unfiltered under --texture-filter",
                            level, overlay ? overlay : "none", t, k_part[p], p == 3 ? " or 16" : "");
     }
