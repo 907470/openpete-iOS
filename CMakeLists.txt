@@ -1209,6 +1209,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_own_timing.py)
     add_test(NAME oracle_callers_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_callers.py)
+    # The live pad's check on made-up recordings, each with one wrong byte.
+    add_test(NAME live_pad_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_live_pad.py)
     # What a run of several rows returns, and that ctest still has each oracle row
     # of tests/harness/oracle_owed.txt.
     add_test(NAME oracle_rows_selftest
@@ -3237,6 +3240,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         LABELS "slow;input"
         RESOURCE_LOCK openpete_game
         TIMEOUT 3600
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
+    # The gate's first leg alone: every button, trigger and stick value of the live pad,
+    # as the game reads them.
+    add_test(NAME live_pad
+             COMMAND ${CMAKE_COMMAND} -E env REBIND_LEGS=pad REBIND_OUT=${CMAKE_BINARY_DIR}/live-pad
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_rebind.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(live_pad PROPERTIES
+        LABELS "input"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 600
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
