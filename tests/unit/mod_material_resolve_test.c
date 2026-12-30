@@ -2365,6 +2365,38 @@ static void case_row_age(void) {
     openpete_mods_material_view_set(NULL);
 }
 
+/** @brief A class or identity without a channel claims mobys, no terrain face, and a class no other channel either. */
+static void case_class_any_channel(void) {
+    begin("class and ident without a channel");
+    const stub_mod_t* a = mod("fx-any", 0, 13);
+    openpete_mod_material_selector_t s = openpete_mod_material_sel_any();
+    int slot;
+    s.moby_class = 42;
+    const int h = reg(a, s, SCENE, NULL);
+    CHECK(mod_mat_resolve_index(0x10000000u | 42u, SCENE, &slot, NULL) == h, "the moby of the class");
+    CHECK(mod_mat_resolve_index(0x10000000u | 43u, SCENE, &slot, NULL) == -1, "a moby of another class");
+    CHECK(mod_mat_resolve_index(0x20000000u | (5u << 9), SCENE, &slot, NULL) == -1, "a terrain face");
+    CHECK(mod_mat_resolve_index(0x30000000u, SCENE, &slot, NULL) == -1, "the player");
+    CHECK(openpete_mods_material_terrain_class(5, 0, 0, 0) == 0, "a baked terrain face");
+    s.texture = 5;
+    CHECK(reg(a, s, SCENE, rf_accept) == h + 1, "a refine of the class and a texture");
+    CHECK(openpete_mods_material_terrain_class(5, 0, 0, 0) == 0, "a terrain face of the refine's texture");
+
+    begin("ident without a channel");
+    s = openpete_mod_material_sel_any();
+    s.ident = 1;
+    const int i = reg(mod("fx-ident", 0, 13), s, SCENE, NULL);
+    CHECK(mod_mat_resolve_index(0x30000000u | 1u, SCENE, &slot, NULL) == i, "the identity on another channel");
+    CHECK(mod_mat_resolve_index(0x20000000u | (5u << 9) | 1u, SCENE, &slot, NULL) == -1, "a terrain face");
+    CHECK(openpete_mods_material_terrain_class(5, 0, 0, 0) == 0, "a baked terrain face");
+
+    begin("class beside another channel's name");
+    s = sel_ch(3);
+    s.moby_class = 42;
+    const int p = reg(mod("fx-player", 0, 13), s, SCENE, NULL);
+    CHECK(mod_mat_resolve_index(0x30000000u, SCENE, &slot, NULL) == p, "the channel decides");
+}
+
 static atomic_int s_params_stop;
 
 /** @brief Set a material's block to all 0x11, then all 0x22, then to none, until told to stop: a UI section's slider on the present thread. */
@@ -2473,6 +2505,7 @@ int main(void) {
     case_row_order();
     case_row_age();
     case_params_whole();
+    case_class_any_channel();
     CHECK(s_split == 1, "tag split armed while materials are live");
     printf("%s: %d checks\n", s_fail ? "FAIL" : "PASS", s_checks);
     return s_fail;
