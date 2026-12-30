@@ -31,6 +31,7 @@ struct openpete_prep_step {
     openpete_prep_inputs_t* in;
     openpete_prep_key_t*    key;
     openpete_mod_config_t*  config;
+    openpete_mod_edits_t    edits;    /* settings of the key that config.toml does not hold yet */
     char*                   object;
     char                    log_tag[96];
     char                    mod_dir[OPENPETE_PATH_MAX]; /* the mod's folder as an absolute path */
@@ -46,6 +47,7 @@ struct openpete_prep_step {
     char                    broken[OPENPETE_PREP_WHY_MAX];  /* the first call that failed for another reason */
     _Atomic uint64_t        done, total;
     _Atomic int             cancel;
+    _Atomic int             begun;    /* the lane has taken it up */
     _Atomic int             closed;   /* abandoned: every call but `cancelled` keeps its thread */
     _Atomic int             changed;  /* a file is not what the key says */
     _Atomic int             holds;    /* the owner's and the lane's */
@@ -463,11 +465,11 @@ static openpete_prep_run_t* step_run_take(openpete_prep_step_t* s) {
 static void step_store(openpete_prep_step_t* s) {
     const openpete_prep_ctl_t ctl = { .cancelled = ctl_cancelled, .user = s };
     const int n = s->in->setting_count;
-    openpete_mod_config_t* config = openpete_mod_config_read(s->in->mod_dir, s->log_tag);
+    openpete_mod_config_t* config = openpete_mod_config_read_edited(s->in->mod_dir, s->log_tag, s->edits.n, s->edits.rows);
     openpete_prep_setting_t* rows = (openpete_prep_setting_t*)calloc((size_t)n + 1, sizeof *rows);
     if (!config || !rows) {
         openpete_prep_run_drop(step_run_take(s));
-        step_end(s, OPENPETE_PREP_ERROR, "out of memory");
+        step_end(s, OPENPETE_PREP_ERROR, "its settings could not be read again");
     } else {
         for (int i = 0; i < n; i++) rows[i].name = s->in->settings[i].name;
         openpete_prep_settings_fill(config, rows, n);
@@ -530,6 +532,7 @@ static openpete_prep_step_fn step_open(openpete_prep_step_t* s) {
  * @return 0 when it left a result. */
 static int step_run(void* arg) {
     openpete_prep_step_t* s = (openpete_prep_step_t*)arg;
+    atomic_store(&s->begun, 1);   /* before the test: openpete_prep_step_drop sets the one and then reads the other */
     if (ctl_cancelled(s)) {
         step_end(s, OPENPETE_PREP_CANCELLED, "cancelled");
         return -1;
@@ -581,6 +584,7 @@ static void step_unhold(void* arg) {
     openpete_prep_found_free(&key);
     openpete_prep_inputs_free(s->in);
     openpete_mod_config_free(s->config);
+    openpete_mod_edits_clear(&s->edits);
     SDL_DestroyMutex(s->mx);
     SDL_free(s->object);
     free(s->discs);
@@ -606,7 +610,8 @@ openpete_prep_step_t* openpete_prep_step_start(const openpete_prep_step_desc_t* 
         snprintf(s->mod_dir, sizeof s->mod_dir, "%s", s->in->mod_dir);
     s->discs = (disc_image_t**)calloc((size_t)s->in->disc_count + 1, sizeof(disc_image_t*));
     s->mx = SDL_CreateMutex();
-    if (!s->object || !s->discs || !s->mx) {
+    const int edits_ok = !desc->edits || openpete_mod_edits_copy(&s->edits, desc->edits) == 0;
+    if (!s->object || !s->discs || !s->mx || !edits_ok) {
         atomic_init(&s->holds, 1);
         step_unhold(s);
         return NULL;
@@ -617,6 +622,8 @@ openpete_prep_step_t* openpete_prep_step_start(const openpete_prep_step_desc_t* 
     step_unhold(s);   /* the lane's hold is gone already */
     return NULL;
 }
+
+int openpete_prep_step_begun(const openpete_prep_step_t* step) { return atomic_load(&step->begun); }
 
 int openpete_prep_step_done(const openpete_prep_step_t* step) { return mod_prep_done(step->job); }
 
@@ -630,9 +637,21 @@ void openpete_prep_step_progress(openpete_prep_step_t* step, uint64_t* done, uin
 
 void openpete_prep_step_cancel(openpete_prep_step_t* step) { atomic_store(&step->cancel, 1); }
 
+int openpete_prep_step_drop(openpete_prep_step_t* step) {
+    atomic_store(&step->cancel, 1);
+    if (atomic_load(&step->begun) || mod_prep_done(step->job)) return 0;
+    mod_prep_release(step->job);   /* the lane frees it at its turn */
+    step_unhold(step);
+    return 1;
+}
+
 void openpete_prep_step_finish(openpete_prep_step_t* step, openpete_prep_found_t* out) {
     *out = step->out;
     step->out = (openpete_prep_found_t){ 0 };
+    if (!out->key) {   /* no result took it: the owner still has to know what failed */
+        out->key = step->key;
+        step->key = NULL;
+    }
     mod_prep_release(step->job);
     step_unhold(step);
 }

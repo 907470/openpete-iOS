@@ -87,13 +87,19 @@ typedef struct openpete_prep_inputs {
 #define OPENPETE_PREP_NO_DISC_READ 1u
 /** Pass over a remembered failure. */
 #define OPENPETE_PREP_RETRY 2u
+/** Read no file: the hash of each comes from this process's last reading of it, by any call without this flag.
+ * OPENPETE_PREP_UNKNOWN when a file's size or time is another now, or lay within 2 s of that reading, since an edit
+ * within one step of the file system's clock leaves the time as it was. */
+#define OPENPETE_PREP_NO_FILE_READ 4u
+/** Look for no result and no failure: the outcome is a miss with the key. */
+#define OPENPETE_PREP_KEY_ONLY 8u
 
 /** How a long call is watched. A NULL pointer to one stands for all zeros. */
 typedef struct openpete_prep_ctl {
     int (*cancelled)(void* user);                              /**< Nonzero stops the call; may be NULL. */
     void (*progress)(void* user, uint64_t done, uint64_t total); /**< Bytes hashed; may be NULL. */
     void*    user;
-    unsigned flags;                                            /**< OPENPETE_PREP_NO_DISC_READ, OPENPETE_PREP_RETRY. */
+    unsigned flags;                                            /**< OPENPETE_PREP_*. */
 } openpete_prep_ctl_t;
 
 /** How a call ended. */
@@ -102,7 +108,7 @@ typedef enum openpete_prep_state {
     OPENPETE_PREP_MISS,      /**< No result; a run is needed. */
     OPENPETE_PREP_FAILED,    /**< No result, and the mod refused these inputs before: `why`. */
     OPENPETE_PREP_CHANGED,   /**< The inputs changed during the run; its files are gone. */
-    OPENPETE_PREP_UNKNOWN,   /**< A disc's hash is needed and OPENPETE_PREP_NO_DISC_READ is set. */
+    OPENPETE_PREP_UNKNOWN,   /**< A hash is needed that OPENPETE_PREP_NO_DISC_READ or OPENPETE_PREP_NO_FILE_READ forbids to make. */
     OPENPETE_PREP_CANCELLED,
     OPENPETE_PREP_ERROR,     /**< The disk or an input could not be read or written: `why`. Never remembered. */
 } openpete_prep_state_t;
@@ -169,6 +175,11 @@ int openpete_prep_key_disc(const openpete_prep_key_t* key, const char* game, uin
  * @param ctl How it is watched, or NULL.
  * @param out Receives the outcome: a hit, a miss, a failure, unknown, cancelled or an error. */
 void openpete_prep_lookup(const openpete_prep_inputs_t* in, const openpete_prep_ctl_t* ctl, openpete_prep_found_t* out);
+
+/** @brief Hash the names, sizes and times of the files the patterns match, without reading one.
+ * @param in The inputs.
+ * @param out Receives 64 hex digits and a NUL, equal while no file was written, added or removed. */
+void openpete_prep_files_stamp(const openpete_prep_inputs_t* in, char out[65]);
 
 /** @brief Release what an outcome holds.
  * @param found The outcome; its key and its outputs become NULL. */

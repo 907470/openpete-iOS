@@ -2388,6 +2388,39 @@ file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_store_scratch)
 add_test(NAME mod_prepare_store_test COMMAND mod_prepare_store_test ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_store_scratch)
 set_tests_properties(mod_prepare_store_test PROPERTIES LABELS "mods" TIMEOUT 300)
 
+# mod_prepare_task_test - a prepare task from its lookup to its outcome
+# (core/mods/mod_prepare_task.c) over the real store and lanes: a run, a hit,
+# a rebuild, unwritten settings, a cancel in each phase, an abandoned step.
+add_executable(mod_prepare_task_test
+    mod_prepare_task_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare_task.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare_run.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare_store.cpp
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_config.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_config_edits.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_deps.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/remove_tree.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c
+    ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+target_include_directories(mod_prepare_task_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/mods)
+target_link_libraries(mod_prepare_task_test PRIVATE SDL3::SDL3-static)
+target_link_options(mod_prepare_task_test PRIVATE -static-libstdc++)
+set_target_properties(mod_prepare_task_test PROPERTIES C_STANDARD 11 CXX_STANDARD 20)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_task_scratch)
+add_test(NAME mod_prepare_task_test COMMAND mod_prepare_task_test ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_task_scratch)
+set_tests_properties(mod_prepare_task_test PROPERTIES LABELS "mods" TIMEOUT 120)
+
 # prepare_table - the compile-time checks that make every mod api entry declare
 # whether a prepare step may call it (core/mods/mod_prepare_table.c), broken
 # one at a time under each compiler found.

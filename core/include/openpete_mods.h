@@ -835,7 +835,7 @@ typedef struct {
     int         secret; /* `secret = true`: a bug report lists the key, never its value */
 } openpete_mods_cfg_row_t;
 
-typedef struct {
+typedef struct openpete_mods_cfg_edit {
     const char* key;
     char        type;   /* same encoding as the row */
     int64_t     ival;

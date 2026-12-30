@@ -398,9 +398,17 @@ struct DiscHash {
 
 struct Place;
 
+/** A file's hash as it was last read, with the stamp it had before the read. */
+struct KnownFile {
+    Stamp stamp;
+    bool settled = false; /* its time lay clear of the reading's */
+    uint8_t sha[32];
+};
+
 /** What the module's threads share. */
 struct Shared {
     std::vector<DiscHash> discs;                                              /* the images hashed or looked up by this process */
+    std::map<std::string, KnownFile> files;                                   /* by path; the hashes this process has read */
     std::map<std::string, Place*> places;                                     /* by directory; a place is never freed, nor its lock */
     std::map<const openpete_prep_job*, std::shared_ptr<openpete_prep_job>> jobs; /* the owners' shares */
 };
@@ -609,6 +617,41 @@ std::vector<std::string> files_of(const std::string& mod_dir, const std::string&
     return m.found;
 }
 
+/** @brief Report whether a file's time lies 2 s or more from now, on either side. */
+bool is_settled(const Stamp& s) {
+    using Clock = fs::file_time_type::clock;
+    const int64_t apart = (int64_t)Clock::now().time_since_epoch().count() - s.mtime;
+    return std::abs(apart) >= (int64_t)std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(2)).count();
+}
+
+/** @brief Hash a file and remember the hash, or take the remembered one.
+ * @param path The file.
+ * @param ctl Its flags say whether the file may be read.
+ * @param sha Receives the hash.
+ * @param why Receives the reason of an error.
+ * @param name What an error calls the file.
+ * @return HIT, UNKNOWN or ERROR. */
+openpete_prep_state_t file_sha(const std::string& path, const openpete_prep_ctl_t& ctl, uint8_t sha[32], char* why,
+                               const char* name) {
+    KnownFile now;
+    now.stamp = stamp_of(path);
+    if (ctl.flags & OPENPETE_PREP_NO_FILE_READ) {
+        store_lock();
+        const auto it = s_shared->files.find(path);
+        const bool known = it != s_shared->files.end() && it->second.settled && it->second.stamp == now.stamp;
+        if (known) std::memcpy(sha, it->second.sha, sizeof now.sha);
+        store_unlock();
+        return known ? OPENPETE_PREP_HIT : OPENPETE_PREP_UNKNOWN;
+    }
+    now.settled = is_settled(now.stamp);
+    if (!openpete_mod_file_digest(path.c_str(), sha)) return because(why, OPENPETE_PREP_ERROR, "cannot read %s", name);
+    std::memcpy(now.sha, sha, sizeof now.sha);
+    store_lock();
+    s_shared->files[path] = now;
+    store_unlock();
+    return OPENPETE_PREP_HIT;
+}
+
 /** @brief Add the declared files to a key. */
 openpete_prep_state_t key_files(const openpete_prep_inputs_t& in, const openpete_prep_ctl_t& ctl, openpete_prep_key& key,
                                 Fold& fold, char* why) {
@@ -627,8 +670,8 @@ openpete_prep_state_t key_files(const openpete_prep_inputs_t& in, const openpete
             if (key.files.count(rel)) continue;
             if (stopped(ctl)) return OPENPETE_PREP_CANCELLED;
             openpete_prep_key::File file;
-            if (!openpete_mod_file_digest((std::string(in.mod_dir) + "/" + rel).c_str(), file.sha))
-                return because(why, OPENPETE_PREP_ERROR, "cannot read %s", rel.c_str());
+            const openpete_prep_state_t state = file_sha(std::string(in.mod_dir) + "/" + rel, ctl, file.sha, why, rel.c_str());
+            if (state != OPENPETE_PREP_HIT) return state;
             key.files[rel] = file;
         }
     }
@@ -639,7 +682,8 @@ openpete_prep_state_t key_files(const openpete_prep_inputs_t& in, const openpete
     }
     if (!in.object) return OPENPETE_PREP_HIT;
     uint8_t digest[32];
-    if (!openpete_mod_file_digest(in.object, digest)) return because(why, OPENPETE_PREP_ERROR, "cannot read %s", in.object);
+    const openpete_prep_state_t state = file_sha(in.object, ctl, digest, why, in.object);
+    if (state != OPENPETE_PREP_HIT) return state;
     fold.add("object");
     fold.add(digest, sizeof digest);
     return OPENPETE_PREP_HIT;
@@ -1239,8 +1283,23 @@ void openpete_prep_lookup(const openpete_prep_inputs_t* in, const openpete_prep_
     auto key = std::make_unique<openpete_prep_key>();
     out->state = key_make(*in, watch, *key, out->why);
     if (out->state != OPENPETE_PREP_HIT) return;
-    out->state = select_gen(*in, *key, watch, out);
+    out->state = watch.flags & OPENPETE_PREP_KEY_ONLY ? OPENPETE_PREP_MISS : select_gen(*in, *key, watch, out);
     out->key = key.release();
+}
+
+void openpete_prep_files_stamp(const openpete_prep_inputs_t* in, char out[65]) {
+    std::set<std::string> paths;
+    for (int i = 0; i < std::max(in->file_count, 1); i++)
+        for (const std::string& rel : files_of(in->mod_dir, in->file_count ? in->files[i] : "src/**"))
+            paths.insert(std::string(in->mod_dir) + "/" + rel);
+    if (in->object) paths.insert(in->object);
+    Fold fold;
+    for (const std::string& path : paths) {
+        const Stamp s = stamp_of(path);
+        fold.add(path);
+        fold.add(std::to_string(s.size) + " " + std::to_string(s.mtime));
+    }
+    std::snprintf(out, 65, "%s", fold.done().c_str());
 }
 
 void openpete_prep_found_free(openpete_prep_found_t* found) {

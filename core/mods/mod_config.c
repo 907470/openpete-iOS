@@ -547,11 +547,17 @@ static int cfgw_apply_one(char* text, size_t* len, size_t cap,
     return 0;
 }
 
-int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
-                               int n, const openpete_mods_cfg_edit_t* e) {
-    char path[1200];
-    snprintf(path, sizeof path, "%s/config.toml", mod_dir);
-
+/** @brief Read a config.toml and apply edits to its text, in memory.
+ * @param path The file.
+ * @param log_tag The mod's log tag.
+ * @param n The number of edits.
+ * @param e The edits.
+ * @param out Receives the whole new text, a byte order mark included; the caller frees it, also on failure.
+ * @param out_len Receives its length.
+ * @return 0, or -1, logged: the file cannot be read, or an edit does not take. */
+static int cfgw_compose(const char* path, const char* log_tag, int n, const openpete_mods_cfg_edit_t* e,
+                        mod_fvec* out, size_t* out_len) {
+    memset(out, 0, sizeof *out);
     char* have = NULL;
     size_t len = 0;
     if (op_file_read_whole(path, &have, &len) == OP_FILE_UNREADABLE) {
@@ -562,17 +568,15 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
 
     /* The buffer is the file plus what the edits can append, so the
      * editable size is the file's own size. */
-    mod_fvec buf;
     const size_t cap = len + (size_t)n * CFGW_EDIT_GROWTH + 1;
-    mod_fvec_init(&buf, 1, cap, NULL, 0);
-    if (mod_fvec_resize(&buf, cap) != 0) {
+    mod_fvec_init(out, 1, cap, NULL, 0);
+    if (mod_fvec_resize(out, cap) != 0) {
         free(have);
-        mod_fvec_free(&buf);
         OPL_ERROR_F(log_tag, "config.toml: edit buffer allocation failed "
                     "- file left unchanged");
         return -1;
     }
-    char* text = (char*)mod_fvec_data(&buf);
+    char* text = (char*)mod_fvec_data(out);
     if (have) memcpy(text, have, len);
     free(have);
     text[len] = '\0';
@@ -582,7 +586,6 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
     len -= bom;
     for (int i = 0; i < n; i++) {
         if (cfgw_apply_one(text + bom, &len, cap - bom, &e[i]) != 0) {
-            mod_fvec_free(&buf);
             OPL_ERROR_F(log_tag, "config.toml: failed to write \"%s\" - "
                         "file left unchanged", e[i].key);
             return -1;
@@ -591,12 +594,24 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
 
     len += bom;
     if (!cfgw_reads_back(text, len, n, e, log_tag)) {
-        mod_fvec_free(&buf);
         OPL_ERROR_F(log_tag, "config.toml: file left unchanged");
         return -1;
     }
+    *out_len = len;
+    return 0;
+}
 
-    int rc = op_atomic_write_file_ex(path, text, len, OP_ATOMIC_FOLLOW);
+int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
+                               int n, const openpete_mods_cfg_edit_t* e) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/config.toml", mod_dir);
+    mod_fvec buf;
+    size_t len = 0;
+    if (cfgw_compose(path, log_tag, n, e, &buf, &len) != 0) {
+        mod_fvec_free(&buf);
+        return -1;
+    }
+    int rc = op_atomic_write_file_ex(path, mod_fvec_data(&buf), len, OP_ATOMIC_FOLLOW);
     mod_fvec_free(&buf);
     if (rc != 0) {
         OPL_ERROR_F(log_tag, "config.toml: write failed - original kept");
@@ -604,4 +619,23 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
     }
     OPL_INFO_F(log_tag, "config.toml: %d key(s) written", n);
     return 0;
+}
+
+openpete_mod_config_t* openpete_mod_config_read_edited(const char* mod_dir, const char* log_tag, int n,
+                                                       const openpete_mods_cfg_edit_t* e) {
+    if (n <= 0) return openpete_mod_config_read(mod_dir, log_tag);
+    char path[1200], errbuf[256];
+    snprintf(path, sizeof path, "%s/config.toml", mod_dir);
+    mod_fvec buf;
+    size_t len = 0;
+    openpete_mod_config_t* s = NULL;
+    if (cfgw_compose(path, log_tag, n, e, &buf, &len) == 0 && (s = (openpete_mod_config_t*)calloc(1, sizeof *s)) != NULL) {
+        char* text = (char*)mod_fvec_data(&buf);
+        toml_table_t* root = toml_parse(text + op_text_bom(text), errbuf, sizeof errbuf);
+        mod_fvec_init(&s->e, sizeof(cfg_entry_t), CFG_KEYS_INIT, NULL, 0);
+        if (root) flatten(s, root, "", log_tag);   /* it parsed while it was composed */
+        toml_free(root);
+    }
+    mod_fvec_free(&buf);
+    return s;
 }

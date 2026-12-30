@@ -246,6 +246,7 @@ add_library(openpete_core STATIC
     mods/mod_prepare.c
     mods/mod_prepare_store.cpp
     mods/mod_prepare_run.c
+    mods/mod_prepare_task.c
     mods/mod_prepare_end.c
     mods/mod_games.c
     mods/mod_copies.c
@@ -259,6 +260,7 @@ add_library(openpete_core STATIC
     mods/mod_sfx.c
     mods/mod_texture.c
     mods/mod_config.c
+    mods/mod_config_edits.c
     mods/mod_glsl.c
     mods/mod_spv_cdata.c
     mods/mod_spv_reflect.c

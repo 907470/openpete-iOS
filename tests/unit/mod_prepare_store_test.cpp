@@ -278,6 +278,37 @@ static openpete_prep_state_t make(In& in, Found& found) {
     return found.state;
 }
 
+/** @brief A lookup that may read no file: from memory while size and time stand and the time is old enough, else unknown. */
+static void check_known_files() {
+    In in("known");
+    in.dir = s_dir + "/mods/known";
+    const std::string src = in.dir + "/src/main.c";
+    const unsigned flags = OPENPETE_PREP_NO_FILE_READ | OPENPETE_PREP_KEY_ONLY;
+    const auto age = [&](int s) {
+        fs::last_write_time(op_fs_path(src), fs::file_time_type::clock::now() - std::chrono::seconds(s));
+    };
+    Found f;
+    put(src, "1");
+    age(60);
+    check(look(in, f, flags) == OPENPETE_PREP_UNKNOWN, "a file nobody read is unknown");
+    const std::string key = key_of(in);
+    check(look(in, f, flags) == OPENPETE_PREP_MISS && f.key && key == openpete_prep_key_hex(f.key), "a file read before is known");
+    age(30);
+    check(look(in, f, flags) == OPENPETE_PREP_UNKNOWN, "another time makes it unknown");
+    put(src, "2");
+    (void)key_of(in);
+    check(look(in, f, flags) == OPENPETE_PREP_UNKNOWN, "a file written just before it was read stays unknown");
+    age(-3600);
+    check(key_of(in) != key && look(in, f, flags) == OPENPETE_PREP_MISS, "a time in the future is settled");
+    char a[65], b[65];
+    openpete_prep_files_stamp(in.get(), a);
+    openpete_prep_files_stamp(in.get(), b);
+    check(!std::strcmp(a, b), "the stamp of untouched files stands");
+    put(in.dir + "/src/more.c", "1");
+    openpete_prep_files_stamp(in.get(), b);
+    check(std::strcmp(a, b) != 0, "a new file changes it");
+}
+
 /** @brief Report whether a hit holds exactly the test's outputs. */
 static bool whole(const Found& f, long long version) {
     for (int i = 0; i < 3; i++)
@@ -981,6 +1012,7 @@ int main(int argc, char** argv) {
     put(s_dir + "/mods/src-mod/src/prepare/gen.c", "1");
     check_paths();
     check_key();
+    check_known_files();
     check_discs();
     check_results();
     check_digest();

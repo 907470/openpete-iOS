@@ -188,6 +188,12 @@ int mod_prep_blocked(mod_prep_lane_t lane) {
     return blocked;
 }
 
+void mod_prep_running(mod_prep_lane_t lane, char* tag, size_t cap) {
+    wk_lock();
+    snprintf(tag, cap, "%s", s_lanes[lane].running ? s_lanes[lane].running->tag : "");
+    wk_unlock();
+}
+
 int mod_prep_on_worker(void) { return t_on_worker; }
 
 /** @brief Stop one lane (mod_prep_shutdown).
@@ -216,6 +222,11 @@ static void lane_shutdown(int lane) {
     }
 }
 
+static _Atomic int s_ending;
+
+int mod_prep_ending(void) { return atomic_load(&s_ending); }
+
 void mod_prep_shutdown(void) {
+    atomic_store(&s_ending, 1);
     for (int lane = 0; lane < MOD_PREP_LANES; lane++) lane_shutdown(lane);
 }
