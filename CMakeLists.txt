@@ -1209,6 +1209,12 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_own_timing.py)
     add_test(NAME oracle_callers_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_callers.py)
+    # What a run of several rows returns, and that ctest still has each oracle row
+    # of tests/harness/oracle_owed.txt.
+    add_test(NAME oracle_rows_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_rows.py)
+    add_test(NAME oracle_rows_listed
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/oracle_rows.py check --ctest ${CMAKE_BINARY_DIR})
 
     # Weakened copies of the gate against those tests; for a change to the
     # gate, the verdict program or a caller (ctest -L oracle-mutants).

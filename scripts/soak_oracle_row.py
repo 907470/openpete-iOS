@@ -35,8 +35,12 @@ resident in any level; the session's own level must have as many of them as
 the table says, and the row names each level with its records (levels=LEVEL:RECORDS,...). Every
 other demand holds for them as for any session.
 
+The list may shorten a session by the disc read that is open at its recording's end
+(--golden, its .loads), and by nothing else.
+
 Exit 0 PASS, 2 FAIL (an input that is missing or cannot be read included),
-3 VACUOUS.
+3 VACUOUS, 64 SKIP: the gate did not run (--gate-exit 64). --tell gives the verdict to
+the run of tools/oracle_rows.py in that folder.
 """
 import argparse
 import hashlib
@@ -47,7 +51,8 @@ import sys
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.join(HERE, "../tools")]
+import oracle_rows  # noqa: E402  (the path is set above)
 
 
 def read(path):
@@ -172,8 +177,15 @@ def too_few(levels, level, least, own_least):
     return None if total >= least else f"{total} resident records in all levels, fewer than {least}"
 
 
+def open_read(golden, records, compared):
+    """Why the list's COMPARED of RECORDS is not what the recording GOLDEN asks for, or None: all of them, or those before the read it ends inside."""
+    begins = [int(line.split()[1]) for line in read(golden + ".loads").splitlines() if line.split()[-1:] == ["pending"]]
+    asks = begins[0] if begins else records
+    return None if compared == asks else f"the list compares {compared} records, the recording asks for {asks} of {records}"
+
+
 def main():
-    """Parses the arguments, derives the row and exits with the verdict's code."""
+    """Parses the arguments, derives the row, tells it and exits with the verdict's code."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--game", required=True)
     ap.add_argument("--session", required=True)
@@ -185,10 +197,15 @@ def main():
     ap.add_argument("--compared", type=int, required=True, help="how many of them the run owes")
     ap.add_argument("--min-resident", type=int, default=1000)
     ap.add_argument("--gate-exit", type=int, required=True, help="the gate's exit code")
+    ap.add_argument("--golden", required=True)
+    ap.add_argument("--tell", help="the folder of the run the row belongs to")
     a = ap.parse_args()
+    if a.gate_exit == 64:
+        said = [line for line in read(os.path.join(a.dir, "check.out")).splitlines() if line.startswith("[psx-oracle] ")]
+        return tell(a, "SKIP", said[0][13:] if said else "the gate did not run")
     log = read(os.path.join(a.dir, "verify.log"))
     judged = judged_log(a.dir)
-    why, vac = [judged] if judged else [], []
+    why, vac = [x for x in (judged, open_read(a.golden, a.records, a.compared)) if x], []
     with open(a.card, "rb") as f:
         level_byte = card_level(a.game, f.read())
     if level_byte != a.level:
@@ -216,7 +233,14 @@ def main():
         print(f"[soak-oracle]   vacuous: {v}")
     for w in why:
         print(f"[soak-oracle]   {w}")
-    return {"PASS": 0, "FAIL": 2, "VACUOUS": 3}[verdict]
+    return tell(a, verdict, "; ".join(vac + why))
+
+
+def tell(a, verdict, text):
+    """Gives the session's verdict to its run and returns the code for it."""
+    if a.tell:
+        oracle_rows.tell(a.tell, f"{a.game}/{a.session}", "session", verdict, text)
+    return {"PASS": 0, "FAIL": 2, "VACUOUS": 3, "SKIP": 64}[verdict]
 
 
 if __name__ == "__main__":

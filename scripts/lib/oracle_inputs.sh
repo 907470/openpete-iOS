@@ -106,6 +106,22 @@ op_golden_accepted() {
     return "$rc"
 }
 
+# op_recipe_golden GAME RECIPE: print the path of the recipe's golden, once it is
+# accepted. Returns 64 when it is not there, 2 when it is not the one that was
+# captured, or not with this checkout; stderr says which.
+op_recipe_golden() (
+    GOLDEN="" DISC="" FRAMES="" ANCHOR_PC="" REFERENCE="" CAPTURE_ARGS=()
+    # shellcheck disable=SC1090
+    source "$2" >/dev/null || exit 2
+    # shellcheck source=scripts/lib/reference.sh
+    source scripts/lib/reference.sh
+    op_reference "$REFERENCE" || exit 2
+    DISC="${OPENPETE_DISC:-$DISC}"
+    [[ -n "$GOLDEN" && -f "$GOLDEN" ]] || { echo "golden ${GOLDEN:-of $2} missing" >&2; exit 64; }
+    op_golden_accepted "$1" "$GOLDEN" >&2 || { echo "golden $GOLDEN is not the one that was captured, or not with this checkout" >&2; exit 2; }
+    printf '%s\n' "$GOLDEN"
+)
+
 # op_program_path PROGRAM PATH: PATH as PROGRAM reads it and prints it, the
 # Windows spelling for a Windows exe.
 op_program_path() {

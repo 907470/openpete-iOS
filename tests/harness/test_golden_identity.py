@@ -602,6 +602,28 @@ echo other > {card}; rm -f {movie}
         (self.dir / "disc.bin").write_bytes(b"another")
         self.refused("disc: the golden has")
 
+    def test_a_recipes_golden(self) -> None:
+        """A script beside the gate gets the recipe's golden only when the gate would take it: 0 with its path, 64 when it is absent, 2 when it is another's or cut."""
+        def asked() -> tuple:
+            """Return (exit code, what was printed) of op_recipe_golden for the recipe."""
+            recipe = self.dir / "recipe.conf"
+            recipe.write_text(RECIPE.format(reference="ares", golden=self.golden, disc=self.disc, args=" ".join(ARGS), anchor="0x80010200"))
+            run = subprocess.run(["bash", "-c", 'wrong() { exit 9; }; source scripts/lib/oracle_inputs.sh; op_recipe_golden spyro-1 "$0"', recipe], cwd=ROOT,
+                                 env={**os.environ, "OPENPETE_BIOS": str(self.bios)}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
+            return run.returncode, run.stdout.strip()
+        self.assertEqual(asked(), (0, str(self.golden)))
+        side = Path(f"{self.golden}.vsync")
+        text = side.read_text()
+        side.write_text(text[:-1])
+        self.assertEqual(asked(), (2, ""))
+        side.write_text(text)
+        whole = self.golden.read_bytes()
+        self.golden.write_bytes(trace("0" * 40))
+        self.assertEqual(asked(), (2, ""))
+        self.golden.write_bytes(whole)
+        self.golden.unlink()
+        self.assertEqual(asked(), (64, ""))
+
     def test_unknown_reference(self) -> None:
         """A recipe that names a reference this checkout does not build, or none, is refused."""
         self.refused("builds no reference 'nobody'", reference="nobody")

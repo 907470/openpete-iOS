@@ -55,58 +55,21 @@ class Sessions(unittest.TestCase):
             self.assertEqual([r for r in rows if not re.fullmatch(r"\|( *\d+,)+[.A-Za-z]+\|( *\d+,)+[.A-Za-z]+\|", r)], [], movie)
 
 
-class All(unittest.TestCase):
-    """soak_oracle.sh check --all over a made-up list of sessions."""
-
-    def calls(self, names, codes, *more):
-        """Return (exit code, the sessions called) of a list of NAMES whose checks end with CODES."""
-        with tempfile.TemporaryDirectory() as scratch:
-            tree = Path(scratch)
-            for sub in ("tests/harness", "games/spyro-2/bk2/soak", "scripts"):
-                (tree / sub).mkdir(parents=True)
-            for sub in ("lib", "bench"):
-                (tree / "scripts" / sub).symlink_to(ROOT / "scripts" / sub)
-            shutil.copy(ROOT / "scripts/soak_session.py", tree / "scripts")
-            (tree / "games/spyro-2/bk2/soak/sessions.txt").write_text("# head\n" + "".join(f"{n} {n} 0 9 - - -\n" for n in names))
-            # The loop calls $0 for each session: here a program that ends as told.
-            session = tree / "tests/harness/session"
-            session.write_text("#!/bin/sh\ncase \"$*\" in " + " ".join(f'*"--session {n}"*) exit {c} ;;' for n, c in zip(names, codes)) + " esac\n")
-            session.chmod(0o755)
-            run = subprocess.run(["bash", "-c", f'source "{ROOT}/tests/harness/soak_oracle.sh"', str(session), "check", "--game", "spyro-2", "--all", *more],
-                                 cwd=tree, capture_output=True, text=True)
-            return run.returncode, re.findall(r"spyro-2 (\w+): check rc=", run.stdout)
-
-    def test_no_code_of_a_session_is_lost(self) -> None:
-        """The exit is green only when every session's is 0, whatever way one of them ended."""
-        for codes in ((0, 0), (0, 1), (2, 0), (3, 0), (0, 64), (4, 0), (0, 5), (75, 0), (0, 127), (137, 0)):
-            code, called = self.calls(("one", "two"), codes)
-            self.assertEqual((code == 0, called), (codes == (0, 0), ["one", "two"]), codes)
-
-    def test_the_parts_are_the_list(self) -> None:
-        """--part I/N takes every N-th session from the I-th on: together each session once."""
-        names = ("a", "b", "c", "d", "e")
-        self.assertEqual([self.calls(names, (0,) * 5, "--part", f"{n}/3")[1] for n in (1, 2, 3)], [["a", "d"], ["b", "e"], ["c"]])
-
-    def test_an_empty_list_is_no_pass(self) -> None:
-        """A list without a session is red."""
-        self.assertNotEqual(self.calls((), ())[0], 0)
-
-
 class Session(unittest.TestCase):
     """The whole row of a made-up session."""
 
     ROWS = "".join(f"{n} 0 1 1 1\n" for n in range(3))
     PASS = {"schema": 4, "verdict": "PASS", "exit": 0, "ran": ["records"], "owed": ["records"], "findings": []}
 
-    def judged(self, result, rows=ROWS, records=3, compared=3, log=None, level=1):
-        """Return (exit code, printed row) of a run of three records whose gate said RESULT, with ROWS in its file; LOG stands in for the log that was judged."""
+    def judged(self, result, rows=ROWS, records=3, compared=3, log=None, level=1, loads="", ended=None):
+        """Return (exit code, printed row) of a run of three records whose gate said RESULT, with ROWS in its file; LOG stands in for the log that was judged, LOADS is the recording's, ENDED the code the gate ended with where it is not RESULT's."""
         text = (f"soak-level-rows: wrote 3 rows, digest {soak_oracle_row.fnv(self.ROWS.encode())}\n" "psxtrace: summary: records=3\n")
         with tempfile.TemporaryDirectory() as scratch:
-            for name, said in (("verify.log", text), ("level.rows", rows), ("card.mcd", "card"),
+            for name, said in (("verify.log", text), ("level.rows", rows), ("card.mcd", "card"), ("g.bin.loads", loads), ("check.out", "[psx-oracle] golden missing\n"),
                                ("verdict.json", json.dumps({**result, "log": hashlib.sha256((log or text).encode()).hexdigest()}))):
                 (Path(scratch) / name).write_text(said)
             argv = ["x", "--game", "spyro-2", "--session", "x-s0", "--level", "1", "--dir", scratch, "--card", f"{scratch}/card.mcd", "--movie", "none",
-                    "--records", str(records), "--compared", str(compared), "--min-resident", "3", "--gate-exit", str(result["exit"])]
+                    "--records", str(records), "--compared", str(compared), "--min-resident", "3", "--gate-exit", str(result["exit"] if ended is None else ended), "--golden", f"{scratch}/g.bin"]
             with unittest.mock.patch.multiple(soak_oracle_row, card_level=lambda *_: level, off_centre_rows=lambda _: 1), \
                     unittest.mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as printed:
                 return soak_oracle_row.main(), printed.getvalue()
@@ -117,6 +80,9 @@ class Session(unittest.TestCase):
         self.assertEqual(self.judged(self.PASS)[0], 0)
         code, printed = self.judged(lost)
         self.assertEqual((code, "gate: lost" in printed), (2, True), printed)
+        for ended in (2, 4, 134):
+            code, printed = self.judged(self.PASS, ended=ended)
+            self.assertEqual((code, f"does not match its exit code {ended}" in printed), (2, True), printed)
 
     def test_the_files_are_the_runs(self) -> None:
         """Another log, other level rows, and another level on the card are red."""
@@ -125,13 +91,30 @@ class Session(unittest.TestCase):
             code, printed = self.judged(self.PASS, **more)
             self.assertEqual((code in (2, 3), said in printed), (True, True), printed)
 
+    def test_a_session_that_was_not_run(self) -> None:
+        """A gate that did not run leaves a session that was not run, for its reason, and no verdict of an earlier one."""
+        run = soak_oracle_row.oracle_rows.open_run({"spyro-2/x-s0": ["session"]})
+        self.addCleanup(shutil.rmtree, run, True)
+        with unittest.mock.patch.object(soak_oracle_row, "main", lambda real=soak_oracle_row.main: (sys.argv.extend(["--tell", run]), real())[1]):
+            self.assertEqual(self.judged({**self.PASS, "exit": 64})[0], 64)
+        self.assertEqual(soak_oracle_row.oracle_rows.told(run, "spyro-2/x-s0", "session"), ("SKIP", "golden missing"))
+
+    def test_the_list_shortens_by_the_open_read_alone(self) -> None:
+        """What the list compares is what the recording asks for: all, or the records before the disc read it ends inside."""
+        cut = {**self.PASS, "verdict": "TRUNCATED", "exit": 4}
+        done, still = "0 1 5 done\n", "0 1 5 done\n1 3 9 pending\n"
+        for result, records, loads, code in ((self.PASS, 3, done, 0), (cut, 5, still, 0), (cut, 5, done, 2), (cut, 5, still.replace("1 3 9", "1 2 9"), 2),
+                                             (self.PASS, 3, "0 1 5 done\n1 2 9 pending\n", 2)):
+            code_, printed = self.judged(result, records=records, loads=loads)
+            self.assertEqual((code_, "the recording asks for" in printed), (code, code == 2), printed)
+
     def test_where_a_comparison_ends(self) -> None:
         """A session that ends before its recording owes TRUNCATED and exactly its records; a whole one owes PASS."""
         cut = {**self.PASS, "verdict": "TRUNCATED", "exit": 4}
-        self.assertEqual(self.judged(cut, records=5)[0], 0)
+        self.assertEqual(self.judged(cut, records=5, loads="0 3 9 pending\n")[0], 0)
         for result, records, compared, said in ((cut, 3, 3, "PASS is owed"), (self.PASS, 5, 3, "TRUNCATED is owed"), (cut, 9, 4, "compared 3 records, not 4"),
                                                 (cut, 9, 2, "compared 3 records, not 2"), (self.PASS, 4, 4, "compared 3 records, not 4")):
-            code, printed = self.judged(result, records=records, compared=compared)
+            code, printed = self.judged(result, records=records, compared=compared, loads="" if records == compared else f"0 {compared} 9 pending\n")
             self.assertEqual((code, said in printed), (2, True), printed)
 
 

@@ -117,12 +117,13 @@
 #   [card-boot] row=format-ref game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> written=<op>/<ref> [vblpos_delivered=<n> gte_ops=<n>] verdict=...
 #   [card-boot] row=full-save-ref game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> written=<op sectors>/<ref sectors> foreign_kept=<op>/<ref> save_frames=<op>/<ref> vblpos_delivered=<n> gte_ops=<n> verdict=...
 #   [card-boot] row=load-ref game=<game> records=<n> ... fd=<fds> reads=<bytes@offset:sectors/cadence,...> ref_sectors=<n> ... verdict=...
-#   [card-boot] row=<any -ref> game=<game> card commands=<op>/<ref> the same|verdict=...
+#   [card-boot] row=<any -ref> game=<game> card commands=<op>/<ref> verdict=...
 #   [card-boot] row=autosave game=spyro-2 exit=<rc> trip=<addr|-> selected=<0|1|-> released=<0|1> quanta=<n> write=<bytes@offset:result|-> written=<n>/12 changed=<n> verdict=...
 #
 # Usage: tests/harness/check_card_boot.sh [--build-dir=DIR] [--row=boot|save|save-ref|format-ref|full-save-ref|load-ref|autosave]
 #        [--game=spyro-2|spyro-3] (the save-ref and load-ref rows' game; default spyro-2)
-# Exit 0 PASS, 1 FAIL or VACUOUS, 64 SKIP (binary, disc, movie or fixture missing).
+# Exit (tools/oracle_rows.py): 0 every row passed, 2 FAIL or a part without a result, 3 VACUOUS,
+# 64 SKIP (binary, disc, movie or recording missing).
 set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
@@ -145,12 +146,18 @@ rm -f "${FIXTURE:?}"
 python3 tests/harness/make_full_card.py - "$FIXTURE" 0 ||
     { echo "card-boot: make_full_card.py could not write $FIXTURE" >&2; exit 1; }
 
-# row_boot: the Spyro 3 title's card probe. Prints the verdict line; returns 0, 1 or 64.
+# say VERDICT HEAD [WHY]: print the row's line and tell its part `card` to the run.
+say() {
+    echo "[card-boot] $2 verdict=$1${3:+: $3}"
+    python3 tools/oracle_rows.py tell "$ORACLE_RUN" "$ORACLE_ROW" card "$1" "${3:-}"
+}
+
+# row_boot: the Spyro 3 title's card probe. Tells its verdict.
 row_boot() {
     local GAME=spyro-3 LIMIT=3573
     pg_resolve "$GAME"
     [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
-        { echo "[card-boot] row=boot SKIP (binary or disc missing)"; return 64; }
+        { say SKIP "row=boot" "binary or disc missing"; return; }
     local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
     mkdir -p "$OUT"
     local CARD="$OUT/card1.mcr" LOG="$OUT/boot.log" COUNTS="$OUT/counts.txt"
@@ -173,30 +180,29 @@ row_boot() {
         echo "${PIPESTATUS[0]}"
     )"
     [[ -f "$COUNTS" && -f "$LOG" ]] ||
-        { echo "[card-boot] row=boot game=$GAME verdict=FAIL: the run left no log (exit $rc)"; return 1; }
+        { say FAIL "row=boot game=$GAME" "the run left no log (exit $rc)"; return; }
     local opens lseeks wvbl head
     read -r opens lseeks < "$COUNTS"
     wvbl="$(sed -n 's/.*openpete_vbl=\([0-9]*\).*/\1/p' "$LOG" | head -n 1)"
-    head="[card-boot] row=boot game=$GAME exit=$rc opens=$opens lseeks=$lseeks watchdog_vbl=${wvbl:--}"
+    head="row=boot game=$GAME exit=$rc opens=$opens lseeks=$lseeks watchdog_vbl=${wvbl:--}"
     if [[ "$rc" != 0 ]]; then
-        echo "$head verdict=FAIL"
+        say FAIL "$head" "the run exited with $rc"
         grep -iE 'watchdog|hang' "$LOG" | head -n 3 | sed 's/^/[card-boot]   /'
-        return 1
+        return
     fi
     if (( opens == 0 )); then
-        echo "$head verdict=VACUOUS: the title's card probe opened no file"
-        return 1
+        say VACUOUS "$head" "the title's card probe opened no file"
+        return
     fi
-    echo "$head verdict=PASS"
-    return 0
+    say PASS "$head"
 }
 
-# row_save: Spyro 2 creates, writes and reads back its save. Prints the verdict line; returns 0, 1 or 64.
+# row_save: Spyro 2 creates, writes and reads back its save. Tells its verdict.
 row_save() {
     local GAME=spyro-2 LIMIT=1400 MOVIE=games/spyro-2/bk2/s2-create-save.bk2
     pg_resolve "$GAME"
     [[ -x "$PG_BIN" && -f "$PG_DISC" && -f "$MOVIE" ]] ||
-        { echo "[card-boot] row=save SKIP (binary, disc or movie missing)"; return 64; }
+        { say SKIP "row=save" "binary, disc or movie missing"; return; }
     local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
     mkdir -p "$OUT"
     local CARD="$OUT/card1.mcr" LOG="$OUT/save.log" CW="$OUT/card-window.txt"
@@ -208,11 +214,13 @@ row_save() {
         --card1 "$CARD" --no-card2 --frame-limit "$LIMIT" </dev/null > "$LOG" 2>&1
     local rc=$?
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" ]] ||
-        { echo "[card-boot] row=save game=$GAME verdict=FAIL: the run left no log, card window or card (exit $rc)"; return 1; }
+        { say FAIL "row=save game=$GAME" "the run left no log, card window or card (exit $rc)"; return; }
     local refused=0
     grep -q 'O_CREAT.*refused' "$LOG" && refused=1
     python3 - "$CW" "$CARD" "$rc" "$refused" <<'PY'
 import struct, sys
+sys.path.insert(0, 'tools')
+import oracle_rows
 cw, card, rc, refused = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 rows = [l.split() for l in open(cw) if l[:1] in 'BC']
 bu = [r for r in rows if r[0] == 'B' and r[3] in ('32', '33', '34', '35', '36')]
@@ -242,11 +250,10 @@ head = ('[card-boot] row=save game=spyro-2 exit=%d bu_calls=%d creat=%s refused=
         'written=%d write_calls=%d read_sectors=%d read_calls=%d'
         % (rc, len(bu), fd_s, refused, ent, len(wsec), len(write), len(rsec), len(read)))
 if not bu:
-    print(head + ' verdict=VACUOUS: the run made no bu file call'); sys.exit(1)
+    oracle_rows.say('card', head, vacuous="the run made no bu file call"); sys.exit()
 ok = (rc == 0 and ok_fd and not refused and entry == (0x51, 8192, True)
       and len(wsec) == 40 and write and len(rsec) == 40 and read)
-print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
-sys.exit(0 if ok else 1)
+oracle_rows.say('card', head, ok)
 PY
 }
 
@@ -254,10 +261,12 @@ PY
 # the card in slot 1 (WINDOW, OPENPETE_CARD_WINDOW) against the reference's
 # (REFERENCE, <golden>.cardwin): the same commands in the same order at the same
 # VBLANK. openpete also notes the driver's query without a sector (command 8),
-# which the reference's record does not hold. Prints one line; returns 0 or 1.
+# which the reference's record does not hold. Tells the part `commands`.
 same_commands() {
     python3 - "$@" <<'PY'
 import sys
+sys.path.insert(0, 'tools')
+import oracle_rows
 row, game, window, reference = sys.argv[1:]
 def commands(path, kinds):
     """The reads and writes of slot 1 in PATH as (kind, sector, VBLANK)."""
@@ -265,47 +274,51 @@ def commands(path, kinds):
     return [(kinds[r[4]], int(r[5]), int(r[6])) for r in rows if r[3] == '0' and r[4] in kinds]
 own, ref = commands(window, {'2': 'read', '4': 'write'}), commands(reference, {'52': 'read', '57': 'write'})
 head = f'[card-boot] row={row} game={game} card commands={len(own)}/{len(ref)}'
-if not own or not ref:
-    sys.exit(print(head + ' verdict=VACUOUS: a side issued none') or 1)
-if own != ref:
+if own != ref and own and ref:
     n = next((i for i, (x, y) in enumerate(zip(own, ref)) if x != y), min(len(own), len(ref)))
     said = ['%s of sector %d at VBLANK %d' % side[n] if n < len(side) else 'none' for side in (own, ref)]
-    sys.exit(print(head + f' verdict=FAIL: command {n} is {said[0]}, on the reference {said[1]}') or 1)
-print(head + ' the same')
+    head += f' command {n} is {said[0]}, on the reference {said[1]}'
+oracle_rows.say('commands', head, own == ref, vacuous='' if own and ref else 'a side issued none')
 PY
 }
 
-# row_save_ref ROW GAME RECIPE: a save movie against the reference's recording along it. Prints the verdict line; returns 0, 1 or 64.
+# ref_run ROW GAME RECIPE: play a card movie through the gate along the reference's
+# recording of it and tell the parts `gate`, `exit` and `commands`. Sets for the
+# instrument that follows: RC, LOG, CW, CARD, GOLDEN, CARD1_FIXTURE, CARD1_END.
+# Returns 1 when the gate did not run.
+ref_run() {
+    local ROW="$1" GAME="$2" RECIPE="$3" OUT
+    pg_resolve "$GAME"
+    { read -r GOLDEN; read -r CARD1_FIXTURE; read -r CARD1_END; } < <(bash -c 'source "$1" >/dev/null 2>&1; printf "%s\n" "$GOLDEN" "$CARD1_FIXTURE" "$CARD1_END"' _ "$RECIPE")
+    OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
+    mkdir -p "$OUT"
+    LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
+    rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
+    # Every record is compared (keep going), so the run reaches the capture's
+    # end and the card it leaves is the whole save.
+    env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
+        OPENPETE_ORACLE_LOG="$LOG" OPENPETE_ORACLE_RESULT="$ORACLE_RUN/$GAME.$ROW.gate.json" PSXTRACE_KEEP_GOING=1 \
+        tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
+    RC=$?
+    python3 tools/oracle_rows.py ran "$ORACLE_RUN" "$ORACLE_ROW" "$RC" "$OUT/$ROW.out"
+    (( RC != 64 )) || return 1
+    same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin"
+}
+
+# row_save_ref ROW GAME RECIPE: a save movie against the reference's recording along it. Tells its verdict.
 row_save_ref() {
     local ROW="$1" GAME="$2" RECIPE="$3" SAVE_NAME SAVE_SECTORS
     case "$GAME" in
         spyro-2) SAVE_NAME=BASCUS-94425SP2RR; SAVE_SECTORS=40 ;;
         spyro-3) SAVE_NAME=BASCUS-94467SPY3_1; SAVE_SECTORS=59 ;;
-        *) echo "[card-boot] row=$ROW game=$GAME: no save reference for this game" >&2; return 1 ;;
+        *) echo "[card-boot] row=$ROW game=$GAME: no save reference for this game" >&2; return ;;
     esac
-    pg_resolve "$GAME"
-    [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
-        { echo "[card-boot] row=$ROW SKIP (binary or disc missing)"; return 64; }
-    local GOLDEN CARD1_END
-    GOLDEN="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$GOLDEN"' _ "$RECIPE")"
-    CARD1_END="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$CARD1_END"' _ "$RECIPE")"
-    local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
-    mkdir -p "$OUT"
-    local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
-    rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
-    # Every record is compared (keep going), so the run reaches the capture's
-    # end and the card it leaves is the whole save.
-    env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
-        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 \
-        tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
-    local rc=$?
-    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
-    (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
-    [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
-        { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
-    same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin" || return 1
-    python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$ROW" "$GAME" "$SAVE_NAME" "$SAVE_SECTORS" <<'PY'
+    local RC LOG CW CARD GOLDEN CARD1_FIXTURE CARD1_END
+    ref_run "$ROW" "$GAME" "$RECIPE" || return
+    python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$RC" "$ROW" "$GAME" "$SAVE_NAME" "$SAVE_SECTORS" <<'PY'
 import re, sys
+sys.path.insert(0, 'tools')
+import oracle_rows
 log, cw, card, ref_card, ref_cw, rc, row, game, save_name, save_sectors = sys.argv[1:11]
 save_sectors = int(save_sectors)
 text = open(log, errors='replace').read()
@@ -332,41 +345,22 @@ head = ('[card-boot] row=%s game=%s records=%d verifier=%s hard_failed=%d hash_m
         % (row, game, records, verdict, hard, mism, div[0] if div else '-', len(diff),
            ','.join(map(str, secs[:12])) or '-', opn, refn, rc))
 if opn == 0 or refn == 0:
-    print(head + ' verdict=VACUOUS: a side wrote none of the save block'); sys.exit(1)
+    oracle_rows.say('card', head, vacuous="a side wrote none of the save block"); sys.exit()
 ok = (records > 0 and verdict == 'clean' and hard == 0 and not diff
       and opn == save_sectors and refn == save_sectors and rc == '0')
-print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
-sys.exit(0 if ok else 1)
+oracle_rows.say('card', head, ok)
 PY
 }
 
-# row_format_ref ROW RECIPE: the Spyro 2 format movie against the reference's recording along it. Prints the verdict line; returns 0, 1 or 64.
+# row_format_ref ROW RECIPE: the Spyro 2 format movie against the reference's recording along it. Tells its verdict.
 row_format_ref() {
     local ROW="$1" RECIPE="$2" GAME=spyro-2
-    pg_resolve "$GAME"
-    [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
-        { echo "[card-boot] row=$ROW SKIP (binary or disc missing)"; return 64; }
-    local GOLDEN CARD1_FIXTURE CARD1_END
-    GOLDEN="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$GOLDEN"' _ "$RECIPE")"
-    CARD1_FIXTURE="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$CARD1_FIXTURE"' _ "$RECIPE")"
-    CARD1_END="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$CARD1_END"' _ "$RECIPE")"
-    [[ -n "$CARD1_FIXTURE" ]] ||
-        { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: $RECIPE sets no CARD1_FIXTURE"; return 1; }
-    local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
-    mkdir -p "$OUT"
-    local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
-    rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
-    env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
-        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 \
-        tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
-    local rc=$?
-    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
-    (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
-    [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
-        { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
-    same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin" || return 1
-    python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$ROW" "$GAME" <<'PY'
+    local RC LOG CW CARD GOLDEN CARD1_FIXTURE CARD1_END
+    ref_run "$ROW" "$GAME" "$RECIPE" || return
+    python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$RC" "$ROW" "$GAME" <<'PY'
 import re, sys
+sys.path.insert(0, 'tools')
+import oracle_rows
 log, cw, card, ref_card, ref_cw, rc, row, game = sys.argv[1:9]
 text = open(log, errors='replace').read()
 m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ .*hash_mismatches=(\d+)', text)
@@ -399,40 +393,21 @@ if ops == 0:
     vacuous.append('no GTE op hashed')
 head += ' oracle_exit=%s' % rc
 if vacuous:
-    print(head + ' verdict=VACUOUS: ' + '; '.join(vacuous)); sys.exit(1)
+    oracle_rows.say('card', head, vacuous='; '.join(vacuous)); sys.exit()
 ok = records > 0 and verdict == 'clean' and hard == 0 and not diff and rc == '0'
-print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
-sys.exit(0 if ok else 1)
+oracle_rows.say('card', head, ok)
 PY
 }
 
-# row_full_save_ref ROW RECIPE: the Spyro 2 save movie on a full card against the reference's recording along it. Prints the verdict line; returns 0, 1 or 64.
+# row_full_save_ref ROW RECIPE: the Spyro 2 save movie on a full card against the reference's recording along it. Tells its verdict.
 row_full_save_ref() {
     local ROW="$1" RECIPE="$2" GAME=spyro-2
-    pg_resolve "$GAME"
-    [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
-        { echo "[card-boot] row=$ROW SKIP (binary or disc missing)"; return 64; }
-    local GOLDEN CARD1_FIXTURE CARD1_END
-    GOLDEN="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$GOLDEN"' _ "$RECIPE")"
-    CARD1_FIXTURE="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$CARD1_FIXTURE"' _ "$RECIPE")"
-    CARD1_END="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$CARD1_END"' _ "$RECIPE")"
-    [[ -n "$CARD1_FIXTURE" ]] ||
-        { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: $RECIPE sets no CARD1_FIXTURE"; return 1; }
-    local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
-    mkdir -p "$OUT"
-    local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
-    rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
-    env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
-        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 \
-        tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
-    local rc=$?
-    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
-    (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
-    [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
-        { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
-    same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin" || return 1
-    python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$CARD1_FIXTURE" "$rc" "$ROW" "$GAME" <<'PY'
+    local RC LOG CW CARD GOLDEN CARD1_FIXTURE CARD1_END
+    ref_run "$ROW" "$GAME" "$RECIPE" || return
+    python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$CARD1_FIXTURE" "$RC" "$ROW" "$GAME" <<'PY'
 import re, sys
+sys.path.insert(0, 'tools')
+import oracle_rows
 log, cw, card, ref_card, ref_cw, fixture, rc, row, game = sys.argv[1:10]
 text = open(log, errors='replace').read()
 m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ .*hash_mismatches=(\d+)', text)
@@ -476,45 +451,28 @@ if deliv == 0:
 if ops == 0:
     vacuous.append('no GTE op hashed')
 if vacuous:
-    print(head + ' verdict=VACUOUS: ' + '; '.join(vacuous)); sys.exit(1)
+    oracle_rows.say('card', head, vacuous='; '.join(vacuous)); sys.exit()
 ok = (records > 0 and verdict == 'clean' and hard == 0 and not diff and rc == '0'
       and ka == 15 and kb == 15 and sa == 0 and sb == 0
       and opw == refw and all(s < 64 for s in opw))
-print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
-sys.exit(0 if ok else 1)
+oracle_rows.say('card', head, ok)
 PY
 }
 
-# row_load_ref ROW GAME RECIPE: the load movie against the reference's recording along it. Prints the verdict line; returns 0, 1 or 64.
+# row_load_ref ROW GAME RECIPE: the load movie against the reference's recording along it. Tells its verdict.
 row_load_ref() {
     local ROW="$1" GAME="$2" RECIPE="$3" SAVE_NAME
     case "$GAME" in
         spyro-2) SAVE_NAME=BASCUS-94425SP2RR ;;
         spyro-3) SAVE_NAME=BASCUS-94467SPY3_1 ;;
-        *) echo "[card-boot] row=$ROW game=$GAME: no load reference for this game" >&2; return 1 ;;
+        *) echo "[card-boot] row=$ROW game=$GAME: no load reference for this game" >&2; return ;;
     esac
-    pg_resolve "$GAME"
-    [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
-        { echo "[card-boot] row=$ROW SKIP (binary or disc missing)"; return 64; }
-    local GOLDEN CARD1_FIXTURE CARD1_END
-    GOLDEN="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$GOLDEN"' _ "$RECIPE")"
-    CARD1_FIXTURE="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$CARD1_FIXTURE"' _ "$RECIPE")"
-    CARD1_END="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$CARD1_END"' _ "$RECIPE")"
-    local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
-    mkdir -p "$OUT"
-    local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
-    rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
-    env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
-        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 \
-        tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
-    local rc=$?
-    (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
-    (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
-    [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_FIXTURE" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
-        { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
-    same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin" || return 1
-    python3 - "$LOG" "$CW" "$CARD" "$CARD1_FIXTURE" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$GAME" "$SAVE_NAME" "$ROW" <<'PY'
+    local RC LOG CW CARD GOLDEN CARD1_FIXTURE CARD1_END
+    ref_run "$ROW" "$GAME" "$RECIPE" || return
+    python3 - "$LOG" "$CW" "$CARD" "$CARD1_FIXTURE" "$CARD1_END" "$GOLDEN.cardwin" "$RC" "$GAME" "$SAVE_NAME" "$ROW" <<'PY'
 import re, sys
+sys.path.insert(0, 'tools')
+import oracle_rows
 log, cw, card, fixture, ref_card, ref_cw, rc, game, save_name, row = sys.argv[1:11]
 text = open(log, errors='replace').read()
 m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ .*hash_mismatches=(\d+)', text)
@@ -604,22 +562,21 @@ head = ('[card-boot] row=%s game=%s records=%d verifier=%s hard_failed=%d hash_m
         % (row, game, records, verdict, hard, mism, card_diff, opens, ','.join(map(str, sorted(fds))) or '-',
            ','.join(summ) or '-', len(ref), rc))
 if not calls:
-    print(head + ' verdict=VACUOUS: no asynchronous read of the save'); sys.exit(1)
+    oracle_rows.say('card', head, vacuous="no asynchronous read of the save"); sys.exit()
 ok = (records > 0 and verdict == 'clean' and hard == 0 and card_diff == 0 and rc == '0'
       and fds == {2} and not bad)
-print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
+oracle_rows.say('card', head, ok)
 for x in bad[:8]:
     print('[card-boot]   ' + x)
-sys.exit(0 if ok else 1)
 PY
 }
 
-# row_autosave: Spyro 2's story-step autosave on leaving Glimmer. Prints the verdict line; returns 0, 1 or 64.
+# row_autosave: Spyro 2's story-step autosave on leaving Glimmer. Tells its verdict.
 row_autosave() {
     local GAME=spyro-2 LIMIT=3600 PRE_LIMIT=1400 MOVIE=games/spyro-2/bk2/s2-create-save.bk2
     pg_resolve "$GAME"
     [[ -x "$PG_BIN" && -f "$PG_DISC" && -f "$MOVIE" ]] ||
-        { echo "[card-boot] row=autosave SKIP (binary, disc or movie missing)"; return 64; }
+        { say SKIP "row=autosave" "binary, disc or movie missing"; return; }
     local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
     mkdir -p "$OUT"
     local CARD="$OUT/autosave-card1.mcr" PRE="$OUT/autosave-pre-card1.mcr"
@@ -639,11 +596,13 @@ row_autosave() {
         --frame-limit "$LIMIT" </dev/null > "$LOG" 2>&1
     local rc=$?
     [[ "$pre_rc" == 0 && -f "$PRE" ]] ||
-        { echo "[card-boot] row=autosave game=$GAME verdict=FAIL: the pre-autosave run exited $pre_rc ($PRE_LOG)"; return 1; }
+        { say FAIL "row=autosave game=$GAME" "the pre-autosave run exited $pre_rc ($PRE_LOG)"; return; }
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" ]] ||
-        { echo "[card-boot] row=autosave game=$GAME verdict=FAIL: the run left no log, card window or card (exit $rc)"; return 1; }
+        { say FAIL "row=autosave game=$GAME" "the run left no log, card window or card (exit $rc)"; return; }
     python3 - "$LOG" "$CW" "$PRE" "$CARD" "$rc" <<'PY'
 import re, sys
+sys.path.insert(0, 'tools')
+import oracle_rows
 log, cw, pre, card, rc = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
 text = open(log, errors='replace').read()
 trip = re.findall(r'hang detected:.*?trip addr=(0x[0-9A-Fa-f]+)', text)
@@ -679,31 +638,39 @@ head = ('[card-boot] row=autosave game=spyro-2 exit=%d trip=%s selected=%s relea
         'write=%s written=%d/12 changed=%d'
         % (rc, trip[-1] if trip else '-', sel[-1] if sel else '-', released, quanta, wr, written, changed))
 if not called or sel[-1:] != ['1'] or not released:
-    print(head + ' verdict=VACUOUS: the exit call with a save selected or the story cutscene did not run'); sys.exit(1)
+    oracle_rows.say('card', head, vacuous="the exit call with a save selected or the story cutscene did not run"); sys.exit()
 ok = (rc == 0 and quanta > 0 and write is not None and write[1][7] == '00000000'
       and off is not None and off >= 0x200 and (off - 0x200) % 0x600 == 0
       and written == 12 and changed > 0)
-print(head + (' verdict=PASS' if ok else ' verdict=FAIL'))
-sys.exit(0 if ok else 1)
+oracle_rows.say('card', head, ok)
 PY
 }
 
-# Exit 1 on any failing row, 64 when every row skipped, else 0.
-failed=0; ran=0
-for row in "${ROWS[@]}"; do
-    case "$row" in
-        boot) row_boot; r=$? ;;
-        save) row_save; r=$? ;;
-        save-ref) row_save_ref save-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/oracle-card-save.conf"; r=$? ;;
-        format-ref) row_format_ref format-ref games/spyro-2/oracle-card-format.conf; r=$? ;;
-        full-save-ref) row_full_save_ref full-save-ref games/spyro-2/oracle-card-full-save.conf; r=$? ;;
-        load-ref) row_load_ref load-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/oracle-card-load.conf"; r=$? ;;
-        autosave) row_autosave; r=$? ;;
-        *) echo "card-boot: unknown row $row" >&2; exit 64 ;;
+# What each row owes: one on a recording the gate, its exit code, the card commands
+# and the card; any other the card alone. What a row's function returns decides nothing.
+owes=()
+for i in "${!ROWS[@]}"; do
+    case "${ROWS[$i]}" in
+        boot) ROWS[i]=spyro-3/boot; owes+=(spyro-3/boot:card) ;;
+        save|autosave) ROWS[i]="spyro-2/${ROWS[$i]}"; owes+=("${ROWS[$i]}:card") ;;
+        save-ref|load-ref) ROWS[i]="$SAVE_REF_GAME/${ROWS[$i]}"; owes+=("${ROWS[$i]}:gate,exit,commands,card") ;;
+        format-ref|full-save-ref) ROWS[i]="spyro-2/${ROWS[$i]}"; owes+=("${ROWS[$i]}:gate,exit,commands,card") ;;
+        *) echo "card-boot: unknown row ${ROWS[$i]}" >&2; exit 64 ;;
     esac
-    (( r == 1 )) && failed=1
-    (( r != 64 )) && ran=1
 done
-(( failed )) && exit 1
-(( ran )) || exit 64
-exit 0
+ORACLE_RUN="$(python3 tools/oracle_rows.py open "${owes[@]}")" || exit 2
+export ORACLE_RUN
+for ORACLE_ROW in "${ROWS[@]}"; do
+    export ORACLE_ROW
+    game="${ORACLE_ROW%%/*}"
+    case "${ORACLE_ROW#*/}" in
+        boot) row_boot ;;
+        save) row_save ;;
+        save-ref) row_save_ref save-ref "$game" "games/$game/oracle-card-save.conf" ;;
+        format-ref) row_format_ref format-ref games/spyro-2/oracle-card-format.conf ;;
+        full-save-ref) row_full_save_ref full-save-ref games/spyro-2/oracle-card-full-save.conf ;;
+        load-ref) row_load_ref load-ref "$game" "games/$game/oracle-card-load.conf" ;;
+        autosave) row_autosave ;;
+    esac
+done
+python3 tools/oracle_rows.py close "$ORACLE_RUN"

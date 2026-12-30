@@ -126,7 +126,7 @@ def judged(program, row):
             said = run([OWN, str(program), "stored", row[0][1]], cwd=ROOT, env=dict(os.environ, OPENPETE_OWN_TIMING_KEEP=kept))
             log = Path(kept, "program.log")
             acts = re.findall(r"^planted at row (\d+)$", log.read_text(errors="replace") if log.exists() else "", re.M)
-        block, one = re.search(r"from rows (\d+) (\d+) on", said.stdout), re.search(r"^1 regions differ: (\S+)$", said.stdout, re.M)
+        block, one = re.search(r"from rows (\d+) (\d+) on", said.stdout), re.search(r"\b1 regions differ: ([^\s;]+)$", said.stdout, re.M)
         if not block and not acts:
             return said.returncode, []
         there = block and len(acts) == 1 and int(block[1]) <= int(acts[0]) <= int(block[2])

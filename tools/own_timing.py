@@ -3,6 +3,10 @@
 
   own_timing.py show CSV FILE     what a run does otherwise than FILE says
   own_timing.py write CSV FILE    store the run, reviewed as a change like any other
+  own_timing.py judge CSV FILE LOG CODE
+                                  scripts/check_own_timing.sh: `show` for a run that
+                                  printed LOG and ended with CODE, told to the run of
+                                  tools/oracle_rows.py that the environment names
 
 CSV is what --gameplay-hash-log wrote: a row for each wait for the VBLANK, with
 its number, the VBLANK count and a hash of every region of the oracle's manifest.
@@ -22,8 +26,12 @@ Exit: 0 the same or written, 1 different, 2 a file that cannot be read or is no
 whole run."""
 import csv
 import hashlib
+import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle_rows  # noqa: E402  (the path is set above)
 
 BLOCK = 1000
 HEAD = """# What the attract demo does on openpete's own timing: a digest of every thousand
@@ -95,8 +103,30 @@ def differences(stored, run):
     return out
 
 
+def ended(log, code):
+    """Return why a run that printed LOG and ended with CODE did not end well, or None: at the limit it was given, by itself, with no error."""
+    text = Path(log).read_text(errors="replace") if Path(log).exists() else ""
+    if code != 0 or not re.search(r"^openpete-exit: reason=frame-limit .*\bcode=0$", text, re.M):
+        return f"the program ended with code {code}, and not by itself at the demo's end"
+    said = re.findall(r"log: said (\d+) error\(s\)", text)
+    return None if said == ["0"] else f"the program says it wrote {' and '.join(said) or 'nothing about its'} error(s)"
+
+
+def judge(csv_path, path, log, code):
+    """Tell whether the run is a whole one that does what the file at PATH stores."""
+    try:
+        why = ended(log, code)
+        found = [why] if why else differences(read_file(path), read_run(csv_path))
+    except (OSError, ValueError, Unreadable) as e:
+        found = [str(e)]
+    oracle_rows.say("demo", "[own-timing] " + ("; ".join(found) or "the run does what is stored"), not found)
+
+
 def main(argv):
     """Do what the arguments ask and return the exit code."""
+    if argv[:1] == ["judge"] and len(argv) == 5:
+        judge(argv[1], argv[2], argv[3], int(argv[4]))
+        return 0
     if len(argv) != 3 or argv[0] not in ("show", "write"):
         print(__doc__, file=sys.stderr)
         return 2

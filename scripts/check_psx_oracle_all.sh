@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # scripts/check_psx_oracle_all.sh - run every oracle recipe of every game
 # (tests/harness/check_psx_oracle.sh --game SLUG --recipe R for each
-# games/*/oracle*.conf) and print one table: game, row, verdict, records,
-# GTE intervals and VBL deltas that differ, gameplay bursts
-# (cd_load_transient bursts opening outside a load span), clock replay
-# engagement, first divergence. Each row must differ in exactly the records
-# its list in games/<game>/manifest/tolerated/ holds, and in none without one.
+# games/*/oracle*.conf) and print one table: row, verdict, records, GTE intervals
+# and VBL deltas that differ, clock replay engagement; behind a row that is no
+# PASS, why. The rows owed are those of tests/harness/oracle_owed.txt.
 #
 # Rows, from the recipe's file name: `demo` for oracle.conf, ROW for
 # oracle-ROW.conf. Each replays the recorded VBLANK positions and libspu clocks
@@ -31,12 +29,11 @@
 # tests/harness/check_psx_oracle.sh forwards every OPENPETE_* variable
 # through WSLENV and checks each crossed (wslenv-guard: no-launch).
 #
-# Exit 0 when every row ran and PASSed (SHORT in the Windows smoke), 2 when
-# any row diverged, was VACUOUS, SHORT, ALTERED or errored, or its golden, binary or
-# disc is absent. Under OPENPETE_ORACLE_REQUIRE=0 and in the Windows smoke an
-# absence SKIPs the row: 64 when no row failed; the SKIPped rows and their
-# reasons are repeated on stderr. The table is followed by the checks on the
-# same goldens that this script does not run, with the command for each: they
+# Exit 0 when every row owed ran and passed (in the Windows smoke as a clean short
+# run), 2 when any is red or has no result, or its golden, binary or disc is absent,
+# 3 when any was VACUOUS and none failed. Under OPENPETE_ORACLE_REQUIRE=0 and in the
+# Windows smoke an absence SKIPs the row: 64 when no row was red. The checks on the
+# same goldens that this script does not run are named with the command for each: they
 # are not part of the exit code. Logs: $OPENPETE_ORACLE_LOG_DIR/<game>.<row>.log
 # (default a temporary directory, deleted on exit
 # when no row is red; else its path is printed).
@@ -70,9 +67,12 @@ PASSTHRU=("$@")
 JOBS="${OPENPETE_ORACLE_JOBS:-$(( WIN_SMOKE ? 2 : 3 ))}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "[psx-oracle-all] OPENPETE_ORACLE_JOBS=$JOBS is not a positive count" >&2; exit 64; }
 
+# The rows owed are those of the committed list, and the tree has to have the same.
+ROWS="$(python3 tools/oracle_rows.py owed recipe)" || exit 2
+(( ! WIN_SMOKE )) || ROWS="$(grep '/demo$' <<< "$ROWS")"
+mapfile -t ROWS <<< "$ROWS"
 GAMES=()
-for c in games/*/oracle.conf; do GAMES+=("$(basename "$(dirname "$c")")"); done
-[[ ${#GAMES[@]} -gt 0 ]] || { echo "[psx-oracle-all] no games/*/oracle.conf" >&2; exit 64; }
+for r in "${ROWS[@]}"; do [[ " ${GAMES[*]} " == *" ${r%%/*} "* ]] || GAMES+=("${r%%/*}"); done
 
 # The Windows smoke's preconditions: no timing window open, every game's exe
 # built, and no openpete process already on the Windows side.
@@ -117,77 +117,25 @@ else
     trap drop_logs EXIT
 fi
 
-# The row list: one "game row recipe" entry per row, in table order.
-ROW_GAME=(); ROW_NAME=(); ROW_RECIPE=()
-for g in "${GAMES[@]}"; do
-    for r in games/"$g"/oracle.conf games/"$g"/oracle-*.conf; do
-        [[ -f "$r" ]] || continue
-        row="$(basename "$r" .conf)"; row="${row#oracle}"; row="${row#-}"
-        (( ! WIN_SMOKE )) || [[ -z "$row" ]] || continue
-        ROW_GAME+=("$g"); ROW_NAME+=("${row:-demo}"); ROW_RECIPE+=("$r")
-    done
-done
-
-# Run every row, at most JOBS gates at once; RC[i] is row i's exit status.
-declare -A RC PID_ROW
-LOGS=()
-running=0
-reap_one() {
-    local done_pid=""
-    set +e; wait -n -p done_pid; local rc=$?; set -e
-    RC[${PID_ROW[$done_pid]}]=$rc
-    running=$((running - 1))
+# Run every row, at most JOBS gates at once. The gate writes its verdict into the
+# run's folder, and tools/oracle_rows.py makes of the results what this script returns.
+owes=gate,exit; (( ! WIN_SMOKE )) || owes=gate=TRUNCATED,exit
+RUN="$(python3 tools/oracle_rows.py open "${ROWS[@]/%/:$owes}")" || exit 2
+play() {
+    local g="$1" row="$2" log="$3" recipe=oracle.conf rc=0; shift 3
+    [[ "$row" == demo ]] || recipe="oracle-$row.conf"
+    env "OPENPETE_ORACLE_RESULT=$RUN/$g.$row.gate.json" "${env_args[@]}" tests/harness/check_psx_oracle.sh --game "$g" --recipe "games/$g/$recipe" "$@" >"$log" 2>&1 || rc=$?
+    python3 tools/oracle_rows.py ran "$RUN" "$g/$row" "$rc" "$log"
 }
-for i in "${!ROW_NAME[@]}"; do
-    g=${ROW_GAME[$i]}; row=${ROW_NAME[$i]}; recipe=${ROW_RECIPE[$i]}
-    logname="$g.$row.log"
-    LOGS[i]="$LOGDIR/$logname"
-    recipe_args=(--recipe "$recipe") env_args=() flags=()
-    [[ "$row" != demo ]] || flags=("${PASSTHRU[@]}")
-    (( WIN_SMOKE )) && env_args+=(OPENPETE_BIN="${WIN_BIN[$g]}") && recipe_args+=(--truncate "$TRUNCATE")
-    (( running < JOBS )) || reap_one
-    rm -f "${LOGDIR:?}/${logname:?}"
-    env "${env_args[@]}" tests/harness/check_psx_oracle.sh --game "$g" "${recipe_args[@]}" "${flags[@]}" \
-        >"${LOGS[i]}" 2>&1 &
-    PID_ROW[$!]=$i
-    running=$((running + 1))
+for r in "${ROWS[@]}"; do
+    g="${r%%/*}" row="${r#*/}" env_args=() args=()
+    (( ! WIN_SMOKE )) || env_args+=(OPENPETE_BIN="${WIN_BIN[$g]}") args+=(--truncate "$TRUNCATE")
+    [[ "$row" != demo ]] || args+=("${PASSTHRU[@]}")
+    rm -f "${LOGDIR:?}/${g:?}.${row:?}.log"
+    while (( $(jobs -rp | wc -l) >= JOBS )); do wait -n || true; done
+    play "$g" "$row" "$LOGDIR/$g.$row.log" "${args[@]}" &
 done
-while (( running > 0 )); do reap_one; done
-
-worst=0; skipped=0; ran=0
-SKIPS=()
-fmt='%-10s %-21s %-8s %-8s %-7s %-7s %-5s %-16s %s\n'
-printf "$fmt" game row verdict records gte vbl gp_b clock first_divergence
-for i in "${!ROW_NAME[@]}"; do
-    g=${ROW_GAME[$i]}; row=${ROW_NAME[$i]}
-    rc=${RC[$i]}
-    log="${LOGS[i]}"
-    records=$(sed -n 's/.*psxtrace: summary: records=\([0-9]*\) .*/\1/p' "$log" | tail -1)
-    gte=$(sed -n 's/.*gte: records=[0-9]* mismatches=\([0-9]*\) .*/\1/p' "$log" | tail -1)
-    vbld=$(sed -n 's/.*vbl deltas: policy=[a-z]* mismatches=\([0-9]*\).*/\1/p' "$log" | tail -1)
-    gpb=$(sed -n 's/.*ratchet: key=.* bursts=\([0-9]*\);.*/\1/p' "$log" | tail -1)
-    clock=$(sed -n 's/.*clock: vblpos delivered=\([0-9]*\) .*spuq charged=\([0-9]*\) .*spureg charged=\([0-9]*\) .*/\1\/\2\/\3/p' "$log" | tail -1)
-    # The first divergence outside the neutral rows (a healed CD-load
-    # transient on a PASS, the failing row on a FAIL).
-    first=$(sed -n 's/.*first_non_neutral_div=\([^ ]*\) frame=\([0-9]*\).*/\1@\2/p' "$log" | tail -1)
-    [[ "$first" == none@* ]] && first=none
-    case $rc in
-        0)  verdict=PASS; ran=1 ;;
-        64) verdict=SKIP; skipped=1
-            first=$(grep -m1 '^\[psx-oracle\]' "$log" | cut -c14-120)
-            SKIPS+=("$g $row: $(grep -m1 '^\[psx-oracle\]' "$log" | cut -c14-)") ;;
-        2)  verdict=FAIL; ran=1 ;;
-        3)  verdict=VACUOUS; ran=1 ;;
-        4)  verdict=SHORT; ran=1 ;;
-        5)  verdict=ALTERED; ran=1 ;;
-        *)  verdict="ERR($rc)"; ran=1 ;;
-    esac
-    # A short run is the Windows smoke's green and red in the full table.
-    green=0; (( WIN_SMOKE )) && green=4
-    [[ $rc != "$green" && $rc != 64 ]] && worst=2
-    printf "$fmt" "$g" "$row" "$verdict" "${records:--}" \
-        "${gte:--}" "${vbld:--}" "${gpb:--}" "${clock:--}" "${first:-none}"
-done
+wait
 if (( ! WIN_SMOKE )); then
     echo
     echo "[psx-oracle-all] not run by this script:"
@@ -200,10 +148,5 @@ if (( ! WIN_SMOKE )); then
     echo "  each side's card commands, order and VBLANK, on the card rows' recordings, and the cards the games leave (ctest -L card), loop trace (ctest -L loop-trace), drive head (ctest -L cd), cutscene audio (ctest -R cutscene_audio)"
     echo "  the demos on openpete's own timing, against stored digests (ctest -L own-timing)"
 fi
-if (( skipped )); then
-    echo "[psx-oracle-all] SKIPPED ${#SKIPS[@]} row(s); the table is not a full pass:" >&2
-    printf '[psx-oracle-all]   %s\n' "${SKIPS[@]}" >&2
-fi
-(( worst )) && exit 2
-(( skipped || ! ran )) && exit 64
-exit 0
+echo
+python3 tools/oracle_rows.py close "$RUN" --table "$LOGDIR"

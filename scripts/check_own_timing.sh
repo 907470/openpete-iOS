@@ -40,12 +40,22 @@
 #
 # Env:
 #   OPENPETE_DISC             the disc image instead of the recipe's
-#   OPENPETE_OWN_TIMING_KEEP  a directory for both files and logs, kept
-# Exit: 0 equal (--control: different where it was planted), 2 anything else, 64 an
-# input is missing.
+#   OPENPETE_OWN_TIMING_KEEP  a directory for both files and logs, kept (without it a
+#                             red run alone leaves them and says where); it is made
+#                             here, and one that holds anything is refused
+# Any other OPENPETE_ variable is held like in the gate (scripts/lib/oracle_inputs.sh):
+# one that changes what runs or what it logs is refused, the rest is named. So are the
+# flags. The program's build directory is held against a build.
+# Exit (tools/oracle_rows.py): 0 equal (--control: different where it was planted), 2
+# anything else, 64 an input is missing, 75 a build holds the program.
 set -euo pipefail
-export OPENPETE_VIBRATION=0
 cd "$(dirname "$0")/.."
+wrong() { echo "[own-timing] verdict=FAIL: $1" >&2; exit 2; }
+# shellcheck source=scripts/lib/oracle_inputs.sh
+source scripts/lib/oracle_inputs.sh
+export OPENPETE_VIBRATION=0
+# No sound device: one that this machine cannot open is an error in the run's log.
+export ALSOFT_DRIVERS=null
 # The player's memory cards are never opened: runs boot on scratch cards.
 source scripts/lib/scratch_cards.sh
 # shellcheck source=scripts/lib/mem_claim.sh
@@ -62,6 +72,10 @@ OWN_PROGRAM="$1" OWN_REFERENCE="$2" GAME="$3"   # names no recipe sets
 DEMO_VBLS="" DISC="" RUN_ARGS=()
 # shellcheck disable=SC1090
 source "games/$GAME/oracle.conf"
+op_oracle_environment
+op_oracle_flags "${FLAGS[@]}"
+(( ! ${#ALLOWED[@]} )) || wrong "a knob is allowed here: ${ALLOWED[*]}"
+(( ! ${#WITH[@]} )) || echo "[own-timing] with: ${WITH[*]}"
 [[ "$DEMO_VBLS" =~ ^[1-9][0-9]*$ ]] || { echo "[own-timing] the recipe of $GAME has no DEMO_VBLS" >&2; exit 2; }
 DISC="${OPENPETE_DISC:-$DISC}"
 STORED="games/$GAME/manifest/own-timing.txt" beside="$OWN_REFERENCE"
@@ -73,10 +87,20 @@ for need in "$OWN_PROGRAM" "$beside" "$DISC"; do
     [[ -f "$need" ]] || { echo "[own-timing] SKIP: no $need" >&2; exit 64; }
 done
 OUT="${OPENPETE_OWN_TIMING_KEEP:-}"
-if [[ -n "$OUT" ]]; then mkdir -p "$OUT"; else OUT="$(mktemp -d "${TMPDIR:-/tmp}/own-timing.XXXXXX")"; trap 'rm -rf "${OUT:?}"' EXIT; fi
+if [[ -n "$OUT" ]]; then
+    mkdir -p "$OUT"
+    [[ -z "$(ls -A "$OUT")" ]] || wrong "OPENPETE_OWN_TIMING_KEEP=$OUT holds something already; name a new folder"
+else OUT="$(mktemp -d "${TMPDIR:-/tmp}/own-timing.XXXXXX")"; trap 'rc=$?; if (( rc == 2 )); then echo "[own-timing] the runs: $OUT" >&2; else rm -rf "${OUT:?}"; fi' EXIT; fi
 OUT="$(cd "$OUT" && pwd)"
+# shellcheck source=scripts/lib/build_lock.sh
+source scripts/lib/build_lock.sh
+op_build_read_lock "$OWN_PROGRAM" own-timing || exit 75
+export ORACLE_ROW="$GAME/own-timing"
+ORACLE_RUN="$(python3 tools/oracle_rows.py open "$ORACLE_ROW:demo")" || exit 2
+export ORACLE_RUN
 
-# play NAME PROGRAM [NAME=VALUE]: PROGRAM's demo into $OUT/NAME.csv and .log.
+# play NAME PROGRAM [NAME=VALUE]: PROGRAM's demo into $OUT/NAME.csv and .log, its exit
+# code in $OUT/NAME.code.
 play() {
     local name="$1" program="$2" disc="$DISC" csv="$OUT/$1.csv" rc=0 flags=()
     [[ "$name" != program ]] || flags=("${FLAGS[@]}")
@@ -90,46 +114,47 @@ play() {
     wslenv_forward OPENPETE_VIBRATION=0 ${3:+"$3"}
     op_mem_run env "${WSLENV_ARGS[@]}" "$program" --headless --no-config --mute 1 --input-lock 1 --vibration 0 --disc "$disc" \
         "${RUN_ARGS[@]}" --frame-limit "$((DEMO_VBLS + 1))" --gameplay-hash-log "$csv" "${flags[@]}" >"$OUT/$name.log" 2>&1 </dev/null || rc=$?
-    [[ $rc -eq 0 && -s "$OUT/$name.csv" ]] && return 0
-    echo "[own-timing] $GAME verdict=FAIL: $program ended with code $rc" >&2
-    tail -5 "$OUT/$name.log" >&2
-    return 1
+    echo "$rc" > "$OUT/$name.code"
+    (( rc == 0 )) || { echo "[own-timing] $GAME: $program ended with code $rc" >&2; tail -5 "$OUT/$name.log" >&2; }
 }
 declare -A ELSEWHERE=([spyro-1]=dark_hollow [spyro-2]=glimmer [spyro-3]=molten_crater)
 PLANTED=""
 (( CONTROL )) && PLANTED="OPENPETE_LEVELWARP_TEST=2000:${ELSEWHERE[$GAME]}"
-play program "$OWN_PROGRAM" "$PLANTED" || exit 2
+play program "$OWN_PROGRAM" "$PLANTED"
 if [[ "$OWN_REFERENCE" == stored ]]; then
-    if said="$(python3 tools/own_timing.py show "$OUT/program.csv" "$STORED")"; then
-        echo "[own-timing] $GAME verdict=PASS: $said"
-        exit 0
-    fi
-    echo "[own-timing] $GAME verdict=FAIL: ${said:-the run or $STORED cannot be read}"
-    exit 2
+    python3 tools/own_timing.py judge "$OUT/program.csv" "$STORED" "$OUT/program.log" "$(< "$OUT/program.code")"
+    python3 tools/oracle_rows.py close "$ORACLE_RUN"
+    exit
 fi
-if [[ "$OWN_REFERENCE" == *.csv ]]; then cp "$OWN_REFERENCE" "$OUT/reference.csv"; else play reference "$OWN_REFERENCE" || exit 2; fi
+if [[ "$OWN_REFERENCE" == *.csv ]]; then cp "$OWN_REFERENCE" "$OUT/reference.csv"; echo 0 > "$OUT/reference.code"; else play reference "$OWN_REFERENCE"; fi
 
-python3 - "$OUT/program.csv" "$OUT/reference.csv" "$GAME" "$DEMO_VBLS" "$CONTROL" <<'PY'
+python3 - "$OUT/program.csv" "$OUT/reference.csv" "$GAME" "$DEMO_VBLS" "$CONTROL" "$(< "$OUT/program.code") $(< "$OUT/reference.code")" <<'PY' || true
 import csv, sys
+sys.path.insert(0, "tools")
+import oracle_rows
 a, b = (list(csv.reader(open(p, encoding="ascii"))) for p in sys.argv[1:3])
 game, least, control = sys.argv[3], int(sys.argv[4]), sys.argv[5] == "1"
 rows = (len(a) - 1, len(b) - 1)
 last = int(a[-1][1]) if rows[0] else 0
 def end(text):
-    print(f"[own-timing] {game} rows={rows[0]}/{rows[1]} vblank={last} {text}")
-    sys.exit(0 if text.startswith("verdict=PASS") else 2)
+    ok, _, text = text.partition(" ")
+    oracle_rows.say("demo", f"[own-timing] {game} rows={rows[0]}/{rows[1]} vblank={last} {text}".rstrip(), ok == "PASS")
+    sys.exit()
+if sys.argv[6] != "0 0":
+    end(f"FAIL the programs ended with {sys.argv[6]}")
 if a[0] != b[0]:
-    end("verdict=FAIL: the two programs log other regions")
+    end("FAIL the two programs log other regions")
 for x, y in zip(a[1:], b[1:]):
     if x != y:
         names = [n for n, p, q in zip(a[0], x, y) if p != q and n not in ("frame", "vbl", "fnv1a64")]
         there = control and 2000 < int(x[0]) <= 2010 and names
-        end(f"verdict={'PASS: planted at 2000,' if there else 'FAIL:'} first difference at row {x[0]}, VBLANK {x[1]}/{y[1]}: {' '.join(names[:8]) or 'the VBLANK alone'}")
+        end(f"{'PASS planted at 2000,' if there else 'FAIL'} first difference at row {x[0]}, VBLANK {x[1]}/{y[1]}: {' '.join(names[:8]) or 'the VBLANK alone'}")
 if control:
-    end("verdict=FAIL: the planted difference is not there")
+    end("FAIL the planted difference is not there")
 if rows[0] != rows[1]:
-    end("verdict=FAIL: one program ran on past the other")
+    end("FAIL one program ran on past the other")
 if last < least:
-    end(f"verdict=FAIL: the run ends before the demo's last VBLANK, {least}")
-end("verdict=PASS")
+    end(f"FAIL the run ends before the demo's last VBLANK, {least}")
+end("PASS ")
 PY
+python3 tools/oracle_rows.py close "$ORACLE_RUN"

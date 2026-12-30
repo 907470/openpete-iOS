@@ -735,15 +735,13 @@ fails.
 
 `scripts/check_psx_oracle_all.sh [-- flags]` runs every oracle recipe of
 every game, at most `OPENPETE_ORACLE_JOBS` (default 3) gates at once, and
-prints one table (game, row, verdict, records consumed, `gte` GTE
-events/mismatching records, `vbl` VBL events/VBL-delta mismatches, `gp_b`
-gameplay bursts, clock engagement, first divergence outside the neutral
-rows). The rows come from the recipe file names: `oracle.conf` gives `demo`,
-`oracle-ROW.conf` gives `ROW` (`card-save`). The flags
-after `--` reach the demo rows only. Exit 0 when every row ran and
-passed, 2 when any row fails, is VACUOUS, short or errors, or its golden,
-binary or disc is absent (under `OPENPETE_ORACLE_REQUIRE=0` an absence skips
-the row and the exit is 64, with the reasons repeated on stderr). Below the table the script names the checks on the same goldens
+prints one table (row, verdict, records consumed, `gte` mismatching records, `vbl`
+VBL-delta mismatches, clock engagement) and, for a row that is no PASS, why. The rows
+are those of `tests/harness/oracle_owed.txt`: `demo` is the recipe `oracle.conf`, any
+other `ROW` is `oracle-ROW.conf`. The flags after `--` reach the demo rows only. Exit 0
+when every row ran and passed, 2 when any row fails, is short or has no result, or its
+golden, binary or disc is absent, 3 when one was VACUOUS and none failed (under
+`OPENPETE_ORACLE_REQUIRE=0` an absence skips the row and the exit is 64). Below the table the script names the checks on the same goldens
 that it does not run, the soak sessions among them, with their commands. The rows, with each row's openpete run time on a
 linux-release build:
 
@@ -925,6 +923,19 @@ which a short run is the point goes through `scripts/lib/oracle_call.sh
 VBLS ...`, which passes on exit 4 alone: the windowed rows and the mod
 checks. A harness whose run is red shows `oracle_call.sh --findings` of the gate's
 output: every finding, or why nothing ran, and the verdict.
+
+A script that plays several rows, or judges one in several parts, works out no exit code
+of its own. It opens a run of `tools/oracle_rows.py` with what each row owes (the gate's
+verdict file and exit code, the card's commands, the card), each instrument tells its
+result into the run's folder, and the script ends with `oracle_rows.py close`: 0 when
+every row owed passed in every part, 2 when one failed or a part has no result, 3 when
+one was VACUOUS, 64 when one was not run and none is red. So do
+`scripts/check_psx_oracle_all.sh`, `tests/harness/soak_oracle.sh`,
+`check_card_boot.sh`, `check_cutscene_audio.sh` and `scripts/check_own_timing.sh`.
+`tests/harness/oracle_owed.txt` names every recipe, session, cutscene and ctest row that
+is owed; `oracle_rows.py write BUILD` makes it from the tree and from ctest, and a row
+that is gone, or new and not listed, is refused before anything runs
+(`oracle_rows_selftest`, `oracle_rows_listed`).
 
 `scripts/lib/oracle_inputs.sh` holds what a row may be given. A variable that
 changes what is compared, when the reference's timing applies or which code

@@ -44,9 +44,9 @@ STOCK = [name for name, (row, _, _) in oracle_fake.SPOILS.items() if row == "sto
 CALLERS = {
     "scripts/lib/oracle_call.sh": ({4}, "test_short_call"),
     "scripts/check_psx_oracle_all.sh": ({0}, "test_all_rows"),
-    "tests/harness/soak_oracle.sh": ({0}, "test_soak_row"),
+    "tests/harness/soak_oracle.sh": ({0}, "test_soak_row, test_oracle_rows"),
     "tools/modtest.py": ({4}, "test_mod_runner"),
-    "tests/harness/check_card_boot.sh": ({0}, "rc == '0' in every row"),
+    "tests/harness/check_card_boot.sh": ({0}, "test_oracle_rows"),
     "tests/harness/check_ubsan.sh": ({0}, "rc == 0"),
     "tests/harness/check_subtick_ram_guard.sh": ({0}, "verdict=$rc"),
     "tests/harness/check_cd_head.sh": ({4}, "the replay ended with $rc, for any other"),
@@ -56,6 +56,7 @@ CALLERS = {
     "tests/harness/test_golden_identity.py": (set(), "a test of the gate"),
     "tests/harness/test_load_regions.py": (set(), "a test of the gate"),
     "tests/harness/test_level_memory.py": (set(), "a test of the gate"),
+    "tests/harness/test_oracle_rows.py": (set(), "a test with a stand-in for the gate"),
     "tests/harness/test_oracle_callers.py": (set(), "this test"),
 }
 
@@ -899,9 +900,9 @@ class Callers(unittest.TestCase):
         listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "scripts", "tests", "tools"], cwd=ROOT, check=True,
                                 capture_output=True, text=True).stdout.split()
         found = {name for name in listed if name != GATE and starts_gate(ROOT / name)}
-        # oracle_mutants.py names the gate to change copies of it and starts only the tests; the other two list it among the
-        # files that a picture does not depend on.
-        found -= {"tests/harness/oracle_mutants.py", "scripts/presentation-blessed.py", "scripts/fences/tests/test_presentation_identity.py"}
+        # oracle_mutants.py names the gate to change copies of it and starts only the tests, oracle_rows.py to find the ctest
+        # rows that start it; the other two list it among the files that a picture does not depend on.
+        found -= {"tests/harness/oracle_mutants.py", "tools/oracle_rows.py", "scripts/presentation-blessed.py", "scripts/fences/tests/test_presentation_identity.py"}
         short_callers = {"tests/harness/check_mods.sh", "tests/harness/mods_multigame_rungs.sh"}
         self.assertEqual(found - set(CALLERS) - short_callers, set(), "scripts that start the gate and are not in the table")
         self.assertEqual({n for n in CALLERS if not (ROOT / n).is_file()}, set())
@@ -923,7 +924,12 @@ class Callers(unittest.TestCase):
             for sub in ("scripts", "tests/harness", "games/spyro-9"):
                 (tree / sub).mkdir(parents=True)
             shutil.copy(ROOT / "scripts/check_psx_oracle_all.sh", tree / "scripts")
+            (tree / "tools").mkdir()
+            shutil.copy(ROOT / "tools/oracle_rows.py", tree / "tools")
             (tree / "games/spyro-9/oracle.conf").write_text("")
+            owed = tree / "tests/harness/oracle_owed.txt"
+            owed.write_text("recipe spyro-9/demo\n")
+            result = "[ -z \"$V\" ] || printf '{\"verdict\":\"%s\",\"exit\":%s,\"owed\":[1],\"ran\":[1],\"findings\":[]}' $V > \"$OPENPETE_ORACLE_RESULT\"\n"
             gate = tree / GATE
             gate.write_text("#!/bin/sh\nexit 0\n")
             gate.chmod(0o755)
@@ -934,25 +940,34 @@ class Callers(unittest.TestCase):
             for knob in ("CLOCK", "WINDOWED", "REEXTRACT", "LOG", "ALLOW_KNOBS"):
                 run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True,
                                      env=dict(os.environ, **{"OPENPETE_ORACLE_" + knob: "1"}))
-                self.assertEqual((run.returncode, "OPENPETE_ORACLE_" + knob in run.stderr), (2, True))
+                self.assertEqual((run.returncode, "OPENPETE_ORACLE_" + knob in run.stderr, (tree / "started").exists()), (2, True, False))
             for code in CODES:
-                gate.write_text(f"#!/bin/sh\necho '[psx-oracle] verdict: PASS'\nexit {code}\n")
+                gate.write_text(f"#!/bin/sh\necho '[psx-oracle] verdict: PASS'\nV='PASS 0'\n{result if code != 64 else ''}exit {code}\n")
                 gate.chmod(0o755)
                 logs = tree / "logs"
                 logs.mkdir()
                 run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True, env=dict(os.environ, TMPDIR=str(logs)))
                 self.assertEqual(run.returncode == 0, code == 0, f"{code}: {run.stdout}{run.stderr}")
-                self.assertEqual(len(re.findall(r"^spyro-9 .* PASS ", run.stdout, re.M)), 1 if code == 0 else 0, run.stdout)
+                self.assertEqual(len(re.findall(r"^spyro-9/demo +PASS ", run.stdout, re.M)), 1 if code == 0 else 0, run.stdout)
                 kept = re.search(r"logs kept: (\S+)", run.stderr)
                 self.assertEqual((kept is not None, len(list(logs.glob("*/spyro-9.demo.log")))), (run.returncode == 2,) + (int(run.returncode == 2),), run.stderr)
                 if kept:
                     self.assertIn("verdict: PASS", (Path(kept[1]) / "spyro-9.demo.log").read_text())
                 shutil.rmtree(logs)
+            # The verdict file decides, whatever the gate prints and ends with: a red one, and none at all.
+            for v in ("FAIL 0", "ALTERED 0", "PASS 2", ""):
+                gate.write_text(f"#!/bin/sh\necho '[psx-oracle] verdict: PASS'\nV='{v}'\n{result}exit 0\n")
+                self.assertEqual(subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], text=True, capture_output=True, env=dict(os.environ, TMPDIR=d)).returncode, 2, v)
             for name in ("oracle-card.conf", "oracle-card-load.conf"):
                 (tree / "games/spyro-9" / name).write_text("")
-            gate.write_text(f"#!/bin/sh\necho \"$@\" >> {tree}/calls\necho '[psx-oracle] verdict: PASS'\nexit 0\n")
+            gate.write_text(f"#!/bin/sh\necho \"$@\" >> {tree}/calls\necho '[psx-oracle] verdict: PASS'\nV='PASS 0'\n{result}exit 0\n")
+            # A recipe the list does not name, and one it names alone, end it before a row is played.
+            self.assertEqual((subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], capture_output=True).returncode, (tree / "calls").exists()), (2, False))
+            owed.write_text("".join(f"recipe spyro-9/{n}\n" for n in ("card-load", "card", "demo", "gone")))
+            self.assertEqual((subprocess.run([tree / "scripts/check_psx_oracle_all.sh"], capture_output=True).returncode, (tree / "calls").exists()), (2, False))
+            owed.write_text("".join(f"recipe spyro-9/{n}\n" for n in ("card-load", "card", "demo")))
             run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh", "--", "--no-lod"], text=True, capture_output=True)
-            rows = re.findall(r"^spyro-9 +(\S+) +PASS ", run.stdout, re.M)
+            rows = re.findall(r"^spyro-9/(\S+) +PASS ", run.stdout, re.M)
             self.assertEqual((run.returncode, sorted(rows)), (0, ["card", "card-load", "demo"]), run.stdout)
             # Every recipe once; the caller's flags with the demo's alone.
             self.assertEqual(sorted((tree / "calls").read_text().splitlines()), [
@@ -966,7 +981,7 @@ class Callers(unittest.TestCase):
             (tree / "scripts/lib").mkdir()
             shutil.copy(ROOT / "scripts/lib/wslenv.sh", tree / "scripts/lib")
             for code in CODES:
-                gate.write_text(f"#!/bin/sh\necho '[psx-oracle] a reason'\nexit {code}\n")
+                gate.write_text(f"#!/bin/sh\necho '[psx-oracle] a reason'\nV='TRUNCATED 4'\n{result if code != 64 else ''}exit {code}\n")
                 gate.chmod(0o755)
                 run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh", "--windows-smoke"], text=True, capture_output=True,
                                      env=dict(os.environ, TMPDIR=d, PATH=f"{tree / 'bin'}:{os.environ['PATH']}"))
