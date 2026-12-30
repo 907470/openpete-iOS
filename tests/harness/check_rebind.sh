@@ -15,7 +15,8 @@
 # press buttons through the capture. A script time is a pump iteration, which headless
 # is one VBL, so record N-1 is the VBL of script line N.
 #
-#   pad       the default bindings under a stream that uses every button
+#   pad       the default bindings, but for the two that open a menu of the
+#             port, under a stream that uses every button
 #             and trigger and moves each stick axis to every byte it has (tests/harness/live_pad.py;
 #             OPENPETE_PAD_STREAM). Pass: each VBLANK of it holds the bytes
 #             the DualShock's buttons and the measured stick table give, and
@@ -197,8 +198,11 @@ script() { cat >"$OUT/$1.txt"; }
 if want pad; then
     : >"$OUT/none.txt"
     rm -f "${OUT:?}/pad.stream"
+    # Start or Select held for half a second opens a menu of the port, which then has the
+    # pad; on a loaded machine the stream's four VBLANKs last that long.
+    printf '[keys.host]\nmenu = "Escape"\ndevui = "M"\n' >"$OUT/pad.toml"
     end="$(python3 tests/harness/live_pad.py stream "$OUT/pad.stream")" || exit 1
-    run pad "$OUT/none.txt" OPENPETE_PAD_STREAM="$OUT/pad.stream" -- --no-config --skip-to-level artisans --frame-limit "$((end + 60))"
+    run pad "$OUT/none.txt" OPENPETE_PAD_STREAM="$OUT/pad.stream" -- --config "$OUT/pad.toml" --skip-to-level artisans --frame-limit "$((end + 60))"
     detail="$(python3 tests/harness/live_pad.py check "$OUT/pad.bk2" "$OUT/pad.log" 2>&1)"
     case $? in 0) verdict pad PASS "$detail" ;; 2) verdict pad VACUOUS "$detail" ;; *) verdict pad FAIL "$detail" ;; esac
 fi

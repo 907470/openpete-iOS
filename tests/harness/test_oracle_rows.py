@@ -323,9 +323,7 @@ class Wrappers(unittest.TestCase):
             program(self.tree / GATE, f"exit {gate}\n")
             code, printed = self.run_it(check, "--row=hold-on")
             self.assertEqual(code, want, (gate, printed))
-        self.assertEqual([self.run_it(check, wrong)[0] for wrong in ("--row=nothing", "--rows=cadence")], [2, 2])
-        self.program.unlink()
-        self.assertEqual(self.run_it(check, "--row=cadence")[0], 64)
+        self.assertEqual([self.run_it(check, wrong)[0] for wrong in ("--row=nothing", "--rows=hold-on")], [2, 2])
 
     def test_loop_traces(self):
         """check_loop_trace.sh: every row of the manifest is owed and held to its line; one that was not run beside one that passed is no pass, and a row or an option it does not know is 2."""

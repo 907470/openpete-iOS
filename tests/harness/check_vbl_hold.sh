@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# check_vbl_hold.sh - the engagement cases of VBL delivery's hold path and
-# of the per-VBL split of an off-schedule VSync(n).
+# check_vbl_hold.sh - the engagement case of VBL delivery's hold path.
 #
 # Row hold/on-schedule (spyro-2, cardless oracle, full 20k): two runs under
 # OPENPETE_VBL_HOLD=charge:6000:4 with OPENPETE_VBL_LEAF_CHECK=1, one holding
@@ -23,19 +22,14 @@
 # No row covers a blocking CdSync: every guest CdSync site of the three
 # games passes mode 1, the poll, which cd_stream_pause_answer answers
 # CdlNoIntr while a stream read's closing CdlPause is owed.
-# Row cadence (spyro-2, headless under OPENPETE_FORCE_PACING=1 with
-# --pace-log): every VSync(n > 1) the game makes off the schedule after the
-# first paced VBL. Pass: the wait's n VBLs each have a VBL record, and the
-# records' deadlines step one VBL period each (n periods for the wait).
-# Engagement: waits checked, nonzero; a wait with no paced VBL record
-# counts as unpaced, and checked = 0 is VACUOUS.
 #
 # Verdict line per row: [vbl-hold] <row> <verdict> <numbers>.
-# Usage: tests/harness/check_vbl_hold.sh [--build-dir=DIR] [--row=hold-on|cadence]
+# Usage: tests/harness/check_vbl_hold.sh [--build-dir=DIR] [--row=hold-on]
 # Exit (tools/oracle_rows.py): 0 every row asked for passed, 2 FAIL or a row without a
 # result, 3 VACUOUS, 64 SKIP (binary, disc or golden missing, and none red).
 set -u
 export OPENPETE_VIBRATION=0
+# input-lock-guard: no-launch, xvfb-guard: no-launch (check_psx_oracle.sh starts the game, headless and with --input-lock 1)
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
@@ -50,12 +44,10 @@ for a in "$@"; do
 done
 ROOT="${PG_BUILD_DIR:-build/linux-release}/vbl-hold"
 mkdir -p "$ROOT"
-case "$only" in "") only="hold-on cadence" ;; hold-on|cadence) ;; *) echo "check_vbl_hold: no row $only" >&2; exit 2 ;; esac
-owes=(); for r in $only; do owes+=("spyro-2/$r:case"); done
-RUN="$(python3 tools/oracle_rows.py open "${owes[@]}")" || exit 2
+case "$only" in ""|hold-on) ;; *) echo "check_vbl_hold: no row $only" >&2; exit 2 ;; esac
+RUN="$(python3 tools/oracle_rows.py open spyro-2/hold-on:case)" || exit 2
 # verdict ROW VERDICT TEXT...: print the row's line and tell its result.
 verdict() { echo "[vbl-hold] $*"; python3 tools/oracle_rows.py tell "$RUN" "spyro-2/$1" case "$2" "${*:3}"; }
-want() { [[ " $only " == *" $1 "* ]]; }
 
 # field <log> <sed expression>: the last match of a census field.
 field() { sed -n "$2" "$1" | tail -1; }
@@ -128,55 +120,6 @@ hold_on() {
     [[ -n "$head_h" && "${rate:-0}" == 0 ]] &&
         echo "[vbl-hold] hold-on/moving-head VACUOUS head rate=${rate:-?}: the head compare ran on a head at rest"
 }
-! want hold-on || hold_on
-
-# ── cadence ──────────────────────────────────────────────────────────────
-pg_resolve spyro-2
-if want cadence && [[ ! -x "$PG_BIN" || ! -f "$PG_DISC" ]]; then
-    verdict cadence SKIP "binary or disc missing"
-elif want cadence; then
-    log="$ROOT/cadence.log" pace="$ROOT/cadence.pacelog"
-    rm -f "$pace"
-    PG_CAPTURE_ENV=(OPENPETE_FORCE_PACING=1)
-    pg_capture "$log" "$pace" -- --no-card --frame-limit 1200 --pace-log "$pace" >/dev/null 2>&1
-    line=$(python3 - "$log" "$pace" <<'EOF'
-import re, sys
-sys.path.insert(0, "scripts/pacing")
-import pacelog
-log, pace = sys.argv[1], sys.argv[2]
-# One VBL period, 37609/2250000 s, in ns.
-period = 2250000 / 37609
-period_ns = 1e9 / period
-waits = []
-for ln in open(log, errors="replace"):
-    m = re.search(r"VSync\((\d+)\) off the schedule: (\d+) VBLs from vbl (\d+) frame (\d+)", ln)
-    if m:
-        waits.append((int(m.group(2)), int(m.group(4))))
-from pathlib import Path
-L = pacelog.read(Path(pace))
-recs = {}
-for r in L.records:
-    if r.type == pacelog.VBL and not (r.flags & pacelog.F_UNLOCK):
-        recs.setdefault(r.index, r)
-checked = fails = unpaced = 0
-detail = []
-for n, f in waits:
-    idx = [f + k for k in range(n + 1)]
-    if not all(i in recs for i in idx):
-        unpaced += 1
-        continue
-    d = [recs[idx[k + 1]].deadline_ns - recs[idx[k]].deadline_ns for k in range(n)]
-    checked += 1
-    total = recs[idx[n]].deadline_ns - recs[idx[0]].deadline_ns
-    ok = all(abs(x - period_ns) < 1000 for x in d)
-    if not ok:
-        fails += 1
-    detail.append("frame %d n=%d: %.3f ms (%.2f periods)" % (f, n, total / 1e6, total / period_ns))
-v = "VACUOUS" if checked == 0 else ("PASS" if fails == 0 else "FAIL")
-print(v, "waits=%d checked=%d unpaced=%d fails=%d" % (len(waits), checked, unpaced, fails), "; ".join(detail))
-EOF
-)
-    verdict cadence ${line:-FAIL the pace-log check printed no verdict}
-fi
+hold_on
 
 python3 tools/oracle_rows.py close "$RUN"

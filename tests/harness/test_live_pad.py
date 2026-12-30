@@ -98,6 +98,8 @@ class LivePad(unittest.TestCase):
             for legs, ran in (("pad\tcancel", ["pad", "cancel"]), (" cancel\n", ["cancel"]), ("nothing", []), (" \t ", [])):
                 run = subprocess.run(["bash", tree / "tests/harness/check_rebind.sh"], env={**os.environ, "REBIND_LEGS": legs, "REBIND_OUT": d}, text=True, capture_output=True)
                 self.assertEqual((run.returncode != 0, [leg for leg in ("pad", "cancel", "capture") if f"[rebind] {leg}" in run.stdout]), (True, ran), (legs, run.stdout, run.stderr[-300:]))
+                if "pad" in ran:   # no menu of the port may take the pad from the game, however slow the machine
+                    self.assertIn('[keys.host]\nmenu = "Escape"\ndevui = "M"', (tree / "pad.toml").read_text())
 
 
 if __name__ == "__main__":
