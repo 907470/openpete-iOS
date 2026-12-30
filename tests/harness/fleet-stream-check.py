@@ -30,10 +30,11 @@ write. Cases (each prints its counts):
               run's and pass the unit-end check
   stop        running, pending, local (golden lock held until teardown),
               racing completion both ways; no ledger row for a stopped unit
-  stop-sync   a stop during a sync stand-in (a host script with a sleeping
-              child) ends the run within STOP_POLL_S + 2 s: both processes
-              gone, every unit stopped, done reason=stopped by user; a
-              request naming another unit does not cover the run
+  stop-sync   a stop asked for once a sync stand-in (a host script with a
+              sleeping child) runs, waited for SYNC_START_S at most, ends the
+              run within STOP_POLL_S + 2 s: both processes gone, every unit
+              stopped, done reason=stopped by user; a request naming another
+              unit does not cover the run
   reap        REAP_SCRIPT ends a process carrying the run tag and spares an
               untagged one; a remote command and rsync's server carry the tag
   transport   a connect failure (ssh exit 255 with ssh's connect line,
@@ -214,6 +215,13 @@ finish 1 plan-fell-through
 '''
 
 
+def write_stop(path, line):
+    """Write a stop request of one line, whole at once."""
+    with open(path + ".tmp", "w") as f:
+        f.write(line + "\n")
+    os.replace(path + ".tmp", path)
+
+
 class FakeCo(gf.Coordinator):
     """A Coordinator over one local host whose supervisor is FAKE_SUP; results land under a temp directory."""
 
@@ -290,11 +298,7 @@ class FakeCo(gf.Coordinator):
 
     def stop_later(self, delay, line):
         """Write the stop request after delay seconds."""
-        def write():
-            with open(self.stop_path + ".tmp", "w") as f:
-                f.write(line + "\n")
-            os.replace(self.stop_path + ".tmp", self.stop_path)
-        threading.Timer(delay, write).start()
+        threading.Timer(delay, write_stop, (self.stop_path, line)).start()
 
     def stream_log_lines(self):
         """The run's stream.log lines (comment lines excluded)."""
@@ -662,6 +666,9 @@ def case_stop_cli(tmp):
           f"exits {rc1}, {rc2}, {rc3} (done), {rc4} (no run); request {text.split()}")
 
 
+SYNC_START_S = 60   # how long the sync stand-in may take to start on a loaded machine
+
+
 class SyncCo(FakeCo):
     """A FakeCo whose preflight is skipped and whose sync is a host script sleeping in a child, its pids recorded."""
 
@@ -676,25 +683,48 @@ class SyncCo(FakeCo):
                     [self.tmp], timeout=300)
         raise AssertionError("the sync stand-in returned")
 
+    def pids(self):
+        """The stand-in's and its child's pid; None until the child's line, the last one, is whole."""
+        try:
+            lines = [open(os.path.join(self.tmp, n)).read() for n in ("sync.pid", "child.pid")]
+        except FileNotFoundError:
+            return None
+        return [ln.strip() for ln in lines] if lines[1].endswith("\n") else None
+
+    def stop_once_syncing(self, line):
+        """Write the stop request once the stand-in and its child run.
+
+        Past SYNC_START_S the request is written all the same, so that the
+        run ends; started is then None, and otherwise the two pids. asked is
+        the time of the request.
+        """
+        def wait():
+            end = time.monotonic() + SYNC_START_S
+            while not (pids := self.pids()) and time.monotonic() < end:
+                time.sleep(0.05)
+            self.started, self.asked = pids, time.monotonic()
+            write_stop(self.stop_path, line)
+        threading.Thread(target=wait, daemon=True).start()
+
 
 def case_stop_sync(tmp):
     """Stop during the sync: the sync's process group dies, every unit is stopped, the done marker says so."""
     co = SyncCo(tmp, "stop-sync")
-    co.stop_later(2.0, "all")
-    t_req = time.monotonic() + 2.0
+    co.stop_once_syncing("all")
     prev = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     try:
         rc, _co = gf.drive(co.run_id, co.local_run_dir, lambda: co)
     finally:
         for s, h in prev.items():
             signal.signal(s, h)
-    lag = time.monotonic() - t_req
-    pids = [open(os.path.join(co.tmp, n)).read().split()[0] for n in ("sync.pid", "child.pid")]
-    alive = [p for p in pids if os.path.exists(f"/proc/{p}")]
+    lag = time.monotonic() - co.asked
+    alive = [p for p in co.started or () if os.path.exists(f"/proc/{p}")]
     done = gf.parse_kv(open(os.path.join(co.local_run_dir, "done")).read())
     job = co.jobs[0] if co.jobs else None
     marker = job is not None and os.path.exists(os.path.join(co.stream_dir(job), "STOPPED"))
     bound = gf.STOP_POLL_S + 2.0
+    check("stop-sync-started", co.started is not None,
+          f"the sync stand-in and its child run within {SYNC_START_S} s: pids {co.started}")
     check("stop-sync", rc == 1 and done.get("reason") == gf.STOP_STATUS and job is not None
           and job.stopped and job.result["host"] == "-" and marker and not alive and lag < bound,
           f"run ended {lag:.1f} s after the request (bound {bound:.1f} s), rc {rc}, done "
