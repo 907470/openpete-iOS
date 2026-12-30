@@ -91,6 +91,7 @@ extern int  GR_ReadPresentSceneRGBA(unsigned char *pixels, int w, int h,
 #include "openpete_thread_roles.h"
 #include "openpete_tile_census.h"  /* capture tallies and the sidecar beside a tile */
 #include "nr/nr_scene_tri.h"
+#include "nr/nr_uv_corners.h"
 #include "nr/nr_carry.h"
 #include "nr/nr_carry_match.h"
 #include "nr/nr_filter.h"
@@ -8496,6 +8497,26 @@ static inline float scene_key_channel(const scene_tri_t *st)
     return st->koff;
 }
 
+/** @brief Give a packed face its texture coordinates, the corners moved into the texture's rectangle (nr_uv_corners.h).
+ *
+ * Every pass that packs a textured face takes them here, so its key, its
+ * cut-out coverage and its colour select one texel. A terrain tile off the
+ * 32-texel layout keeps its corners: the retained terrain moves a corner by its
+ * place in the block, which for such a tile says nothing, and leaves it too.
+ * @param T Scene triangle.
+ * @param o The face's three packed vertices. */
+static void face_uv(const scene_tri_t *T, rhi_vertex *restrict o)
+{
+    _Static_assert(offsetof(openpete_scene_vert, v) == offsetof(openpete_scene_vert, u) + sizeof(float) &&
+                       offsetof(rhi_vertex, v) == offsetof(rhi_vertex, u) + sizeof(float),
+                   "u and v stand side by side");
+    if (T->tf[1] & OPENPETE_BOUND_ODD) {
+        for (int k = 0; k < 3; k++) { o[k].u = T->v[k].u; o[k].v = T->v[k].v; }
+        return;
+    }
+    nr_uv_face(&T->v[0].u, &T->v[1].u, &T->v[2].u, &o[0].u, &o[1].u, &o[2].u);
+}
+
 /* What a packed face's UV slot carries. */
 typedef enum {
     FACE_UV_NONE = 0,   /* 0: an untextured pass                              */
@@ -8530,7 +8551,7 @@ static void pack_scene_face(const nr_clip_map *map, rhi_vertex *restrict o, cons
         o[k].rgbq = (float)st->v[k].rgbq;
     }
     if (uv == FACE_UV_TEX)
-        for (int k = 0; k < 3; k++) { o[k].u = st->v[k].u; o[k].v = st->v[k].v; }
+        face_uv(st, o);
     else if (uv == FACE_UV_SCREEN)
         for (int k = 0; k < 3; k++) { o[k].u = st->v[k].sx; o[k].v = st->v[k].sy; }
     if (!map->tint) return;
@@ -9888,14 +9909,14 @@ static void pack_key_face(const nr_clip_map *map, const scene_tri_t* T, int prop
         /* w: the cutout UV's perspective W, and the drain face-local
          * coordinate's (terrain_key.vert), so every face carries it. */
         o->x = cx; o->y = cy; o->z = z; o->w = tv;
-        o->u = tex ? T->v[k].u : 0.0f;
-        o->v = tex ? T->v[k].v : 0.0f;
+        o->u = 0.0f; o->v = 0.0f;
         o->rgba = rgba;
         o->koff = prop_class == 1 ? -0.5f : px ? 0.25f : 0.5f;
         o->akc = px ? T->akc : 0.0f;
         o->rgbq = 0.0f;
         o->sx = over; o->sy = ord;
     }
+    if (tex) face_uv(T, out);
 }
 
 /* Per-face admission and vertex writer of a key-layout batch
@@ -10160,12 +10181,12 @@ static void pack_rank_face(const nr_clip_map *map, const scene_tri_t* T, int tex
          * perspective (textured) AND the owner-depth the frag encodes into
          * the rank image alpha (the select's near-tie margin). */
         o->x = cx; o->y = cy; o->z = 0.0f; o->w = tv;
-        o->u = tex ? T->v[k].u : 0.0f;
-        o->v = tex ? T->v[k].v : 0.0f;
+        o->u = 0.0f; o->v = 0.0f;
         o->rgba = 0xFF000000u;
         o->koff = 0.0f;
         o->sx = T->rank; o->sy = (float)T->mordinal;
     }
+    if (tex) face_uv(T, out);
 }
 
 

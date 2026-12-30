@@ -17,7 +17,8 @@
  * What a module carries itself stays as its release had it, faults included:
  * a terrain material built with v0.5.0 or v0.5.1 wraps a palette row of the
  * auxiliary VRAM bank into the first bank, as it did in that release, and is
- * cured by a rebuild.
+ * cured by a rebuild. So is a material's pick of the texel past the border in the
+ * last pixels of a tile seen from very close (psx_texel.glsl OP_TEXEL_FLAT).
  *
  * tools/shader_release.py adds a release's rows and its record in
  * core/mods/sdk/shader_releases/. */
@@ -39,7 +40,7 @@ static const struct {
       "f3a06b35afbd16a8b4f28fb2f74ea547e5dd0f6067181e705cee6bdf7801642c" },
     { "v0.5.1", OPENPETE_MOD_IFACE_MATERIAL,
       "e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7",
-      "9284ec90c8078588a801836ed3239504c1ee92104f3b4dbe4a07d5b37a92658e" },
+      "a847131fb07cdb24df842eae1cd360bad941c8b842d85d5202ded4e65e4c9614" },
     { "v0.5.1", OPENPETE_MOD_IFACE_DECAL,
       "e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7",
       "b01d18c02ebec4e95707940e8d38114e63aea11ef61859351f1dc015786184fe" },

@@ -15,15 +15,18 @@
  * quotient rounded just under an integer lands on it; an axis with a real
  * gradient truncates unchanged. A face magnified past 1 / OP_TEXEL_FLAT
  * pixels per texel takes the snap too, moving its texel edges by
- * OP_TEXEL_SNAP of a texel.
+ * OP_TEXEL_SNAP of a texel. On an axis that runs, the vertices keep the
+ * coordinate inside the face's own art (psx_texel_inset.glsl).
  *
  * op_texel_grad is called at the top of main(), before any discard: a screen
  * derivative needs every lane of the 2x2 quad live. */
 #ifndef OPENPETE_PSX_TEXEL_GLSL
 #define OPENPETE_PSX_TEXEL_GLSL
 
-/* Texels per pixel under which an axis is constant over the face. */
-const float OP_TEXEL_FLAT = 1.0 / 256.0;
+/* Texels per pixel under which an axis is constant over the face: above the
+ * gradient rounding alone gives a constant axis (below 1/5000 on tiles slanted up
+ * to 1:2), and low enough that a tile seen close up is not taken for one. */
+const float OP_TEXEL_FLAT = 1.0 / 1024.0;
 /* Texels added along a constant axis before truncation; above the quotient's
  * rounding error and far below one texel. */
 const float OP_TEXEL_SNAP = 1.0 / 256.0;

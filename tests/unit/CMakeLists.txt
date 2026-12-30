@@ -2985,6 +2985,37 @@ set_tests_properties(rhi_compile_stress PROPERTIES SKIP_RETURN_CODE 77 LABELS "v
 add_test(NAME rhi_compile_pool_boot COMMAND rhi_compile_stress 0 0 - boot)
 set_tests_properties(rhi_compile_pool_boot PROPERTIES SKIP_RETURN_CODE 77 LABELS "vulkan")
 
+# texel_corner_test - no pixel on a tile's edge reads the texel past the tile:
+# the corners' step of the ground (psx_texel_inset.glsl) and of the packed faces
+# (nr_uv_corners.h) through op_texel, on tiles of every size and turn, with six
+# planted faults (contract in the source). Exit 77 without a Vulkan 1.3 device.
+find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
+set(_corner_spv)
+foreach(_stage vert frag)
+    set(_spv ${CMAKE_CURRENT_BINARY_DIR}/texel_corner.${_stage}.spv)
+    add_custom_command(OUTPUT ${_spv}
+        COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.3
+                -I${CMAKE_SOURCE_DIR}/core/rhi/shaders
+                ${CMAKE_CURRENT_SOURCE_DIR}/texel_corner.${_stage} -o ${_spv}
+        DEPENDS texel_corner.${_stage}
+                ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_texel.glsl
+                ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_texel_inset.glsl
+        VERBATIM)
+    list(APPEND _corner_spv ${_spv})
+endforeach()
+add_custom_target(texel_corner_shaders DEPENDS ${_corner_spv})
+add_executable(texel_corner_test texel_corner_test.c)
+add_dependencies(texel_corner_test texel_corner_shaders)
+target_include_directories(texel_corner_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/third_party/vulkan-headers/include
+    ${CMAKE_SOURCE_DIR}/third_party/volk)
+target_compile_definitions(texel_corner_test PRIVATE VK_NO_PROTOTYPES)
+target_link_libraries(texel_corner_test PRIVATE openpete_rhi SDL3::SDL3-static ${CMAKE_DL_LIBS})
+set_target_properties(texel_corner_test PROPERTIES C_STANDARD 11)
+add_test(NAME texel_corner_test COMMAND texel_corner_test ${_corner_spv})
+set_tests_properties(texel_corner_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "unit;vulkan")
+
 # rhi_filter_const_test - the filter constant of a filtered twin carries its
 # pipeline's blend class, over every blend mode and texel filter, in the job's
 # key and in the copy it compiles from, and a mod's stage is handed the ids of
