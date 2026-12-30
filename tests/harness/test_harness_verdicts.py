@@ -102,7 +102,7 @@ class LevelMemory(unittest.TestCase):
             (root / "openpete").touch()
             first, second = (root / f"tests/golden/{game}/ares" / level_memory.NAME for game in ("spyro-1", "spyro-2"))
 
-            def gate(*args):
+            def gate(*args, **_where):
                 """Stand in for a gate that is green on whatever it is given."""
                 calls.append(args)
                 return 0, ""
