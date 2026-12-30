@@ -1,7 +1,7 @@
 /* gen.c - prepare-probe's prepare step.
  *
  * gen.mode picks what it does; "" makes the files. "fail" (or gen.fail = 1),
- * "later" and "seven" return a failure, "wait" runs until it is cancelled and "hang" runs
+ * "later" and "seven" return a failure, "tardy" makes the files, sleeps 5 s, deaf to a cancel, and returns well, "late-fail" fails once all but one file is made, "wait" runs until it is cancelled and "hang" runs
  * on after that, "lock" does so with a stream locked, "late" makes a call after it was given up, "crash" and "exit"
  * end the game, "exithang" leaves an exit handler that does not return.
  * "file", "key", "disc", "info", "installed", "path", "null", "past", "case"
@@ -276,9 +276,15 @@ int openpete_mod_prepare(const openpete_mod_prepare_api_t* api, openpete_mod_t* 
     free(buf);
     if (rc == 0 && api->config_int(self, "gen.assets", 0)) rc = probe_assets_make(api, self);
     probe_hold("step");
+    if (strcmp(mode, "late-fail") == 0) {
+        api->fail(self, "the probe failed at the end");
+        return OPENPETE_MOD_PREPARE_FAILED;
+    }
     if (rc != 0) return 1;
     const int n = snprintf(text, sizeof text, "note=%s scale=%d extra=%s sectors=%u sha256=%s grown=%d", GEN_NOTE,
                            (int)api->config_int(self, "gen.scale", 1), extra, info.sector_count, info.sha256,
                            info_grown(api, self));
-    return api->output_write(self, "info.txt", text, (uint64_t)n);
+    rc = api->output_write(self, "info.txt", text, (uint64_t)n);
+    if (strcmp(mode, "tardy") == 0) nap(5000);
+    return rc;
 }

@@ -2068,8 +2068,10 @@ static void draw_mod_config_rows(int mod_index,
                 edits[n].sval = st->v[r].s;
                 n++;
             }
-            if (openpete_mods_cfg_apply(mod_index, n, edits.data()) == 0)
-                OPL_INFO_F("devui", "mod %s: config applied", mi->id);
+            const int rc = openpete_mods_cfg_apply(mod_index, n, edits.data());
+            if (rc >= 0)
+                OPL_INFO_F("devui", "mod %s: config %s", mi->id,
+                           rc == 0 ? "applied" : "queued until the mod's files are made");
         }
         ImGui::SameLine();
         if (ImGui::Button("Revert")) cfg_seed(st, mod_index, rows);

@@ -9,6 +9,8 @@
 /* The request that was taken: a signal's number, or the console event's plus one; 0 for none. */
 static atomic_int s_asked;
 
+int openpete_prep_end_take(void) { return openpete_prep_end_asked() && atomic_exchange(&s_asked, 0) != 0; }
+
 #ifdef _WIN32
 #include <windows.h>
 

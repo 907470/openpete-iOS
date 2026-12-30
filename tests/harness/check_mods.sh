@@ -66,6 +66,13 @@
 #             each input of the key, a killed run and two cold processes on
 #             every game; refused calls, disc identities, repair, failures
 #             and the launcher's skip and quit on Spyro 1.
+#   prepare_session  the same step beside a running game
+#             (tests/harness/mods_prepare_session_rungs.sh): scheduled enables and
+#             Applies on every game; the player's enable, Cancel, Apply and
+#             Rebuild, edits, and a step that does not stop on Spyro 1.
+# The last two take one part alone as NAME.PART: prepare_step.boot, .store, .files,
+# .launcher; prepare_session.enable, .apply, .waits, .files, .edits, .optional,
+# .kept. The legs of the other games are in boot and enable.
 # No section reads a $WORK file another section writes. matrix and
 # timeline use Spyro 1's corpus (its fixtures, level names and golden),
 # so under another --game they run nothing.
@@ -97,12 +104,17 @@ for _a in "$@"; do
     fi
 done
 case "$SECTION" in
-    ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare|filters|prepare_step) ;;
-    *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl, prepare, filters or prepare_step)" >&2
+    ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare|filters) ;;
+    prepare_step|prepare_step.boot|prepare_step.store|prepare_step.files|prepare_step.launcher) ;;
+    prepare_session|prepare_session.enable|prepare_session.apply|prepare_session.waits|prepare_session.files|prepare_session.edits|prepare_session.optional|prepare_session.kept) ;;
+    *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl, prepare, filters," \
+            "prepare_step[.boot|.store|.files|.launcher] or prepare_session[.enable|.apply|.waits|.files|.edits|.optional|.kept])" >&2
        exit 64 ;;
 esac
-# section_on <name>: true when the run includes that section.
-section_on() { [ -z "$SECTION" ] || [ "$SECTION" = "$1" ]; }
+# section_on <name>: true when the run includes that section, or a part of it.
+section_on() { [ -z "$SECTION" ] || [ "${SECTION%%.*}" = "$1" ]; }
+# part_on <part>: true when the run includes that part of the section it is asked in: a section named alone has them all.
+part_on() { [[ "$SECTION" != *.* ]] || [ "${SECTION#*.}" = "$1" ]; }
 # Every frame number the rungs pass is the feed key's (--frame-limit,
 # --screenshot-on-frame, --state-*-on-frame, OPENPETE_S3_SCAN_POKE). Spyro 1 keys
 # on openpete_frame; Spyro 2 and 3 key on openpete_vbl, which counts the boot's
@@ -2123,6 +2135,11 @@ if section_on prepare_step; then
 # shellcheck source=tests/harness/mods_prepare_rungs.sh
 source tests/harness/mods_prepare_rungs.sh
 fi # section prepare_step
+
+if section_on prepare_session; then
+# shellcheck source=tests/harness/mods_prepare_session_rungs.sh
+source tests/harness/mods_prepare_session_rungs.sh
+fi # section prepare_session
 
 # ══ section filters: a mod's texture filters ══════════════════════════
 if section_on filters; then

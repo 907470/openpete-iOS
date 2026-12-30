@@ -92,6 +92,7 @@ Cases:
             present), exit 0.
   exit-return-step  EXIT GAME in a session whose mod's prepare step was skipped, never ends and holds the lock
             of a stream: the launcher comes back all the same
+  exit-return-live-step  EXIT GAME during such a step that a player's enable has begun in the session
   exit-return-env  EXIT GAME from Spyro 1, then from Spyro 2, with a config file whose [game.spyro-1.env] sets
             OPENPETE_NOTEX and OPENPETE_TEXPACK_DIR and whose [game.spyro-2.env] sets OPENPETE_TEXPACK_DIR
             to another value: no page's image is given either variable (/proc/<pid>/environ), neither
@@ -2199,29 +2200,55 @@ def case_exit_return(a):
                    f"provisioned {len(prov)} loaded {len(loaded)}, (teardown, exec, first present) ms {gaps}")
 
 
-def case_exit_return_step(a):
-    """EXIT GAME returns to the launcher beside a skipped prepare step that never ends and holds a stream's lock."""
-    d = cl.case_dir(a.out, "exit-return-step")
+def exit_beside_step(a, name, enabled, env, expect):
+    """EXIT GAME returns to the launcher beside a prepare step that never ends and holds a stream's lock, begun as `enabled` and `env` say."""
+    d = cl.case_dir(a.out, name)
     warm_library(a, d, [("spyro-1", 1)])
     card, mods = os.path.join(d, "cards"), os.path.join(d, "mods")
     os.makedirs(card)
     probe = os.path.join(mods, "prepare-probe")
     shutil.copytree(os.path.join(ROOT, "mods", "prepare-probe"), probe, ignore=shutil.ignore_patterns(".build"))
+    os.makedirs(os.path.join(mods, "bystander"))
+    with open(os.path.join(mods, "bystander", "mod.toml"), "w") as f:
+        f.write('[mod]\nid = "bystander"\nversion = "1"\n')
     with open(os.path.join(mods, "enabled.txt"), "w") as f:
-        f.write("prepare-probe\n")
+        f.write(enabled + "\n")
     with open(os.path.join(probe, "config.toml"), "w") as f:
         f.write('[gen]\nmode = "lock"\n')
     env = {"OPENPETE_LAUNCHER_SELECT_GAME": "spyro-1", "OPENPETE_LAUNCHER_PICK_DELAY_MS": "1500",
-           "OPENPETE_LAUNCHER_QUIT_AT": "prepare+500:skip", "OPENPETE_MOUSE_INJECT": exit_script(d, "exit"),
-           "OPENPETE_LAUNCHER_INPUT": "back+0:quit"}
+           "OPENPETE_LAUNCHER_INPUT": "back+0:quit", **env(d)}
     args = ["--launcher-window", "1280x800", "--max-runtime-seconds", "300", "--mods-dir", mods]
-    rc, log, bad = cl.gated_launch(a.binary, d, "exit-return-step", args, env,
+    rc, log, bad = cl.gated_launch(a.binary, d, name, args, env,
                                    [cl.Gate("back", IMAGE_START.pattern)], timeout=400, card=card)
-    bad = list(bad) + ordered(log, r"its prepare step did not stop within", r"returning to the launcher \(",
-                              IMAGE_START.pattern, r"command: quit")
+    bad = list(bad) + ordered(log, *expect, IMAGE_START.pattern, r"command: quit")
     if rc != 0:
         bad.append(f"exit {rc}")
-    return verdict("exit-return-step", bad, "the launcher came back and quit")
+    return verdict(name, bad, "the launcher came back and quit")
+
+
+STEP_STUCK = r"its prepare step did not stop within"
+
+
+def case_exit_return_step(a):
+    """EXIT GAME beside a step that was skipped at the start."""
+    return exit_beside_step(a, "exit-return-step", "prepare-probe",
+                            lambda d: {"OPENPETE_LAUNCHER_QUIT_AT": "prepare+500:skip",
+                                       "OPENPETE_MOUSE_INJECT": exit_script(d, "exit")},
+                            [STEP_STUCK, r"returning to the launcher \("])
+
+
+def case_exit_return_live_step(a):
+    """EXIT GAME during a step that a player's enable has begun in the session, once the disc is hashed."""
+    late = "".join(f"{int(m.group(1)) + 20000}ms{m.group(2)}\n" for m in re.finditer(r"(\d+)ms(.*)", EXIT_SCRIPT))
+
+    def env(d):
+        path = os.path.join(d, "exit.inject")
+        with open(path, "w") as f:
+            f.write(late)
+        return {"OPENPETE_MODS_TOGGLE": "20:prepare-probe:p", "OPENPETE_MOUSE_INJECT": path}
+
+    return exit_beside_step(a, "exit-return-live-step", "bystander", env,
+                            [r"prepare: run started", r"return: requested from", STEP_STUCK, r"returning to the launcher \("])
 
 
 # The first image's actions: its windowed state before the pick (resize=1000x700 keeps it, so a centred window
@@ -3368,7 +3395,8 @@ CASES = {"startup": case_startup, "resolution": case_resolution, "multi-install"
          "quit-copy": case_quit_copy, "quit-translate": case_quit_translate, "quit-build": case_quit_build,
          "quit-assets": case_quit_assets, "quit-mods": case_quit_mods, "quit-east-once": case_quit_east_once,
          "quit-east-twice": case_quit_east_twice, "quit-escape": case_quit_escape, "quit-close": case_quit_close,
-         "exit-return": case_exit_return, "exit-return-env": case_exit_return_env, "exit-return-step": case_exit_return_step, "exit-direct": case_exit_direct, "exit-close": case_exit_close,
+         "exit-return": case_exit_return, "exit-return-env": case_exit_return_env, "exit-return-step": case_exit_return_step,
+         "exit-return-live-step": case_exit_return_live_step, "exit-direct": case_exit_direct, "exit-close": case_exit_close,
          "exit-fullscreen": case_exit_fullscreen,
          "mods-chip": case_mods_chip, "unsupported-mark": case_unsupported_mark,
          "quit-page-sigterm": case_quit_page_sigterm, "error-refuse": case_error_refuse,

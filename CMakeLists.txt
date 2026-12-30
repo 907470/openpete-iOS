@@ -412,11 +412,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # timeline 342 s, frames 82 s on an idle machine; bus 344 s at load 15;
     # services 6 s with the fixture objects cached, 60 s allowed for a cold
     # compile; prepare: the off-thread prepare of a live enable, one run;
-    # filters: a mod's texture filters, 183 s beside other work;
-    # prepare_step: a mod's prepare step at boot, 185 s at load 50).
+    # filters: a mod's texture filters, 183 s beside other work).
     # `ctest -L mods`, or tests/harness/check_mods.sh with no --section for
     # the whole ladder.
-    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370 prepare_step:420)
+    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370)
         string(REPLACE ":" ";" _sec_to "${_sec_to}")
         list(GET _sec_to 0 _sec)
         list(GET _sec_to 1 _to)
@@ -431,12 +430,37 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # The two sections about a mod's prepare step, at boot and beside a
+    # running game, one test per part. A part keeps its mods, stores and
+    # displays in a directory of its own, so they run side by side. Measured
+    # alone: boot 127 s, store 43 s, files 278 s on 8 cores at load 5;
+    # launcher 174 s, enable 286 s, apply 208 s, waits 149 s, files 183 s,
+    # edits 230 s at load 30; optional 87 s, kept 204 s at load 35. Each TIMEOUT is at least twice that.
+    foreach(_part_to prepare_step.boot:360 prepare_step.store:180 prepare_step.files:600 prepare_step.launcher:420
+            prepare_session.enable:600 prepare_session.apply:600 prepare_session.waits:420 prepare_session.files:420
+            prepare_session.edits:600 prepare_session.optional:300 prepare_session.kept:600)
+        string(REPLACE ":" ";" _part_to "${_part_to}")
+        list(GET _part_to 0 _part)
+        list(GET _part_to 1 _to)
+        string(REPLACE "." "_" _row "${_part}")
+        add_test(NAME mod_ladder_${_row}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mods.sh
+                         --section ${_part})
+        set_tests_properties(mod_ladder_${_row} PROPERTIES
+            LABELS "slow;mods"
+            PROCESSORS 2
+            TIMEOUT ${_to}
+            ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # The sections that run on the other games, one test per game. debugflags:
     # Spyro 1's table holds no rows, so mod_ladder_games cannot reach them;
     # each run measures 4 s on an idle machine, and TIMEOUT 30 leaves room for
     # the mod compile under load. prepare_step: the boot legs, 25 s at load 50.
     openpete_game_bin(spyro-2 _spyro2_bin _spyro2_args)
-    foreach(_leg debugflags:spyro-2:30 debugflags:spyro-3:30 prepare_step:spyro-2:120 prepare_step:spyro-3:120)
+    foreach(_leg debugflags:spyro-2:30 debugflags:spyro-3:30 prepare_step:spyro-2:120 prepare_step:spyro-3:120
+            prepare_session:spyro-2:120 prepare_session:spyro-3:120)
         string(REPLACE ":" ";" _leg "${_leg}")
         list(GET _leg 0 _sec)
         list(GET _leg 1 _g)
@@ -3329,7 +3353,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                                 preview preview-validation preview-hold preview-stop
                                 quit-copy quit-translate quit-build quit-assets quit-mods quit-east-once
                                 quit-east-twice quit-escape quit-close quit-page-sigterm error-refuse error-staged error-build ingest-retry
-                                error-link mods-chip cursor-handoff exit-return exit-return-env exit-return-step exit-direct exit-close exit-fullscreen unsupported-mark)
+                                error-link mods-chip cursor-handoff exit-return exit-return-env exit-return-step exit-return-live-step exit-direct exit-close exit-fullscreen unsupported-mark)
             add_test(NAME launcher_flow_${_launcher_case}
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_launcher_flow.py

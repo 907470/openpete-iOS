@@ -267,14 +267,16 @@ int op_atomic_write_file_ex(const char* path, const void* data, size_t n, unsign
     return op_atomic_file_commit(&af);
 }
 
-int op_atomic_copy_file(const char* src, const char* dst) {
+int op_atomic_copy_file(const char* src, const char* dst) { return op_atomic_copy_file_ex(src, dst, 0); }
+
+int op_atomic_copy_file_ex(const char* src, const char* dst, unsigned flags) {
     FILE* in = fopen(src, "rb");
     if (!in) {
         OPL_ERROR_F("atomic-file", "cannot open %s for copying: %s", src, strerror(errno));
         return -1;
     }
     op_atomic_file_t af;
-    if (op_atomic_file_open(&af, dst) != 0) {
+    if (op_atomic_file_open_ex(&af, dst, flags) != 0) {
         fclose(in);
         return -1;
     }

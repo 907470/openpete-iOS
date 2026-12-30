@@ -169,6 +169,15 @@ unsigned long op_atomic_file_injected_count(void);
  * @return 0 when dst holds the whole of src, -1 with dst unchanged otherwise. */
 int op_atomic_copy_file(const char* src, const char* dst);
 
+/** @brief Replace dst with a copy of src atomically, in a given write class.
+ *
+ * As op_atomic_copy_file, which is this with flags 0 (synced).
+ * @param src The file to copy.
+ * @param dst The target file; its directory must exist.
+ * @param flags As op_atomic_file_open_ex's.
+ * @return 0 when dst holds the whole of src, -1 with dst unchanged otherwise. */
+int op_atomic_copy_file_ex(const char* src, const char* dst, unsigned flags);
+
 /** @brief Overwrite n bytes at offset of an existing file in place and flush them to the device.
  *
  * For a fixed-layout image whose unit of change is a record no larger than

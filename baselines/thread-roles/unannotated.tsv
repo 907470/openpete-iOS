@@ -679,7 +679,6 @@ core/mods/mod_loader.c	api_unsupported_ret	s_noted	local	-
 core/mods/mod_loader.c	api_unsupported_ret	s_noted_n	local	-	
 core/mods/mod_loader.c	hot_reload_poll	s_cnt	local	-	
 core/mods/mod_loader.c	mod_dlerror	buf	local	-	
-core/mods/mod_loader.c	mod_hot_reload	s_hot_n	local	-	
 core/mods/mod_loader.c	mod_hot_reload	so_path	local	-	
 core/mods/mod_loader.c	mod_list_srcs	census_armed	local	-	
 core/mods/mod_loader.c	mod_rows_census	armed	local	-	

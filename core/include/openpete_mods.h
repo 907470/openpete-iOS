@@ -187,6 +187,20 @@ typedef struct openpete_mods_prepare_ui {
 void openpete_mods_prepare_steps(const openpete_options_t* opts, const openpete_mods_prepare_ui_t* ui,
                                  openpete_mods_run_task_fn run_task);
 
+/** @brief Cancel what a mod's prepare step works for, at the next tick boundary: a waiting enable, or a change with its unsaved settings.
+ *
+ * A running mod stays on as it is. Any thread may call it.
+ * @param id The mod.
+ * @return 0, or -1 when the request could not be queued. */
+int openpete_mods_prepare_cancel(const char* id);
+
+/** @brief Have a mod's prepare step run again, whatever is stored: the mod then reloads, a mod that failed to start is enabled, one that is off gets its files for later.
+ *
+ * Any thread may call it.
+ * @param id The mod.
+ * @return 0, or -1 when the request could not be queued. */
+int openpete_mods_prepare_rebuild(const char* id);
+
 /** @brief Report whether the code of a prepare step that was given up still runs.
  *
  * Its thread lives until the process ends, which then has to go through
@@ -648,7 +662,9 @@ void openpete_mod_sound_set_mute(int on);
  * next track start, level data at the next level load.
  * openpete_mods_tick_boundary is the apply point, called at the
  * canonical present commit with the running canonical-tick counter;
- * OPENPETE_MODS_TOGGLE="tick:id:0|1[,...]" schedules for CI/dev. */
+ * OPENPETE_MODS_TOGGLE="tick:id:0|1|p|r|c[,...]" schedules for CI/dev: 0
+ * and 1 apply on their tick, with the files of a prepare step made there;
+ * p, r and c are the Mods tab's enable, Rebuild and Cancel. */
 /* Loaded-mod enumeration (the mod menu's data source). */
 /** @brief Return the number of loaded mods, enabled or disabled.
  *
@@ -868,13 +884,15 @@ int openpete_mods_cfg_row(int mod_index, int row,
  * openpete_mods_config_write writes the file. openpete_mods_tick_boundary
  * then reloads a source mod whose entry has run, so the entry re-reads
  * the values through config_*, and re-parses the file for any other mod.
+ * An entered mod with a prepare step keeps its settings until the files for
+ * the new ones are there: the edits are queued, and written then.
  * The dev overlay's Mods panel and the OPENPETE_MODS_CFG_APPLY schedule
  * call it.
  * @param mod_index Index into the loaded mod table.
  * @param n Number of edits.
  * @param edits The edits.
- * @return 0 when written (the reload is asynchronous), -1 for an index
- *         out of range, n <= 0, NULL edits, or a failed write. */
+ * @return 0 when written (the reload is asynchronous), 1 when queued, which can still end without
+ *         the edits being saved, -1 for an index out of range, n <= 0, NULL edits, or a failed write. */
 int openpete_mods_cfg_apply(int mod_index, int n,
                             const openpete_mods_cfg_edit_t* edits);
 
@@ -1979,6 +1997,14 @@ int openpete_mods_shader_prepare(const char* id, const struct openpete_mod_files
 void openpete_mods_shader_prepare_forget(const char* mod_dir);
 /** @brief Record the calling thread as the sim thread for the compile counts; the first call wins. */
 void openpete_mods_shader_note_sim_thread(void);
+/** @brief Count glslang runs for openpete_mods_shader_compile_counts; the check of one texture filter file is one run.
+ *
+ * Runs of another thread than the two are not counted. For filters the
+ * number is the growth of openpete_mod_filter_checks, so a check on the
+ * other thread at the same time is counted twice.
+ * @param n The number.
+ * @param worker They ran on the prepare worker, else on the calling thread. */
+void openpete_mods_shader_count_runs(unsigned n, int worker);
 /** @brief Read the glslang runs counted since the first tick: on the sim thread and on the mod prepare worker.
  *
  * @param sim Receives the sim thread's count, or NULL.

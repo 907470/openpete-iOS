@@ -205,13 +205,16 @@ The texture filters a mod brings and the kinds of surface that take them:
 ### `[prepare]`
 
 A mod whose sources export `openpete_mod_prepare` (`openpete_mod_prepare.h`)
-turns the player's disc into files once, when the game starts, and reads
+turns the player's disc into files once, when the game starts or the mod is
+switched on, and reads
 them through [`api->prepared_dir`](reference/api.md#api-prepared_dir) at
 entry. The block names what that step reads; a call for anything it does
 not name is refused and fails the step. The files are made again when one
-of the named inputs changes, at the next start: the step never runs during a
-session. A `config` key changed in the Mods tab takes effect then too, or at once
-when files for its new value are already stored. A block without the export, the export
+of the named inputs changes. In a running game the step works beside it: a mod
+that is switched on enters when its files are there, and a `config` key changed
+in the Mods tab is saved and takes effect when the files for its new value are.
+Until then, and when the step fails, the running mod keeps its settings and its
+files; a notice on the screen says when a setting was not saved. A block without the export, the export
 without the block, a key that is not in the example below, or a block in a
 manifest whose `api` is below 14 disables the mod.
 
@@ -248,17 +251,17 @@ depends on how it ended:
 | The step | It runs again |
 | --- | --- |
 | returned `OPENPETE_MOD_PREPARE_FAILED`, or made a call the manifest does not allow | once an input or the openpete version changes |
-| returned `OPENPETE_MOD_PREPARE_RETRY`, or could not read or write a file | at the next start |
-| was skipped by the player, or the game was closed or Windows shut down while it ran | at the next start |
+| returned `OPENPETE_MOD_PREPARE_RETRY`, or could not read or write a file | at the next start, or when the mod is switched on |
+| was skipped by the player, or the game was closed or Windows shut down while it ran | at the next start, or when the mod is switched on |
 | ended the game: it crashed, or the game was ended by force while it ran | once an input or the openpete version changes |
 
-A mod that stays off can also be switched on in the Mods tab: the next start
-then runs the step again, provided that `enabled.txt` lists the mod.
+A mod that stays off can also be switched on in the Mods tab, which runs the
+step again whatever the reason was.
 
-With `required = false` the mod enters without files after a failed step,
-at the start and when a setting is applied, and `prepared_dir` returns NULL.
-Its row in the Mods tab says why. Switching it off and on there makes the next
-start run the step again.
+With `required = false` the mod enters without files whatever kept the step
+from making them, and `prepared_dir` returns NULL. Its row in the Mods tab says
+why. Switching it off and on there runs the step again. A setting whose step
+fails is not saved while the mod has its files. A mod that runs without files takes every setting.
 
 What the step writes under `assets/` and `shaders/` is found as if it lay in the
 mod's folder: textures, sounds, tracks, level data, the shaders of

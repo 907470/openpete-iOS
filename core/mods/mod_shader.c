@@ -513,11 +513,9 @@ static int prep_failed_has(const char* stamp_path) {
     return hit;
 }
 
-/** @brief Count one glslang run by the thread that makes it: the sim thread or the prepare worker. */
-static void compile_note_thread(void) {
-    if (t_preparing) atomic_fetch_add(&s_compiles_prep, 1u);
-    else if (SDL_GetCurrentThreadID() == atomic_load(&s_sim_tid))
-        atomic_fetch_add(&s_compiles_sim, 1u);
+void openpete_mods_shader_count_runs(unsigned n, int worker) {
+    if (worker) atomic_fetch_add(&s_compiles_prep, n);
+    else if (SDL_GetCurrentThreadID() == atomic_load(&s_sim_tid)) atomic_fetch_add(&s_compiles_sim, n);
 }
 
 void openpete_mods_shader_note_sim_thread(void) {
@@ -558,7 +556,7 @@ enum { CACHE_FAILED, CACHE_NO_MEMORY, CACHE_HIT, CACHE_COMPILED };
  * is refused (shader_refuse_float64). A miss that the prepare worker already
  * failed under the same key fails without a second glslang run
  * (prep_failed_has); a failure on the worker is recorded for that check.
- * Each glslang run is counted by thread (compile_note_thread).
+ * Each glslang run is counted by thread (openpete_mods_shader_count_runs).
  * @param s The module's place in the cache.
  * @param in All that glslang is given.
  * @param how Receives how it went; may be NULL.
@@ -586,7 +584,7 @@ static size_t compile_cached(const cache_slot_t* s, const openpete_mod_glsl_inpu
     if (!t_preparing && prep_failed_has(stamp_path)) return 0;
     /* The compile rewrites the stamp: a later read opens it. */
     openpete_mod_link_prefetch_drop(stamp_path);
-    compile_note_thread();
+    openpete_mods_shader_count_runs(1, t_preparing);
     openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
     shader_crumb_set("compiling", s->id, s->path, s->suffix);
     const size_t n = openpete_mod_glsl_compile(in, deps, s->log_path, out_words);

@@ -46,7 +46,7 @@ extern "C" {
 /** The remembered reason of a run whose process ended before it. */
 #define OPENPETE_PREP_STOPPED \
     "the game stopped while it made them, by a fault in the mod or because it was forced to close. To try again, " \
-    "switch the mod on (off and on when it is on) and restart the game"
+    "switch the mod on (off and on when it is on)"
 
 /** Why a file is no input under any pattern, for a sentence about it. */
 #define OPENPETE_PREP_NO_INPUT \
