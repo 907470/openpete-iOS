@@ -3561,14 +3561,13 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
     endforeach()
 
-    # Spyro 3 with a card in slot 1, played by a movie: a new game saves, and the
-    # save is loaded. The only recordings in which a VBLANK is due at a store,
-    # and in which one charged at the anchor is followed by a drive event.
-    # Spyro 2's say where the reference's card driver gives a transfer up: on the
-    # blank card, on a full one, and for the length of the attract demo. In
-    # autumn-plains-random a VBLANK is due at a load openpete's renderer makes too.
-    foreach(_case spyro-3:card-save spyro-3:card-load spyro-2:card-save spyro-2:card-full-save spyro-2:card
-            spyro-2:card-load spyro-2:card-format spyro-2:card-with-save spyro-2:cutscene-intro spyro-2:autumn-plains-random
+    # The attract demo with a card in slot 1, blank or holding the game's save
+    # (Spyro 2's say where the reference's card driver gives a transfer up), the
+    # intro cutscene, a save loaded into two levels, and random play in Autumn
+    # Plains, where a VBLANK is due at a load openpete's renderer makes too. The
+    # recordings that save, load or format are played by the card_*_reference rows,
+    # which run this gate and compare the cards beside it.
+    foreach(_case spyro-2:card spyro-2:card-with-save spyro-2:cutscene-intro spyro-2:autumn-plains-random
             spyro-3:card spyro-3:card-with-save spyro-3:card-load-country-speedway spyro-3:card-load-molten-crater)
         string(REPLACE ":" ";" _case ${_case})
         list(GET _case 0 _g)
@@ -4138,140 +4137,42 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-    # The Spyro 2 save along s2-create-save.bk2 against the reference emulator's
-    # capture of the same movie (games/spyro-2/oracle-card-save.conf): every
-    # record's gameplay-state regions, the card image each side left, and
-    # the 40 sectors of the save each side wrote. The capture is generated on
-    # the first run; skips (exit 64) without the reference emulator, the binary or the
-    # disc.
+    # The memory card against the reference's recordings of the same movies, on
+    # the recorded clock (tests/harness/check_card_boot.sh, the recipes under
+    # games/<game>/reference-ares/): every record, the card image each side left
+    # and the card commands of each side. A save along s2-create-save.bk2 and
+    # s3-create-save.bk2; an unformatted card formatted and saved to along
+    # s2-format-card.bk2; the save movie on a card holding 15 foreign saves; the
+    # save loaded along s2-load-save.bk2 and s3-load-save.bk2 from the card the
+    # save recording left. Spyro 3's two are the only recordings in which a VBLANK
+    # is due at a store, and in which one charged at the anchor is followed by a
+    # drive event. Each skips (exit 64) without the reference, the binary
+    # or the disc.
     add_test(NAME card_save_reference
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
                      --build-dir=${CMAKE_BINARY_DIR} --row=save-ref)
-    set_tests_properties(card_save_reference PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The same Spyro 2 save movie along 600 records under the clock row
-    # (games/spyro-2/oracle-card-save-clock.conf, its own capture): past the
-    # save, the level takes a VBLANK inside the game tick that only the clock
-    # row delivers where the reference took it.
-    add_test(NAME card_save_reference_clock
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=save-ref-clock)
-    set_tests_properties(card_save_reference_clock PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # Spyro 2 formats an unformatted card and saves to it along
-    # games/spyro-2/bk2/s2-format-card.bk2 against the fork's capture of the
-    # same movie (games/spyro-2/oracle-card-format.conf, 500 records): every
-    # record and the card image each side left.
-    add_test(NAME card_format_reference
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=format-ref)
-    set_tests_properties(card_format_reference PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The same format movie along 800 records under the clock row
-    # (games/spyro-2/oracle-card-format-clock.conf, its own capture): from
-    # record 502 the level takes a VBLANK inside the game tick that only the
-    # clock row delivers where the reference took it.
-    add_test(NAME card_format_reference_clock
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=format-ref-clock)
-    set_tests_properties(card_format_reference_clock PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The Spyro 2 save movie on a full card (15 foreign one-block saves,
-    # tests/harness/make_full_card.py) along 520 records under the clock row
-    # (games/spyro-2/oracle-card-full-save-clock.conf, its own capture): every
-    # record, the card image each side left, the foreign saves kept, no save
-    # created, and the same block-0 sectors written on each side.
-    add_test(NAME card_full_save_reference_clock
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=full-save-ref-clock)
-    set_tests_properties(card_full_save_reference_clock PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The Spyro 3 save along games/spyro-3/bk2/s3-create-save.bk2 against the
-    # fork's capture of the same movie (games/spyro-3/oracle-card-save.conf):
-    # every record, the card image each side left, and the 59 sectors of the
-    # save each side wrote.
     add_test(NAME card_save_reference_s3
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
                      --build-dir=${CMAKE_BINARY_DIR} --row=save-ref --game=spyro-3)
-    set_tests_properties(card_save_reference_s3 PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The save loaded from the title against the fork's capture of the same
-    # movie (games/<game>/oracle-card-load.conf, games/<game>/bk2/s2-load-save.bk2
-    # or s3-load-save.bk2), both sides booting the card the save capture
-    # left: every record, the card image each side left, and each
-    # asynchronous read of the save (fd, one lseek per read, the file span's
-    # sectors and bytes, the reference's sectors and cadence).
+    add_test(NAME card_format_reference
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
+                     --build-dir=${CMAKE_BINARY_DIR} --row=format-ref)
+    add_test(NAME card_full_save_reference
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
+                     --build-dir=${CMAKE_BINARY_DIR} --row=full-save-ref)
     add_test(NAME card_load_reference
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=load-ref --game=spyro-2)
+                     --build-dir=${CMAKE_BINARY_DIR} --row=load-ref)
     add_test(NAME card_load_reference_s3
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
                      --build-dir=${CMAKE_BINARY_DIR} --row=load-ref --game=spyro-3)
-    # Spyro 2's load into the level, 1300 records under the clock row
-    # (games/spyro-2/oracle-card-load-clock.conf): the level takes VBLANKs
-    # inside the game tick that only the clock row delivers where the
-    # reference took them; the stock row's 330 records end before it.
-    add_test(NAME card_load_reference_clock
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=load-ref-clock)
-    set_tests_properties(card_load_reference card_load_reference_s3 card_load_reference_clock PROPERTIES
+    set_tests_properties(card_save_reference card_save_reference_s3 card_format_reference
+                         card_full_save_reference card_load_reference card_load_reference_s3 PROPERTIES
         LABELS "slow;card;oracle"
         RESOURCE_LOCK openpete_game
         TIMEOUT 3600
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The card-present oracle goldens over the 20k attract demo: slot 1 holds
-    # the blank formatted card (games/<game>/oracle-card.conf) or the card
-    # holding the game's save (games/<game>/oracle-card-with-save.conf, whose
-    # first capture also captures the save reference that leaves the card);
-    # slot 2 is empty.
-    foreach(_g spyro-2 spyro-3)
-        openpete_game_bin(${_g} _gbin _gargs)
-        add_test(NAME psx_oracle_card_${_g}
-                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
-                         --game ${_g} --recipe games/${_g}/oracle-card.conf)
-        add_test(NAME psx_oracle_card_with_save_${_g}
-                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
-                         --game ${_g} --recipe games/${_g}/oracle-card-with-save.conf)
-        set_tests_properties(psx_oracle_card_${_g} psx_oracle_card_with_save_${_g} PROPERTIES
-            LABELS "slow;card;oracle"
-            RESOURCE_LOCK openpete_game
-            TIMEOUT 3600
-            SKIP_RETURN_CODE 64
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            ENVIRONMENT "OPENPETE_BIN=${_gbin}")
-    endforeach()
 
     # Sub-tick present gameplay-state gate. The psx oracle replays canonical
     # ticks only, so an intermediate present that writes gameplay-readable RAM

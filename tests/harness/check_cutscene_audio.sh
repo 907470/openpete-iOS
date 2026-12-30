@@ -5,8 +5,8 @@
 # Run: one headless `--skip-to-cutscene` run per row, to past the speech
 # voice's key-off, under OPENPETE_AUDIO_HEAD_LOG, OPENPETE_AUDIO_DUMP and
 # OPENPETE_SPU_WRITE_DUMP. Rows (game, cutscene, --frame-limit, ring runs,
-# reference capture):
-#   spyro-2 intro                 3673  1  psxtrace-cutscene-intro
+# recipe of the reference's recording):
+#   spyro-2 intro                 3673  1  oracle-cutscene-intro.conf
 #                                          (key-off at openpete_frame 2957)
 #   spyro-2 ending                6573  1  -  (key-off at frame 5877)
 #   spyro-3 the_second_warning    4973  1  -  (VBL 4907, frame 4334)
@@ -26,10 +26,9 @@
 # chunk, 0 slip steps, body correlation >= 0.95 on every chunk with signal,
 # the expected ring-run count, every run ending in a key-off.
 #
-# Body reference: a row with a reference capture
-# (REF_DIR/<game>/psxtrace-cutscene-<name>.bin with its .spuq, .watch and
-# .wav; generated from games/<game>/oracle-cutscene-<name>.conf, never
-# committed) correlates openpete's mix over each chunk against the
+# Body reference: a row with a recording of the reference (the set its
+# recipe under games/<game>/reference-ares/ names, with .spuq, .watch and
+# .wav; never committed) correlates openpete's mix over each chunk against the
 # reference mix, and the instrument prints the reference's own overwrite,
 # stale and lead per chunk. A row without one falls back to the
 # self-consistency body check (each chunk's own SpuWrite payload, decoded
@@ -55,26 +54,25 @@
 # PITCH_P99_C, |max| <= PITCH_MAX_C, underruns = 0, overflow = 0.
 #
 # Usage: tests/harness/check_cutscene_audio.sh [--build-dir=DIR] [--game=G]
-#            [--row=CUTSCENE] [--ref-dir=DIR (default tests/golden)]
+#            [--row=CUTSCENE]
 # Exit 0 PASS, 2 FAIL, 64 SKIP (no row ran: binaries or discs missing).
 set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-only_game="" only_row="" ref_dir="tests/golden"
+only_game="" only_row=""
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
         --game=*) only_game="${a#--game=}";;
         --row=*) only_row="${a#--row=}";;
-        --ref-dir=*) ref_dir="${a#--ref-dir=}";;
         *) echo "check_cutscene_audio: unknown argument $a" >&2; exit 64;;
     esac
 done
 
 ROWS=(
-    "spyro-2 intro 3673 1 psxtrace-cutscene-intro.bin"
+    "spyro-2 intro 3673 1 oracle-cutscene-intro.conf"
     "spyro-2 ending 6573 1 -"
     "spyro-3 the_second_warning 4973 1 -"
     "spyro-3 an_evil_plot_unfolds 10173 3 -"
@@ -83,7 +81,7 @@ ROWS=(
 ROOT="${PG_BUILD_DIR:-build/linux-release}/cutscene-audio"
 ran=0 failed=0 skipped=0
 for row in "${ROWS[@]}"; do
-    read -r game cut limit runs refname <<<"$row"
+    read -r game cut limit runs recipe <<<"$row"
     [[ -n "$only_game" && "$game" != "$only_game" ]] && continue
     [[ -n "$only_row" && "$cut" != "$only_row" ]] && continue
     pg_resolve "$game"
@@ -111,8 +109,9 @@ for row in "${ROWS[@]}"; do
         continue
     fi
     refargs=() body="body=self-consistency"
-    ref="$ref_dir/$game/$refname"
-    if [[ "$refname" != - && -f "$ref.spuq" && -f "$ref.wav" ]]; then
+    ref=""
+    [[ "$recipe" == - ]] || ref="$(bash -c 'source "$1" >/dev/null; printf %s "$GOLDEN"' _ "games/$game/reference-ares/$recipe")"
+    if [[ -n "$ref" && -f "$ref.spuq" && -f "$ref.wav" ]]; then
         refargs=(--ref "$ref") body="body=reference"
     fi
     python3 tools/audio_ring_check.py --head-log "$out/head.log" --dump "$out/dump.raw" \

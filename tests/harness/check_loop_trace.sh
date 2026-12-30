@@ -129,7 +129,7 @@ run_row() {
             sha256sum "$dir/movie.bk2" >"$dir/movie.sha"
             args+=(--bk2-record "$dir/movie.bk2" --frame-time-log "$dir/no-such-dir/ftl.bin") ;;
         setup-pace)
-            local g="tests/golden/$GAME/psxtrace-demo-20k.bin"
+            local g; g="$(bash -c 'source "$1" >/dev/null; printf %s "$GOLDEN"' _ "games/$GAME/reference-ares/oracle.conf")"
             [[ -f "$g" ]] || return 2
             args+=(--psxtrace-verify "$g" --pace-log "$dir/no-such-dir/pace.oppl") ;;
     esac

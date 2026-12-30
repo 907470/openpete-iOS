@@ -2,10 +2,10 @@
 """Builds a Spyro 3 memory card whose save loads into a chosen level.
 
 The base is a card holding the save file BASCUS-94467SPY3_1 (default
-games/spyro-3/cards/molten-crater.mcr, the card the card-save capture
+games/spyro-3/cards/molten-crater.mcr, the card a new game's save
 leaves with its level set to 13). The save record sits at file offset
 0x280 (the title's 0x900-byte read from offset 0x280,
-games/spyro-3/oracle-card-load.conf); the layout is the decomp's
+games/spyro-3/bk2/s3-load-save.bk2); the layout is the decomp's
 include/memcard.h:
 
   +0x005  currentLevel, the level the title's continue enters

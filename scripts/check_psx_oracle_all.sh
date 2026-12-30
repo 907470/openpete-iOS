@@ -9,11 +9,7 @@
 #
 # Rows, from the recipe's file name:
 #   oracle.conf             `stock` and `clock`
-#   oracle-*-clock.conf     one clock row named by the recipe (`card-load-clock`)
-#   oracle-cutscene-*.conf  a stock row (`cutscene-intro`) and a clock row
-#                           (`cutscene-intro-clock`)
-#   oracle-card-with-save.conf  one stock row `card+save`
-#   any other oracle-*.conf one stock row named by the recipe (`card-load`)
+#   any other oracle-*.conf one stock row named by the recipe (`card`)
 #   reference-NAME/oracle.conf  one clock row `NAME`, on the golden of the
 #                           reference NAME; reference-NAME/oracle-ROW.conf
 #                           one clock row `NAME-ROW`
@@ -23,10 +19,7 @@
 # OPENPETE_ORACLE_CLOCK=1 with and stock flags
 # only, the reference's in-work VBLANK positions and libspu clocks
 # replayed; its clock column is `.vblpos` rows delivered, `.spuq` rows
-# charged and `.spureg` rows charged. A recipe that sets STOCK_ROW_OUT to a
-# reason has no stock row: the table prints the row OUT with that reason
-# and does not run it (the stock run diverges for a class only the clock
-# row closes, which no ratchet entry expresses).
+# charged and `.spureg` rows charged.
 #
 # Usage:
 #   scripts/check_psx_oracle_all.sh [--windows-smoke [--truncate VBLS]] [-- <extra openpete flags>]
@@ -50,10 +43,9 @@
 # any row diverged, was VACUOUS, SHORT, ALTERED or errored, or its golden, binary or
 # disc is absent. Under OPENPETE_ORACLE_REQUIRE=0 and in the Windows smoke an
 # absence SKIPs the row: 64 when no row failed; the SKIPped rows and their
-# reasons are repeated on stderr. OUT rows do not
-# count. The table is followed by the checks on the same goldens that this
-# script does not run, with the command for each: they are not part of the
-# exit code. Logs: $OPENPETE_ORACLE_LOG_DIR/<game>.log (stock),
+# reasons are repeated on stderr. The table is followed by the checks on the
+# same goldens that this script does not run, with the command for each: they
+# are not part of the exit code. Logs: $OPENPETE_ORACLE_LOG_DIR/<game>.log (stock),
 # <game>.<row>.log otherwise (default a temporary directory, deleted on exit
 # when no row is red; else its path is printed).
 set -euo pipefail
@@ -144,12 +136,7 @@ for g in "${GAMES[@]}"; do
     for r in games/"$g"/oracle-*.conf; do
         [[ -f "$r" ]] || continue
         stem="$(basename "$r" .conf)"; stem="${stem#oracle-}"
-        case "$stem" in
-            *-clock)    add_row "$g" "$stem" "$r" clock ;;
-            cutscene-*) add_row "$g" "$stem" "$r" stock; add_row "$g" "$stem-clock" "$r" clock ;;
-            card-with-save) add_row "$g" card+save "$r" stock ;;
-            *)          add_row "$g" "$stem" "$r" stock ;;
-        esac
+        add_row "$g" "$stem" "$r" stock
     done
     for r in games/"$g"/reference-*/oracle*.conf; do
         [[ -f "$r" ]] || continue
@@ -158,11 +145,8 @@ for g in "${GAMES[@]}"; do
     done
 done
 
-# stock_out RECIPE: the recipe's STOCK_ROW_OUT reason, empty when it has a stock row.
-stock_out() { bash -c 'source "$1" >/dev/null 2>&1; echo "${STOCK_ROW_OUT:-}"' _ "$1"; }
-
 # Run every row, at most JOBS gates at once; RC[i] is row i's exit status.
-declare -A RC OUT_REASON PID_ROW
+declare -A RC PID_ROW
 LOGS=()
 running=0
 reap_one() {
@@ -175,10 +159,6 @@ for i in "${!ROW_NAME[@]}"; do
     g=${ROW_GAME[$i]}; row=${ROW_NAME[$i]}; recipe=${ROW_RECIPE[$i]}
     if [[ "$row" == stock ]]; then logname="$g.log"; else logname="$g.$row.log"; fi
     LOGS[i]="$LOGDIR/$logname"
-    if [[ "${ROW_MODE[$i]}" == stock && "$recipe" != */oracle.conf ]]; then
-        reason="$(stock_out "$recipe")"
-        if [[ -n "$reason" ]]; then OUT_REASON[$i]="$reason"; continue; fi
-    fi
     recipe_args=(); [[ "$recipe" == "games/$g/oracle.conf" ]] || recipe_args=(--recipe "$recipe")
     if [[ "${ROW_MODE[$i]}" == clock ]]; then
         env_args=(OPENPETE_ORACLE_CLOCK=1); flags=()
@@ -201,10 +181,6 @@ fmt='%-10s %-21s %-8s %-8s %-7s %-7s %-5s %-16s %s\n'
 printf "$fmt" game row verdict records gte vbl gp_b clock first_divergence
 for i in "${!ROW_NAME[@]}"; do
     g=${ROW_GAME[$i]}; row=${ROW_NAME[$i]}
-    if [[ -n "${OUT_REASON[$i]+set}" ]]; then
-        printf "$fmt" "$g" "$row" OUT - - - - - "${OUT_REASON[$i]}"
-        continue
-    fi
     rc=${RC[$i]}
     log="${LOGS[i]}"
     records=$(sed -n 's/.*psxtrace: summary: records=\([0-9]*\) .*/\1/p' "$log" | tail -1)

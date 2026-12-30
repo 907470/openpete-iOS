@@ -6,13 +6,10 @@
 # B(33h) lseek, B(34h) read, B(35h) write and B(36h) close on the bu device,
 # with _bu_init (A(70h)) loading the directory inside the call.
 #
-# Fixture: tests/golden/spyro-3/card-v6-blank.mcd, the card the reference emulator
-# fork formats, exported before the first frame by
-#   scripts/capture_reference_trace.sh --game spyro-3 \
-#       --recipe games/spyro-3/oracle-card.conf
-# (generated, never committed; a blank formatted card, so both games use
-# it). Each row copies it to a scratch card under its own output directory
-# and deletes the row's outputs first; the run writes through to that copy.
+# Card: a blank formatted one (tests/harness/make_full_card.py), written anew
+# for the run. Each row copies it to a scratch card under its own output
+# directory and deletes the row's outputs first; the run writes through to
+# that copy.
 #
 # Rows:
 #   boot  Spyro 3, no movie, --frame-limit 3573. libmcrd retries lseek until
@@ -36,81 +33,44 @@
 #         are read. Engagement: bu calls (B(32h)-B(36h)) seen; 0 is
 #         VACUOUS.
 #   save-ref  The save row's movie on both sides: openpete against the
-#         the reference's capture along it (games/spyro-2/oracle-card-save.conf,
-#         consume-keyed, the fork one VBL early). The capture is one of the
-#         earlier reference: a missing one is not replaced, and the row skips.
-#         Instrument: the oracle's per-tick region compare over the capture's
-#         records (tests/harness/check_psx_oracle.sh, every record compared),
-#         the card image each side left after the last record, and the card
-#         command census of each side (openpete OPENPETE_CARD_WINDOW, the
-#         fork's <golden>.cardwin).
-#         Pass: the verifier's PASS with 0 hard failures (a cd_load_transient
-#         region may differ only while a load re-converges); the two card
-#         images are byte-identical;
-#         each side wrote the sectors of the save's block (Spyro 2: 40 of
-#         BASCUS-94425SP2RR; Spyro 3: 59 of BASCUS-94467SPY3_1). Engagement:
-#         a side that wrote none of them is VACUOUS. Run by name only
-#         (--row=save-ref, --game=spyro-2 or spyro-3); ctest
-#         card_save_reference (Spyro 2) and card_save_reference_s3. Spyro 3
-#         runs games/spyro-3/oracle-card-save.conf along
-#         games/spyro-3/bk2/s3-create-save.bk2.
-#   save-ref-clock  Spyro 2's save-ref along 600 records under the clock
-#         row (OPENPETE_ORACLE_CLOCK=1), on its
-#         own capture (games/spyro-2/oracle-card-save-clock.conf): past the
-#         save, the level it returns to takes a VBLANK inside the game tick
-#         that only the clock row delivers where the reference took it.
-#         Instrument and pass as save-ref, plus the clock row's own
-#         engagement (an in-work VBLANK delivered, exit 3 otherwise). Run by
-#         name only; ctest card_save_reference_clock.
+#         reference's recording along it (oracle-card-save.conf of the game's
+#         ares recipes), on the recorded clock.
+#         Instrument: the oracle's compare over the recording's records
+#         (tests/harness/check_psx_oracle.sh, every record compared), the
+#         card image each side left after the last record, and the card
+#         commands of each side (openpete OPENPETE_CARD_WINDOW, the
+#         reference's <golden>.cardwin).
+#         Pass: the verifier's PASS with 0 hard failures; the two card
+#         images are byte-identical; each side wrote the sectors of the
+#         save's block (Spyro 2: 40 of BASCUS-94425SP2RR; Spyro 3: 59 of
+#         BASCUS-94467SPY3_1). Engagement: a side that wrote none of them is
+#         VACUOUS. Run by name only (--row=save-ref, --game=spyro-2 or
+#         spyro-3); ctest card_save_reference and card_save_reference_s3.
 #   format-ref  Spyro 2 formats an unformatted card in slot 1 and saves to
-#         it: openpete against the fork's capture along
-#         games/spyro-2/bk2/s2-format-card.bk2 (consume-keyed, the fork one
-#         VBL early; games/spyro-2/oracle-card-format.conf, 500 records,
-#         ending before the in-work VBLANK of record 502). The row writes the
-#         unformatted card (131072 zero bytes, the recipe's CARD1_FIXTURE)
-#         before the run; the capture is generated on the first run.
-#         Instrument: the oracle's per-tick compare over every record, the
-#         card image each side left, and the slot 1 card commands of each
-#         side (openpete OPENPETE_CARD_WINDOW, the fork's <golden>.cardwin).
-#         Pass: the verifier's PASS with 0 hard failures and oracle exit 0;
-#         the two card images byte-identical. Engagement: a side that issued
-#         no card command or wrote no sector is VACUOUS. Run by name only;
-#         ctest card_format_reference.
-#   format-ref-clock  format-ref along 800 records under the clock row
-#         (OPENPETE_ORACLE_CLOCK=1) on its own
-#         capture (games/spyro-2/oracle-card-format-clock.conf): from record
-#         502 the level takes a VBLANK inside the game tick that only the
-#         clock row delivers where the reference took it. Pass as
-#         format-ref; engagement as format-ref plus in-work VBLANKs delivered
-#         (the clock summary's vblpos delivered) and GTE ops hashed, zero
-#         VACUOUS. Run by name only; ctest card_format_reference_clock.
-#   full-save-ref-clock  Spyro 2's save movie on a full card (15 foreign
-#         one-block saves, tests/harness/make_full_card.py over the blank
-#         fixture, written before each run) along 520 records under the
-#         clock row (OPENPETE_ORACLE_CLOCK=1),
-#         on its own capture (games/spyro-2/oracle-card-full-save-clock.conf).
-#         The game finds no free block and creates no save; past the card
-#         step the level takes a VBLANK inside the game tick that only the
-#         clock row delivers where the reference took it.
-#         Instrument: the oracle's per-tick compare over every record, the
-#         card image each side left, and the slot 1 card commands of each
-#         side (openpete OPENPETE_CARD_WINDOW, the fork's <golden>.cardwin).
-#         Pass: the verifier's PASS with 0 hard failures and oracle exit 0;
-#         the two card images byte-identical; the 15 foreign directory
-#         frames and blocks unchanged and no BASCUS-94425SP2RR frame in
-#         either image; the sectors each side wrote are the same set, all
-#         in block 0. Engagement: a side that issued no card command or
-#         wrote no sector, no in-work VBLANK delivered, or no GTE op hashed
-#         is VACUOUS. Run by name only; ctest card_full_save_reference_clock.
-#   load-ref  Boot with the save present and load it: openpete against the
-#         fork's capture along games/<game>/bk2/s2-load-save.bk2 or
-#         s3-load-save.bk2 (games/<game>/oracle-card-load.conf), both sides
-#         booting the card the save-ref capture left (the reference's
-#         exported start image). The capture is generated on the first run.
-#         Instrument: the oracle's per-tick compare, the card image each
-#         side left, openpete's card window (B calls, C reads, R: the span
-#         and hash of each finished asynchronous read) and the reference's
-#         card commands (<golden>.cardwin).
+#         it, against the reference's recording along
+#         games/spyro-2/bk2/s2-format-card.bk2 (oracle-card-format.conf, 800
+#         records). Instrument as save-ref, with every slot 1 card command
+#         counted. Pass: the verifier's PASS with 0 hard failures and oracle
+#         exit 0; the two card images byte-identical. Engagement: a side
+#         that issued no card command or wrote no sector, no VBLANK
+#         delivered inside a tick, or no GTE op hashed is VACUOUS. Run by
+#         name only; ctest card_format_reference.
+#   full-save-ref  Spyro 2's save movie on a full card (15 foreign one-block
+#         saves, tests/harness/make_full_card.py) along 520 records
+#         (oracle-card-full-save.conf). The game finds no free block and
+#         creates no save. Instrument and engagement as format-ref. Pass:
+#         as format-ref, and the 15 foreign directory frames and blocks
+#         unchanged and no BASCUS-94425SP2RR frame in either image; the
+#         sectors each side wrote are the same set, all in block 0. Run by
+#         name only; ctest card_full_save_reference.
+#   load-ref  Boot with the save present and load it, against the
+#         reference's recording along games/<game>/bk2/s2-load-save.bk2 or
+#         s3-load-save.bk2 (oracle-card-load.conf), both sides booting the
+#         card the reference's save recording left.
+#         Instrument: the oracle's compare, the card image each side left,
+#         openpete's card window (B calls, C reads, R: the span and hash of
+#         each finished asynchronous read) and the reference's card commands
+#         (<golden>.cardwin).
 #         Pass: the verifier's PASS with 0 hard failures; the card images
 #         byte-identical; every open of the save returns fd 2; each read
 #         step runs one lseek returning its offset and one read returning
@@ -121,12 +81,6 @@
 #         openpete's commands are keyed on. Engagement: no read of the save
 #         is VACUOUS. Run by name only; ctest card_load_reference (Spyro 2)
 #         and card_load_reference_s3.
-#   load-ref-clock  Spyro 2's load-ref into the level, 1300 records under
-#         the clock row (OPENPETE_ORACLE_CLOCK=1)
-#         on its own capture (games/spyro-2/oracle-card-load-clock.conf): the
-#         level takes VBLANKs inside the game tick that only the clock row
-#         delivers where the reference took them. Instrument and pass as
-#         load-ref. Run by name only; ctest card_load_reference_clock.
 #   autosave  Spyro 2's story-step autosave on leaving Glimmer for Summer
 #         Forest: games/spyro-2/bk2/s2-create-save.bk2 (New Game on the blank
 #         card, which creates the save, selects it and reaches Glimmer), with
@@ -153,17 +107,20 @@
 #         MemCardSync state). Run by name only (--row=autosave); ctest
 #         card_autosave.
 #
+# Every row against the reference (*-ref) also holds each command that reads or
+# writes a sector in slot 1 to the recording: kind, sector, order and VBLANK.
+#
 # Verdict lines:
 #   [card-boot] row=boot game=spyro-3 exit=<rc> opens=<n> lseeks=<n> watchdog_vbl=<v|-> verdict=...
 #   [card-boot] row=save game=spyro-2 exit=<rc> bu_calls=<n> creat=<fd|-1|-> ... verdict=...
 #   [card-boot] row=save-ref game=<game> records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> written=<op>/<ref> verdict=...
-#   [card-boot] row=save-ref-clock game=spyro-2 records=<n> ... verdict=...
-#   [card-boot] row=format-ref|format-ref-clock game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op>/<ref> [vblpos_delivered=<n> gte_ops=<n>] verdict=...
-#   [card-boot] row=full-save-ref-clock game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> commands=<op>/<ref> written=<op sectors>/<ref sectors> foreign_kept=<op>/<ref> save_frames=<op>/<ref> vblpos_delivered=<n> gte_ops=<n> verdict=...
-#   [card-boot] row=load-ref|load-ref-clock game=<game> records=<n> ... fd=<fds> reads=<bytes@offset:sectors/cadence,...> ref_sectors=<n> ... verdict=...
+#   [card-boot] row=format-ref game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> written=<op>/<ref> [vblpos_delivered=<n> gte_ops=<n>] verdict=...
+#   [card-boot] row=full-save-ref game=spyro-2 records=<n> verifier=<clean|failed> hard_failed=<n> ... card_bytes_differ=<n> written=<op sectors>/<ref sectors> foreign_kept=<op>/<ref> save_frames=<op>/<ref> vblpos_delivered=<n> gte_ops=<n> verdict=...
+#   [card-boot] row=load-ref game=<game> records=<n> ... fd=<fds> reads=<bytes@offset:sectors/cadence,...> ref_sectors=<n> ... verdict=...
+#   [card-boot] row=<any -ref> game=<game> card commands=<op>/<ref> the same|verdict=...
 #   [card-boot] row=autosave game=spyro-2 exit=<rc> trip=<addr|-> selected=<0|1|-> released=<0|1> quanta=<n> write=<bytes@offset:result|-> written=<n>/12 changed=<n> verdict=...
 #
-# Usage: tests/harness/check_card_boot.sh [--build-dir=DIR] [--row=boot|save|save-ref|save-ref-clock|format-ref|format-ref-clock|full-save-ref-clock|load-ref|load-ref-clock|autosave]
+# Usage: tests/harness/check_card_boot.sh [--build-dir=DIR] [--row=boot|save|save-ref|format-ref|full-save-ref|load-ref|autosave]
 #        [--game=spyro-2|spyro-3] (the save-ref and load-ref rows' game; default spyro-2)
 # Exit 0 PASS, 1 FAIL or VACUOUS, 64 SKIP (binary, disc, movie or fixture missing).
 set -u
@@ -182,9 +139,11 @@ for a in "$@"; do
     esac
 done
 
-FIXTURE="tests/golden/spyro-3/card-v6-blank.mcd"
-[[ "$(stat -L -c %s "$FIXTURE" 2>/dev/null || echo 0)" == 131072 ]] ||
-    { echo "card-boot: SKIP (no card fixture $FIXTURE; scripts/capture_reference_trace.sh --game spyro-3 --recipe games/spyro-3/oracle-card.conf writes it)"; exit 64; }
+mkdir -p "${PG_BUILD_DIR:-build/linux-release}/card-boot"
+FIXTURE="${PG_BUILD_DIR:-build/linux-release}/card-boot/blank.mcd"
+rm -f "${FIXTURE:?}"
+python3 tests/harness/make_full_card.py - "$FIXTURE" 0 ||
+    { echo "card-boot: make_full_card.py could not write $FIXTURE" >&2; exit 1; }
 
 # row_boot: the Spyro 3 title's card probe. Prints the verdict line; returns 0, 1 or 64.
 row_boot() {
@@ -291,9 +250,34 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-# row_save_ref ROW GAME RECIPE CLOCK: a save movie against the fork's capture along it. Prints the verdict line; returns 0, 1 or 64.
+# same_commands ROW GAME WINDOW REFERENCE: every sector openpete read or wrote on
+# the card in slot 1 (WINDOW, OPENPETE_CARD_WINDOW) against the reference's
+# (REFERENCE, <golden>.cardwin): the same commands in the same order at the same
+# VBLANK. openpete also notes the driver's query without a sector (command 8),
+# which the reference's record does not hold. Prints one line; returns 0 or 1.
+same_commands() {
+    python3 - "$@" <<'PY'
+import sys
+row, game, window, reference = sys.argv[1:]
+def commands(path, kinds):
+    """The reads and writes of slot 1 in PATH as (kind, sector, VBLANK)."""
+    rows = [line.split() for line in open(path) if line.startswith('C ')]
+    return [(kinds[r[4]], int(r[5]), int(r[6])) for r in rows if r[3] == '0' and r[4] in kinds]
+own, ref = commands(window, {'2': 'read', '4': 'write'}), commands(reference, {'52': 'read', '57': 'write'})
+head = f'[card-boot] row={row} game={game} card commands={len(own)}/{len(ref)}'
+if not own or not ref:
+    sys.exit(print(head + ' verdict=VACUOUS: a side issued none') or 1)
+if own != ref:
+    n = next((i for i, (x, y) in enumerate(zip(own, ref)) if x != y), min(len(own), len(ref)))
+    said = ['%s of sector %d at VBLANK %d' % side[n] if n < len(side) else 'none' for side in (own, ref)]
+    sys.exit(print(head + f' verdict=FAIL: command {n} is {said[0]}, on the reference {said[1]}') or 1)
+print(head + ' the same')
+PY
+}
+
+# row_save_ref ROW GAME RECIPE: a save movie against the reference's recording along it. Prints the verdict line; returns 0, 1 or 64.
 row_save_ref() {
-    local ROW="$1" GAME="$2" RECIPE="$3" CLOCK="$4" SAVE_NAME SAVE_SECTORS
+    local ROW="$1" GAME="$2" RECIPE="$3" SAVE_NAME SAVE_SECTORS
     case "$GAME" in
         spyro-2) SAVE_NAME=BASCUS-94425SP2RR; SAVE_SECTORS=40 ;;
         spyro-3) SAVE_NAME=BASCUS-94467SPY3_1; SAVE_SECTORS=59 ;;
@@ -309,18 +293,17 @@ row_save_ref() {
     mkdir -p "$OUT"
     local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
     rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
-    local clock_env=()
-    [[ "$CLOCK" == 1 ]] && clock_env=(OPENPETE_ORACLE_CLOCK=1)
     # Every record is compared (keep going), so the run reaches the capture's
     # end and the card it leaves is the whole save.
     env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
-        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 "${clock_env[@]}" \
+        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
     (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
     (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
+    same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin" || return 1
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$ROW" "$GAME" "$SAVE_NAME" "$SAVE_SECTORS" <<'PY'
 import re, sys
 log, cw, card, ref_card, ref_cw, rc, row, game, save_name, save_sectors = sys.argv[1:11]
@@ -357,9 +340,9 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-# row_format_ref ROW RECIPE CLOCK: the Spyro 2 format movie against the fork's capture along it. Prints the verdict line; returns 0, 1 or 64.
+# row_format_ref ROW RECIPE: the Spyro 2 format movie against the reference's recording along it. Prints the verdict line; returns 0, 1 or 64.
 row_format_ref() {
-    local ROW="$1" RECIPE="$2" CLOCK="$3" GAME=spyro-2
+    local ROW="$1" RECIPE="$2" GAME=spyro-2
     pg_resolve "$GAME"
     [[ -x "$PG_BIN" && -f "$PG_DISC" ]] ||
         { echo "[card-boot] row=$ROW SKIP (binary or disc missing)"; return 64; }
@@ -369,29 +352,22 @@ row_format_ref() {
     CARD1_END="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$CARD1_END"' _ "$RECIPE")"
     [[ -n "$CARD1_FIXTURE" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: $RECIPE sets no CARD1_FIXTURE"; return 1; }
-    # The unformatted card both sides boot, written fresh each run by the
-    # recipe's card1_fixture_make.
-    rm -f "${CARD1_FIXTURE:?}"
-    mkdir -p "$(dirname "$CARD1_FIXTURE")"
-    bash -c 'source "$1" >/dev/null 2>&1; card1_fixture_make "$2"' _ "$RECIPE" "$CARD1_FIXTURE" ||
-        { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: $RECIPE card1_fixture_make could not write $CARD1_FIXTURE"; return 1; }
     local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
     mkdir -p "$OUT"
     local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
     rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
-    local clock_env=()
-    [[ "$CLOCK" == 1 ]] && clock_env=(OPENPETE_ORACLE_CLOCK=1)
     env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
-        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 "${clock_env[@]}" \
+        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
     (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
     (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
-    python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$ROW" "$GAME" "$CLOCK" <<'PY'
+    same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin" || return 1
+    python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$ROW" "$GAME" <<'PY'
 import re, sys
-log, cw, card, ref_card, ref_cw, rc, row, game, clock = sys.argv[1:10]
+log, cw, card, ref_card, ref_cw, rc, row, game = sys.argv[1:9]
 text = open(log, errors='replace').read()
 m = re.findall(r'psxtrace: summary: records=(\d+) frames_compared=\d+ .*hash_mismatches=(\d+)', text)
 records, mism = (int(m[-1][0]), int(m[-1][1])) if m else (0, -1)
@@ -402,28 +378,25 @@ a, b = open(card, 'rb').read(), open(ref_card, 'rb').read()
 diff = [i for i in range(min(len(a), len(b))) if a[i] != b[i]] + list(range(min(len(a), len(b)), max(len(a), len(b))))
 secs = sorted({i // 128 for i in diff})
 # Slot 1 card commands: openpete's C rows carry port 0 and command 2 (read)
-# or 4 (write); the fork's carry port 0 and the command byte (0x57 write).
+# or 4 (write); the reference's carry port 0 and the command byte (0x57 write).
 op = [r.split() for r in open(cw) if r[:2] == 'C ' and r.split()[3] == '0']
 ref = [r.split() for r in open(ref_cw) if r[:2] == 'C ' and r.split()[3] == '0']
 opw, refw = {int(r[5]) for r in op if r[4] == '4'}, {int(r[5]) for r in ref if r[4] == '57'}
 head = ('[card-boot] row=%s game=%s records=%d verifier=%s hard_failed=%d hash_mismatches=%d '
-        'first_differing=%s card_bytes_differ=%d card_sectors_differ=%s commands=%d/%d written=%d/%d'
+        'first_differing=%s card_bytes_differ=%d card_sectors_differ=%s written=%d/%d'
         % (row, game, records, verdict, hard, mism, div[0] if div else '-', len(diff),
-           ','.join(map(str, secs[:12])) or '-', len(op), len(ref), len(opw), len(refw)))
+           ','.join(map(str, secs[:12])) or '-', len(opw), len(refw)))
 vacuous = []
-if not op or not ref:
-    vacuous.append('a side issued no card command')
 if not opw or not refw:
     vacuous.append('a side wrote no sector')
-if clock == '1':
-    c = re.findall(r'psxtrace: clock: vblpos delivered=(\d+)', text)
-    g = re.findall(r'psxtrace: gte: records=\d+ .*?\bops_hashed=(\d+)', text)
-    deliv, ops = (int(c[-1]) if c else 0), (int(g[-1]) if g else 0)
-    head += ' vblpos_delivered=%d gte_ops=%d' % (deliv, ops)
-    if deliv == 0:
-        vacuous.append('no in-work VBLANK delivered')
-    if ops == 0:
-        vacuous.append('no GTE op hashed')
+c = re.findall(r'psxtrace: clock: vblpos delivered=(\d+)', text)
+g = re.findall(r'psxtrace: gte: records=\d+ .*?\bops_hashed=(\d+)', text)
+deliv, ops = (int(c[-1]) if c else 0), (int(g[-1]) if g else 0)
+head += ' vblpos_delivered=%d gte_ops=%d' % (deliv, ops)
+if deliv == 0:
+    vacuous.append('no in-work VBLANK delivered')
+if ops == 0:
+    vacuous.append('no GTE op hashed')
 head += ' oracle_exit=%s' % rc
 if vacuous:
     print(head + ' verdict=VACUOUS: ' + '; '.join(vacuous)); sys.exit(1)
@@ -433,7 +406,7 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-# row_full_save_ref ROW RECIPE: the Spyro 2 save movie on a full card against the fork's capture along it, under the clock row. Prints the verdict line; returns 0, 1 or 64.
+# row_full_save_ref ROW RECIPE: the Spyro 2 save movie on a full card against the reference's recording along it. Prints the verdict line; returns 0, 1 or 64.
 row_full_save_ref() {
     local ROW="$1" RECIPE="$2" GAME=spyro-2
     pg_resolve "$GAME"
@@ -445,24 +418,19 @@ row_full_save_ref() {
     CARD1_END="$(bash -c 'source "$1" >/dev/null 2>&1; echo "$CARD1_END"' _ "$RECIPE")"
     [[ -n "$CARD1_FIXTURE" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: $RECIPE sets no CARD1_FIXTURE"; return 1; }
-    # The full card both sides boot, regenerated from the blank fixture each run.
-    rm -f "${CARD1_FIXTURE:?}"
-    mkdir -p "$(dirname "$CARD1_FIXTURE")"
-    python3 tests/harness/make_full_card.py "$FIXTURE" "$CARD1_FIXTURE" 15 ||
-        { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: make_full_card.py could not write $CARD1_FIXTURE"; return 1; }
     local OUT="${PG_BUILD_DIR:-build/linux-release}/card-boot/$GAME"
     mkdir -p "$OUT"
     local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
     rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
     env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
         OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 \
-        OPENPETE_ORACLE_CLOCK=1 \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
     (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
     (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
+    same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin" || return 1
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_END" "$GOLDEN.cardwin" "$CARD1_FIXTURE" "$rc" "$ROW" "$GAME" <<'PY'
 import re, sys
 log, cw, card, ref_card, ref_cw, fixture, rc, row, game = sys.argv[1:10]
@@ -485,7 +453,7 @@ def save_frames(img):
     return sum(1 for n in range(1, 16)
                if img[n * 128 + 10:n * 128 + 30].split(b'\0')[0] == b'BASCUS-94425SP2RR')
 # Slot 1 card commands: openpete's C rows carry port 0 and command 2 (read)
-# or 4 (write); the fork's carry port 0 and the command byte (0x57 write).
+# or 4 (write); the reference's carry port 0 and the command byte (0x57 write).
 op = [r.split() for r in open(cw) if r[:2] == 'C ' and r.split()[3] == '0']
 ref = [r.split() for r in open(ref_cw) if r[:2] == 'C ' and r.split()[3] == '0']
 opw, refw = {int(r[5]) for r in op if r[4] == '4'}, {int(r[5]) for r in ref if r[4] == '57'}
@@ -494,15 +462,13 @@ g = re.findall(r'psxtrace: gte: records=\d+ .*?\bops_hashed=(\d+)', text)
 deliv, ops = (int(c[-1]) if c else 0), (int(g[-1]) if g else 0)
 ka, kb, sa, sb = kept(a), kept(b), save_frames(a), save_frames(b)
 head = ('[card-boot] row=%s game=%s records=%d verifier=%s hard_failed=%d hash_mismatches=%d '
-        'first_differing=%s card_bytes_differ=%d card_sectors_differ=%s commands=%d/%d '
+        'first_differing=%s card_bytes_differ=%d card_sectors_differ=%s '
         'written=%s/%s foreign_kept=%d/%d save_frames=%d/%d vblpos_delivered=%d gte_ops=%d oracle_exit=%s'
         % (row, game, records, verdict, hard, mism, div[0] if div else '-', len(diff),
-           ','.join(map(str, secs[:12])) or '-', len(op), len(ref),
+           ','.join(map(str, secs[:12])) or '-',
            ','.join(map(str, sorted(opw))) or '-', ','.join(map(str, sorted(refw))) or '-',
            ka, kb, sa, sb, deliv, ops, rc))
 vacuous = []
-if not op or not ref:
-    vacuous.append('a side issued no card command')
 if not opw or not refw:
     vacuous.append('a side wrote no sector')
 if deliv == 0:
@@ -519,9 +485,9 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-# row_load_ref ROW GAME RECIPE CLOCK: the load movie against the fork's capture along it. Prints the verdict line; returns 0, 1 or 64.
+# row_load_ref ROW GAME RECIPE: the load movie against the reference's recording along it. Prints the verdict line; returns 0, 1 or 64.
 row_load_ref() {
-    local ROW="$1" GAME="$2" RECIPE="$3" CLOCK="$4" SAVE_NAME
+    local ROW="$1" GAME="$2" RECIPE="$3" SAVE_NAME
     case "$GAME" in
         spyro-2) SAVE_NAME=BASCUS-94425SP2RR ;;
         spyro-3) SAVE_NAME=BASCUS-94467SPY3_1 ;;
@@ -538,16 +504,15 @@ row_load_ref() {
     mkdir -p "$OUT"
     local LOG="$OUT/$ROW.log" CW="$OUT/$ROW-card-window.txt" CARD="$OUT/$ROW-card1.mcr"
     rm -f "${OUT:?}/$ROW.log" "${OUT:?}/$ROW-card-window.txt" "${OUT:?}/$ROW-card1.mcr" "${OUT:?}/$ROW.out"
-    local clock_env=()
-    [[ "$CLOCK" == 1 ]] && clock_env=(OPENPETE_ORACLE_CLOCK=1)
     env OPENPETE_BIN="$PG_BIN" OPENPETE_CARD_WINDOW="$CW" OPENPETE_ORACLE_CARD_OUT="$CARD" \
-        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 "${clock_env[@]}" \
+        OPENPETE_ORACLE_LOG="$LOG" PSXTRACE_KEEP_GOING=1 \
         tests/harness/check_psx_oracle.sh --game "$GAME" --recipe "$RECIPE" > "$OUT/$ROW.out" 2>&1
     local rc=$?
     (( rc == 64 )) && { echo "[card-boot] row=$ROW SKIP (no capture and no reference build; see $OUT/$ROW.out)"; return 64; }
     (( rc == 0 )) || scripts/lib/oracle_call.sh --findings "$OUT/$ROW.out"
     [[ -f "$LOG" && -f "$CW" && -f "$CARD" && -f "$CARD1_FIXTURE" && -f "$CARD1_END" && -f "$GOLDEN.cardwin" ]] ||
         { echo "[card-boot] row=$ROW game=$GAME verdict=FAIL: missing log, card window or card (oracle exit $rc; $OUT/$ROW.out)"; return 1; }
+    same_commands "$ROW" "$GAME" "$CW" "$GOLDEN.cardwin" || return 1
     python3 - "$LOG" "$CW" "$CARD" "$CARD1_FIXTURE" "$CARD1_END" "$GOLDEN.cardwin" "$rc" "$GAME" "$SAVE_NAME" "$ROW" <<'PY'
 import re, sys
 log, cw, card, fixture, ref_card, ref_cw, rc, game, save_name, row = sys.argv[1:11]
@@ -608,7 +573,7 @@ for r in rows:
     elif r[0] == 'R' and calls and 'done' not in calls[-1]:
         calls[-1]['done'] = (int(r[4], 16), int(r[5]), int(r[6], 16))
 # The reference's reads of the save's sectors, split by openpete's call lengths.
-ref = [(int(r.split()[1]), int(r.split()[5])) for r in open(ref_cw)
+ref = [(int(r.split()[6]), int(r.split()[5])) for r in open(ref_cw)
        if r[:2] == 'C ' and r.split()[4] == '52' and int(r.split()[5]) in save_secs]
 pos, summ = 0, []
 for c in calls:
@@ -729,13 +694,10 @@ for row in "${ROWS[@]}"; do
     case "$row" in
         boot) row_boot; r=$? ;;
         save) row_save; r=$? ;;
-        save-ref) row_save_ref save-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/oracle-card-save.conf" 0; r=$? ;;
-        save-ref-clock) row_save_ref save-ref-clock spyro-2 games/spyro-2/oracle-card-save-clock.conf 1; r=$? ;;
-        format-ref) row_format_ref format-ref games/spyro-2/oracle-card-format.conf 0; r=$? ;;
-        format-ref-clock) row_format_ref format-ref-clock games/spyro-2/oracle-card-format-clock.conf 1; r=$? ;;
-        full-save-ref-clock) row_full_save_ref full-save-ref-clock games/spyro-2/oracle-card-full-save-clock.conf; r=$? ;;
-        load-ref) row_load_ref load-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/oracle-card-load.conf" 0; r=$? ;;
-        load-ref-clock) row_load_ref load-ref-clock spyro-2 games/spyro-2/oracle-card-load-clock.conf 1; r=$? ;;
+        save-ref) row_save_ref save-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/reference-ares/oracle-card-save.conf"; r=$? ;;
+        format-ref) row_format_ref format-ref games/spyro-2/reference-ares/oracle-card-format.conf; r=$? ;;
+        full-save-ref) row_full_save_ref full-save-ref games/spyro-2/reference-ares/oracle-card-full-save.conf; r=$? ;;
+        load-ref) row_load_ref load-ref "$SAVE_REF_GAME" "games/$SAVE_REF_GAME/reference-ares/oracle-card-load.conf"; r=$? ;;
         autosave) row_autosave; r=$? ;;
         *) echo "card-boot: unknown row $row" >&2; exit 64 ;;
     esac

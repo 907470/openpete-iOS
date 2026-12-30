@@ -557,8 +557,7 @@ delivery's VBLANK, address, ordinal and the return address the game held there;
 it is a stored number like the others, for a recording of `.vblpos` version 3 alone. The gate reports a run with no VBL delivered, no libspu call
 or no register access charged as VACUOUS (exit 3).
 `scripts/check_psx_oracle_all.sh` runs a `clock` row beside each game's
-`stock` row and one for every `oracle-*-clock.conf` and
-`oracle-cutscene-*.conf` recipe; the stock row's GTE events, VBL events and gameplay bursts
+`stock` row; the stock row's GTE events, VBL events and gameplay bursts
 ([Tolerated differences](#tolerated-differences)) measure the in-tick timing the
 shipped engine leaves unreplayed. The clock row has none of them against
 `ares`, and against `earlier` the ones its list explains. Under
@@ -694,8 +693,8 @@ empty, the card exported to `tests/golden/<game>/card-v6-blank.mcd`;
 `tests/harness/check_psx_oracle.sh --game <game> --recipe
 games/<game>/oracle-card.conf` runs openpete on a scratch copy of it. A
 recipe whose fixture is derived defines `card1_fixture_make DST`
-(`games/spyro-2/oracle-card-full-save-clock.conf`:
-`tests/harness/make_full_card.py` over the blank card), and the gate
+(`games/spyro-2/reference-ares/oracle-card-full-save.conf`:
+`tests/harness/make_full_card.py`), and the gate
 writes a missing fixture with it before a capture or a run. Without
 `--game`, `--out`, `--disc` and `--manifest` (or `OPENPETE_DISC`,
 `OPENPETE_REGIONS_MANIFEST`) name the inputs directly.
@@ -741,38 +740,19 @@ VBL; the script keeps the log, filtered of the per-breakpoint lines, as
 volume; 44100 Hz stereo s16) to `<out>.wav` through `OPENPETE_SPU_DUMP`
 and refuses an empty dump.
 
-`games/spyro-2/oracle-cutscene-intro.conf` captures the Spyro 2 intro
-cutscene into `tests/golden/spyro-2/psxtrace-cutscene-intro.bin`: the
-attract recipe's recorders, the consume-keyed movie
-`games/spyro-2/bk2/s2-cutscene-intro.bk2` on both sides (three Cross
-presses that start a new game, the reference one VBL early), the watched
-word 0x80068C50 (the speech ring's chunk index: -1 at the stream read
-issue, the chunk at the ring refill), `.spuq` `spuwrite` rows and the
-final-mix dump, over 1247 records (14 past the start of the load that
-follows the cutscene). The stock run diverges at record 215 in
-`main_bss_80068328`, after the load into the cutscene takes 272 VBLANKs
-inside work; the clock row
-(`OPENPETE_ORACLE_CLOCK=1`) matches every
-region over every record. Four regions hold one value over the 1247
-records, each with its reason in the recipe's `CONSTANT_REGION_REASON`
-(see [Checking the gate is not vacuous](#checking-the-gate-is-not-vacuous)),
-measured by a write census (`OPENPETE_WRITE_CENSUS`) on this run and on the
-attract demo: `main_data_8006012c` changes on the demo only at
-`D_80061AAC` (set by level 41's `func_level_41_8007E998`, reset by
-`func_8001AAA4` on the return to the title), `main_sdata_80066d38` only
-at `D_80066D40` (the attract-demo index), and `overlay_image_0` and
-`overlay_image_5` lie inside the `titlescreen_and_loading` image, which
-only the CdRead of a level's code to 0x8006D264 replaces, after the
-capture's last record. Every store the cutscene run makes into the four
-writes the bytes already there. The table runs the recipe as the
-`cutscene-intro-clock` row only; its stock row is OUT (`STOCK_ROW_OUT`):
-the record-215 divergence is a hard failure in a strict region, which no
-list of [tolerated differences](#tolerated-differences) expresses:
+`games/spyro-2/reference-ares/oracle-cutscene-intro.conf` is the Spyro 2 intro
+cutscene on `ares`: the attract demo's recorders, the movie
+`games/spyro-2/bk2/s2-cutscene-intro.bk2` on both sides (three Cross presses that
+start a new game), the watched word 0x80068C50 (the speech ring's chunk index:
+-1 at the stream read's issue, the chunk at the ring refill), `.spuq` `spuwrite`
+rows and the final mix, over 1247 records (14 past the start of the load that
+follows the cutscene). `tests/harness/check_cutscene_audio.sh` compares
+openpete's speech with that mix. The recipe says of each region that holds one
+value over the records why it does (see
+[Checking the gate is not vacuous](#checking-the-gate-is-not-vacuous)):
 
 ```sh
-scripts/capture_reference_trace.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
-OPENPETE_ORACLE_CLOCK=1 \
-  tests/harness/check_psx_oracle.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf
+tests/harness/check_psx_oracle.sh --game spyro-2 --recipe games/spyro-2/reference-ares/oracle-cutscene-intro.conf
 ```
 
 ### Live controller input
@@ -915,40 +895,28 @@ prints one table (game, row, verdict, records consumed, `gte` GTE
 events/mismatching records, `vbl` VBL events/VBL-delta mismatches, `gp_b`
 gameplay bursts, clock engagement, first divergence outside the neutral
 rows). The rows come from the recipe file names: `oracle.conf` gives
-`stock` and `clock`; `oracle-*-clock.conf` one clock row named by the
-recipe (`card-load-clock`); `oracle-cutscene-*.conf` a stock row and a
-clock row (`cutscene-intro`, `cutscene-intro-clock`);
-`oracle-card-with-save.conf` the stock row `card+save`; any other
-`oracle-*.conf` one stock row named by the recipe (`card-load`,
-`card-save`, `card-format`); `reference-NAME/oracle.conf` one clock row
+`stock` and `clock`; any other `oracle-*.conf` one stock row named by the
+recipe (`card`); `reference-NAME/oracle.conf` one clock row
 `NAME`, on the golden of that reference (`ares`), and
-`reference-NAME/oracle-ROW.conf` one clock row `NAME-ROW` (`ares-card-save`). A recipe setting `STOCK_ROW_OUT` to a reason
-has its stock row printed `OUT` with that reason and not run. The flags
+`reference-NAME/oracle-ROW.conf` one clock row `NAME-ROW` (`ares-card-save`). The flags
 after `--` reach the stock rows only. Exit 0 when every row ran and
 passed, 2 when any row fails, is VACUOUS, short or errors, or its golden,
 binary or disc is absent (under `OPENPETE_ORACLE_REQUIRE=0` an absence skips
-the row and the exit is 64, with the reasons repeated on stderr); OUT rows
-do not count. Below the table the script names the checks on the same goldens
+the row and the exit is 64, with the reasons repeated on stderr). Below the table the script names the checks on the same goldens
 that it does not run, the soak sessions among them, with their commands. The rows, with each row's openpete run time on a
 linux-release build:
 
 | Game | Rows | Records | Seconds per row |
 |---|---|---|---|
 | Spyro 1 | stock, clock, ares | 20000 | 165 |
-| Spyro 2 | stock, clock, card, card+save | 20000 | 195 |
-| Spyro 2 | cutscene-intro-clock | 1247 | 11 |
-| Spyro 2 | card-load, card-save | 320, 420 | 3, 5 |
-| Spyro 2 | card-load-clock, card-full-save-clock | 1300, 520 | 12, 6 |
-| Spyro 2 | card-save-clock, card-format, card-format-clock | 600, 500, 800 | SKIP until their goldens are captured |
-| Spyro 2 | cutscene-intro | - | OUT: diverges at record 215 (above) |
+| Spyro 2 | stock, clock, card | 20000 | 195 |
 | Spyro 2 | ares-card, ares-card-with-save | 20000 | 300 on a loaded machine |
 | Spyro 2 | ares-autumn-plains-random, ares-card-format, ares-card-full-save, ares-card-load, ares-card-save, ares-cutscene-intro | 1598, 800, 520, 1300, 600, 1247 | 8 to 25 on a loaded machine |
-| Spyro 3 | stock, clock, card, card+save | 20000 | 173 |
-| Spyro 3 | card-load, card-save | 1200, 1490 | 12, 13 |
+| Spyro 3 | stock, clock, card | 20000 | 173 |
 | Spyro 3 | ares-card, ares-card-with-save | 20000 | 240 on a loaded machine |
 | Spyro 3 | ares-card-load, ares-card-load-country-speedway, ares-card-load-molten-crater, ares-card-save | 1200, 2300, 2300, 1490 | 20 to 30 on a loaded machine |
 
-The whole table took 957 s with `OPENPETE_ORACLE_JOBS=2`. The music-routing bounds (`MODE_RT_CLEARED_MIN`,
+The music-routing bounds (`MODE_RT_CLEARED_MIN`,
 `READS_RT_CLEAR_MAX`) come from the recipe and apply to a run that reached
 the trace's end; a recipe lacking them fails with the measured values.
 Each golden holds 20000 records over the manifest's rows (Spyro 1: 54),

@@ -111,7 +111,7 @@ case "$PG_GAME" in
         XL_LEGS=(games/spyro-2/bk2/autumn-plains-skelos-badlands-portal-entry.bk2:rollback)
         HOLD=1500:40
         EDGE_LEGS=(games/spyro-2/bk2/shady-oasis-flame.bk2:1450:2
-                   games/spyro-2/bk2/s2-pause-save-pad-change.bk2:2110:2:card-v6-blank.mcd) ;;
+                   games/spyro-2/bk2/s2-pause-save-pad-change.bk2:2110:2:blank) ;;
     spyro-3)
         XL_LEGS=(games/spyro-3/bk2/sunrise-spring-sunny-villa-portal-entry.bk2:rollback)
         EDGE_LEGS=(games/spyro-3/bk2/crystal-islands-flame.bk2:1655:2) ;;
@@ -235,14 +235,14 @@ launch_card() { # $1 movie or -  $2 card value  $3 scratch card file name
             rm -f "${OUT:?}/$3" "${OUT:?}/$3.modset"
             head -c 131072 /dev/zero > "$OUT/$3"
             ROW_ARGS+=(--card1 "$OUT/$3" --no-card2) ;;
-        *)
-            local fx="tests/golden/$PG_GAME/$card"
-            [ -f "$fx" ] || { echo "  SKIP: no card fixture $fx"; return 64; }
+        blank)
+            # A formatted card without a save, written fresh.
             ROW_BASE=()
             for t in "${PG_RUN_ARGS[@]}"; do [ "$t" = --no-card ] || ROW_BASE+=("$t"); done
             rm -f "${OUT:?}/$3" "${OUT:?}/$3.modset"
-            cp "$fx" "$OUT/$3"
+            python3 tests/harness/make_full_card.py - "$OUT/$3" 0 || return 1
             ROW_ARGS+=(--card1 "$OUT/$3" --no-card2) ;;
+        *) echo "  FAIL: no card is called $card"; return 1 ;;
     esac
     return 0
 }
