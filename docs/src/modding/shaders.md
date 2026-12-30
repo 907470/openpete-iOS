@@ -80,6 +80,13 @@ refuses the shader, and the log line names
 the running SDK's hash for it, to be copied into the sidecar of a module
 built with that SDK.
 
+Ship a material for terrain with its source. Without it the ground keeps the
+game's own look unless the player runs with `--terrain-cache 0`: the engine
+compiles a module of its own from the source for the ground it retains
+([Declare a material in the manifest](#declare-a-material-in-the-manifest)
+names the two ways terrain is drawn). The log warns of such a material when it
+loads.
+
 A module is held to the contract file it was built against and to every
 file that one includes: `openpete_shader_api.glsl`,
 `openpete_psx_material.glsl` or `openpete_psx_decal.glsl`, each with its
@@ -204,11 +211,11 @@ and `material_register` refuses the same channel with one log line and
 `declarative-example` is a complete example: one manifest,
 asset files and one `.frag`.
 
-Terrain is drawn two ways: near and changing geometry is walked per
-present; the rest is retained in GPU buffers. The engine compiles a
-material's `.frag` once per path and gates both with the same occlusion
-verdicts, so one shader covers both, and a terrain material does not
-reduce the retained set.
+Terrain is drawn two ways: retained in GPU buffers, near and changing
+geometry included, or, with `--terrain-cache 0` and on a software renderer,
+walked per present. The engine compiles a material's `.frag` once per path
+and gates both with the same occlusion verdicts, so one shader covers both,
+and a terrain material does not reduce the retained set.
 
 ### Register a material from C
 
