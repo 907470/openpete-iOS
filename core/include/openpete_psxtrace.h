@@ -278,7 +278,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t);
  * "ratchet-stale"), the first hard failure, and the `verifier end:` line with the absorbed-transient,
  * gameplay-burst (per region) and neutral-burst counts.
  * @param t Trace opened by openpete_psxtrace_open(). */
-void openpete_psxtrace_finalize(openpete_psxtrace_t* t);
+void openpete_psxtrace_finalize(openpete_psxtrace_t* t) OP_REQUIRES(sim);
 
 /** @brief Log the run's comparison summary, then settle the trace compare.
  *
@@ -289,7 +289,7 @@ void openpete_psxtrace_finalize(openpete_psxtrace_t* t);
  * histograms with the schedule's charges; then runs
  * openpete_psxtrace_finalize, which logs the `verifier end:` line.
  * @param t Trace opened by openpete_psxtrace_open(). */
-void openpete_psxtrace_exit_report(openpete_psxtrace_t* t);
+void openpete_psxtrace_exit_report(openpete_psxtrace_t* t) OP_REQUIRES(sim);
 
 /** @brief Close the trace file and free the RAM payload buffer and the VBL stamp array.
  *
@@ -527,6 +527,17 @@ int  openpete_sched_wait_answer(int mode, uint32_t* target_out) OP_REQUIRES(sim)
  * @param vbls openpete's own length. */
 void openpete_sched_wait_own(int vbls) OP_REQUIRES(sim);
 
+/** @brief Hold the SPU samples play hands over up to a wait's return to the recorded clock at that wait.
+ *
+ * Called at each return the recording answered, under the clock replay, which
+ * runs the SPU on the recorded clock and so hides what play hands over. The
+ * VBLANK a wait returned in was taken between the wait's entry and its return,
+ * so the samples less that VBLANK's time lie between the samples less the one
+ * and less the other. Every wait gives such a span, and as the distance is one
+ * constant, all of them hold it.
+ * @param samples The sum of what play hands over since the start. */
+void openpete_sched_spu_own(uint64_t samples) OP_REQUIRES(sim);
+
 /** @brief Compare openpete's own VBL counter with the recorded answer that replaces it.
  *
  * The recorded side is the schedule's position as the game's counter, for a
@@ -625,7 +636,7 @@ int  openpete_sched_next_srand(uint32_t* seed_out);
  * @param value The watched word's value at the hit.
  * @param skip_to_rec Receives the reference record where its window ended.
  * @return 1 when a re-alignment is due, else 0. */
-int  openpete_sched_anchor_window(uint32_t record, uint32_t value, uint32_t* skip_to_rec);
+int  openpete_sched_anchor_window(uint32_t record, uint32_t value, uint32_t* skip_to_rec) OP_REQUIRES(sim);
 /** @brief Report whether openpete is inside a reference load window.
  *
  * The value is the one openpete_sched_anchor_window() last computed from
@@ -813,7 +824,7 @@ int  openpete_sched_failed(const char** reason);
  * trace end, queries, registrations, long frames, boot waits, load
  * windows, controller handler vblanks and CdSync polls.
  * Does nothing when the schedule is inactive. */
-void openpete_sched_summary(void);
+void openpete_sched_summary(void) OP_REQUIRES(sim);
 
 /* Clock replay. Under OPENPETE_PSXTRACE_CLOCK_REPLAY=1 with `<trace>.vblpos`
  * and `<trace>.spuq` beside the golden, the reference's in-work VBLANKs are

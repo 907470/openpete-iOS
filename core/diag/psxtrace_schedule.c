@@ -70,7 +70,7 @@ static uint32_t s_q_behind = 0;       /* query rows of the record behind the pos
 static uint64_t s_wait_tick = 0;      /* exact return clock of the waited row last consumed */
 static uint64_t s_query_tick = 0;     /* exact clock of the query row last answered from */
 static void clock_open(const char* trace);
-static void clock_skip_to(uint32_t rec);
+static void clock_skip_to(uint32_t rec) OP_REQUIRES(sim);
 static uint32_t vblpos_spin_end(uint32_t issue_vbl, uint32_t done_vbl, uint32_t cap);
 
 int openpete_sched_active(void) { return s_active; }
@@ -979,12 +979,27 @@ typedef struct {
 } sched_own_vsync_t;
 static sched_own_vsync_t s_own OP_GUARDED_BY(sim) = {{0, 0, 0, 0}, {{0, 0, 0, 0}, {0, 0, 0, 0}}, 0, 0, 0, 0};
 
+/* What the waits leave for the distance of openpete's own SPU samples to the
+ * recorded clock (openpete_sched_spu_own): the waits compared, those that lasted
+ * over no VBLANK and say nothing, the span all since the start or the last load
+ * window have in common, and the least width of the spans before. */
+typedef struct {
+    uint32_t compared, none;
+    int64_t  low, high, width;
+    uint64_t entry;   /* the entry clock of the wait answered last */
+    int      over;    /* whether a VBLANK was taken between its entry and its return */
+} sched_own_spu_t;
+#define OWN_SPU_FAR (INT64_MAX / 4)
+static sched_own_spu_t s_own_spu OP_GUARDED_BY(sim) = {0, 0, -OWN_SPU_FAR, OWN_SPU_FAR, OWN_SPU_FAR, 0, 0};
+
 /* A VBLANK of the reference, and how long after one a VSync(0) entered just
  * before it returns at most. The recorded ones, 620 in 286 recordings of two
  * references, returned 27,346 to 28,963 cycles after it; no other VSync(0) is
  * recorded over two VBLANKs. */
 #define SCHED_VBL_CYCLES   566107u
 #define SCHED_ENTRY_CYCLES 30000u
+/* The CPU cycles of one SPU sample. */
+#define SPU_SAMPLE_CYCLES  768u
 
 /** @brief Note one comparison.
  * @param own The count it belongs to.
@@ -1026,7 +1041,14 @@ static void own_owe(int query, int answered, uint32_t target) OP_REQUIRES(sim) {
 static void own_landed(void) OP_REQUIRES(sim) { s_own.charging >>= 1; }
 
 int openpete_sched_wait_answer(int mode, uint32_t* target_out) OP_REQUIRES(sim) {
+    const uint32_t before = s_vsync_consumed;
     const int answered = openpete_sched_next_vsync(mode, target_out);
+    s_own_spu.over = 0;
+    if (s_vsync_consumed != before) {   /* by a row, and not up to a stamp alone */
+        const sched_vsync_t* r = &s_vs[s_vs_next - 1u];
+        s_own_spu.entry = r->entry_tick;
+        s_own_spu.over = r->ret_vbl > r->entry_vbl;
+    }
     if (answered) own_owe(0, s_counter_k_set, *target_out);
     return answered;
 }
@@ -1035,6 +1057,25 @@ void openpete_sched_counter_own(int query, int32_t recorded, int32_t own) OP_REQ
     if (recorded < 0 || sched_cur_rec() == 0) return;
     if (s_own.count[0].compared + s_own.count[1].compared == 0) s_own.distance = own - recorded;
     own_note(&s_own.count[query != 0], own - recorded == s_own.distance);
+}
+
+void openpete_sched_spu_own(uint64_t samples) OP_REQUIRES(sim) {
+    if (!openpete_sched_clock_replay() || s_wait_tick == 0u || !s_counter_k_set || sched_cur_rec() == 0) return;
+    sched_own_spu_t* o = &s_own_spu;
+    if (!o->over) { o->none++; return; }
+    o->compared++;
+    const int64_t low = (int64_t)samples - (int64_t)(s_wait_tick / SPU_SAMPLE_CYCLES);
+    const int64_t high = (int64_t)samples - (int64_t)(o->entry / SPU_SAMPLE_CYCLES);
+    if (low > o->low) o->low = low;
+    if (high < o->high) o->high = high;
+}
+
+/** @brief The least width of a span the compared waits had in common; negative when some waits have none.
+ * @return The width in samples, 0 without a compared wait. */
+static int64_t own_spu_width(void) OP_REQUIRES(sim) {
+    const int64_t width = s_own_spu.high - s_own_spu.low;
+    const int64_t least = width < s_own_spu.width ? width : s_own_spu.width;
+    return s_own_spu.compared ? least : 0;
 }
 
 void openpete_sched_own_line(char* out, size_t size) {
@@ -1050,7 +1091,7 @@ void openpete_sched_own_line(char* out, size_t size) {
 }
 
 /* Leaving a window re-aligns the record index with the reference's window end. */
-int openpete_sched_anchor_window(uint32_t record, uint32_t value, uint32_t* skip_to_rec) {
+int openpete_sched_anchor_window(uint32_t record, uint32_t value, uint32_t* skip_to_rec) OP_REQUIRES(sim) {
     if (!s_active || s_failed) return 0;
     int a = (s_win && psyq_game_load_window_active) ? psyq_game_load_window_active(value) : 0;
     int was = s_in_load_known ? s_in_load : 0;
@@ -1762,9 +1803,13 @@ static void clock_open(const char* trace) {
                s_vp_n, vblpos_words(VP_LOAD)->rows, s_sq_n, s_sr_n, s_sr_unlinked);
 }
 
-/** @brief Skip the rows of the records a load window's end jumps over and re-seed the SPU clock.
+/** @brief Skip the rows of the records a load window's end jumps over, re-seed the SPU clock and compare openpete's own from there anew.
  * @param rec The reference record the window ended at. */
-static void clock_skip_to(uint32_t rec) {
+static void clock_skip_to(uint32_t rec) OP_REQUIRES(sim) {
+    s_own_spu.width = own_spu_width();   /* the VBLs the window's end skips are no part of either sum */
+    if (!s_own_spu.compared) s_own_spu.width = OWN_SPU_FAR;
+    s_own_spu.low = -OWN_SPU_FAR;
+    s_own_spu.high = OWN_SPU_FAR;
     s_clock_reseed = 1;
     while (s_vp && s_vp_next < s_vp_n && s_vp[s_vp_next].t_rec <= rec) { s_vp_next++; s_vp_skipped++; }
     while (s_sq && s_sq_next < s_sq_n && s_sq[s_sq_next].rec <= rec) s_sq_next++;
@@ -2061,8 +2106,10 @@ int openpete_sched_spureg(int kind, int unit, uint64_t* tick_out) {
 }
 
 /** @brief Log the clock replay's engagement counters, and the `.spuq` key-on rows before the SPU clock's seed. */
-static void clock_summary(void) {
+static void clock_summary(void) OP_REQUIRES(sim) {
     if (!s_clock) return;
+    OPL_INFO_F("psxtrace", "schedule: own SPU clock: %u waits compared and %u that lasted over no VBLANK; the distance to the recorded clock has %lld samples of room",
+               s_own_spu.compared, s_own_spu.none, (long long)own_spu_width());
     uint32_t keyons_before = 0;
     for (uint32_t i = 0; i < s_sq_n && s_sq[i].tick < s_clock_seed_tick; i++)
         keyons_before += (s_sq[i].kind == 0 && s_sq[i].a0 == 1u);
@@ -2112,7 +2159,7 @@ static void polls_total_summary(const sched_polls_t* p) {
                    p->what, p->answered, p->unmade, p->charged);
 }
 
-void openpete_sched_summary(void) {
+void openpete_sched_summary(void) OP_REQUIRES(sim) {
     if (!s_active) return;
     /* What the run left of the rows was not made either. */
     polls_end(&s_cs);

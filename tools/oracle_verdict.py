@@ -465,6 +465,9 @@ def check_own_vsync(run):
         return [fail(f"schedule: no whole line compares openpete's own waits and counter: {row or 'there is none'}")]
     waits, answered, longer, returns, returned, queries, queried, off, flying = map(int, m.groups())
     out = []
+    consumed = re.match(r"psxtrace: schedule: consumed (\d+)/", run.last(r"(psxtrace: schedule: consumed .*)"))
+    if not consumed or answered != int(consumed[1]):
+        out.append(fail(f"schedule: {answered} waits were answered by the line of openpete's own VSync, {consumed[1] if consumed else 'none'} by the schedule's"))
     if returned < answered - run.want["boot_waits"]:
         out.append(fail(f"schedule: {returned} wait returns are owed a comparison; {answered} waits were answered, {run.want['boot_waits']} of them in record 0"))
     if flying:
@@ -477,6 +480,32 @@ def check_own_vsync(run):
         elif compared != owed:
             out.append(fail(f"schedule: {compared} of openpete's own {kind} were compared, the recording answered {owed}"))
     return out + ([fail(row)] if longer or off else [])
+
+
+# The least room the recorded waits leave for the distance between the samples play hands the SPU and the recorded clock. The
+# VBLANK a wait returned in was taken after the wait's entry and no later than its return, and with the console's period the
+# samples up to that VBLANK less its time are one constant. So the constant lies between the samples less the return's time and
+# the samples less the entry's, for every wait: the spans have a point in common. The samples and both times are rounded down,
+# which can move either end by less than one, so that whole numbers can miss each other by one.
+SPU_ROOM = -1
+OWN_SPU = re.compile(r"schedule: own SPU clock: (\d+) waits compared and (\d+) that lasted over no VBLANK; "
+                     r"the distance to the recorded clock has (-?\d+) samples of room")
+
+
+def check_own_spu_clock(run):
+    """What play hands the SPU at each VBLANK, which the recorded clock stands in for, keeps step with that clock from wait to wait."""
+    row = run.last(r"psxtrace: (schedule: own SPU clock: .*)")
+    m = OWN_SPU.fullmatch(row)
+    if not m:
+        return [fail(f"schedule: no whole line compares openpete's own SPU clock: {row or 'there is none'}")]
+    run.note(row)
+    compared, none, room = map(int, m.groups())
+    if not compared:
+        return [vacuous("schedule: openpete's own SPU clock was compared at no wait")]
+    vsync = OWN_VSYNC.fullmatch(run.last(r"psxtrace: (schedule: own VSync: .*)"))
+    if not vsync or compared + none != int(vsync[4]):
+        return [fail(f"schedule: openpete's own SPU clock was looked at in {compared + none} waits, its counter in {vsync[4] if vsync else 'none'}")]
+    return [fail(row)] if room < SPU_ROOM else []
 
 
 def replay_findings(run):
@@ -937,6 +966,7 @@ CHECKS = (
     ("load-windows", lambda want, complete: want["load_windows"], check_load_windows),
     ("schedule", lambda want, complete: want["schedule"] and complete, check_schedule),
     ("own-vsync", lambda want, complete: want["schedule"], check_own_vsync),
+    ("own-spu-clock", lambda want, complete: want["clock"], check_own_spu_clock),
     ("level-memory", lambda want, complete: want["memory"], check_level_memory),
     ("regions", lambda want, complete: complete, check_regions),
     ("music", lambda want, complete: True, check_music),

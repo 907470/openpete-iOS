@@ -264,6 +264,12 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:mod_hostctl_save_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the host-control unit test stands in for the host loop's drain thread */ \
     ROW("c:psxtrace_schedule_test.c@F@run_card_abort", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which asks where the reference gave a card transfer up */ \
     ROW("c:psxtrace_schedule_test.c@F@run_own_vsync", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, whose waits are compared */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_case", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_cdsync_own", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_cdsync_owed", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_read_slip", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_vblpos_store", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_vblpos_missed", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
     ROW("c:psxtrace_schedule_test.c@F@run_spu_transfer_case", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which polls the SPU transfer */ \
     ROW("c:cdrom_replay_test.c@F@run_streams", "direct:", "sim") /* thread-roles: the drive replay's unit test stands in for the sim thread, which starts the streams */ \
     ROW("c:runahead_arm_test.c@F@run_cases", "direct:", "sim") /* thread-roles: the runahead arming's unit test stands in for the sim thread, whose loop arms it */ \

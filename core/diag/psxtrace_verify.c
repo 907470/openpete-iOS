@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include <SDL3/SDL.h>
+#include "openpete_thread_roles.h"   /* OP_REQUIRES */
 extern SDL_AtomicInt openpete_vbl;
 extern SDL_AtomicInt openpete_vbl_device;
 
@@ -1201,7 +1202,7 @@ static void ratchet_finalize(openpete_psxtrace_t* t, int eof_reached) {
     t->hard_fail_reason = "ratchet-stale";
 }
 
-void openpete_psxtrace_finalize(openpete_psxtrace_t* t) {
+void openpete_psxtrace_finalize(openpete_psxtrace_t* t) OP_REQUIRES(sim) {
     /* A transient burst still open when the WHOLE trace was consumed never
      * re-converged -> hard fail. But if the run was cut short (frame-limit,
      * crash, fast smoke) before the trace's end, an open burst is merely
@@ -1356,7 +1357,7 @@ static void report_vbl_deltas(const openpete_psxtrace_t* t) {
                    t->records_uncompared, t->records_skipped);
 }
 
-void openpete_psxtrace_exit_report(openpete_psxtrace_t* t) {
+void openpete_psxtrace_exit_report(openpete_psxtrace_t* t) OP_REQUIRES(sim) {
     OPL_INFO_F("psxtrace",
                "summary: records=%u frames_compared=%llu not_compared=%u skipped=%u "
                "hash_mismatches=%llu first_div_frame=%u "

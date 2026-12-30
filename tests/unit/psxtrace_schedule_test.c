@@ -106,6 +106,7 @@ static void cleanup(const char* path) {
  * @param past_end 1 for the past-end case, 0 for the inside case.
  * @return 0 when every check passed, else 1. */
 static int run_case(int past_end) {
+    OP_ROLE_BIND(sim);
     const char* trace = past_end ? "psxtrace_schedule_test.past-end" : "psxtrace_schedule_test.inside";
     cleanup(trace);
     static const uint32_t stamps[2] = { 10, 20 };
@@ -360,6 +361,7 @@ static int run_sync_spin(void) {
  * @param other Nonzero to give one differing poll another own answer, which moves the digest and not the count.
  * @return 0 when every check passed, else 1. */
 static int run_cdsync_own(int other) {
+    OP_ROLE_BIND(sim);
     const char* trace = "psxtrace_schedule_test.cdsync-own";
     static const uint32_t stamps[2] = { 10, 20 };
     cleanup(trace);
@@ -391,6 +393,7 @@ static int run_cdsync_own(int other) {
  * PASS_REGULAR_EXPRESSION.
  * @return 0 when every check passed, else 1. */
 static int run_cdsync_owed(void) {
+    OP_ROLE_BIND(sim);
     const char* trace = "psxtrace_schedule_test.cdsync-owed";
     static const uint32_t stamps[3] = { 10, 20, 30 };
     int32_t ret = -1; uint32_t vbl = 0;
@@ -462,6 +465,7 @@ static int run_read_polled(void) {
  * @param name read-slip-explained, read-slip-behind, read-slip-ahead or read-slip-boot.
  * @return 0 when every check passed, else 1. */
 static int run_read_slip(const char* name) {
+    OP_ROLE_BIND(sim);
     const char* trace = "psxtrace_schedule_test.read-slip";
     static const uint32_t stamps[2] = { 10, 30 };
     const int explained = strcmp(name, "read-slip-explained") == 0, ahead = strcmp(name, "read-slip-ahead") == 0;
@@ -709,6 +713,7 @@ static int run_spu_transfer_case(const char* name) {
  * @param old 1 for the recording without the column.
  * @return 0 when every check passed, else 1. */
 static int run_vblpos_store(int old) {
+    OP_ROLE_BIND(sim);
     const char* trace = old ? "psxtrace_schedule_test.vblpos-store-old" : "psxtrace_schedule_test.vblpos-store";
     cleanup(trace);
     open_clock_read(trace, old ? 2 : 3, old ? "0 1 15 irq 0x80000000 - 0 0x80002000 1 1 1500 0x8006E484 2 1600\n"
@@ -804,6 +809,7 @@ static int run_vblpos_covered(void) {
  * The summary's line is checked by the test's caller.
  * @return 0 when every check passed, else 1. */
 static int run_vblpos_missed(void) {
+    OP_ROLE_BIND(sim);
     const char* trace = "psxtrace_schedule_test.vblpos-missed";
     cleanup(trace);
     static const uint32_t stamps[3] = { 10, 21, 30 };

@@ -24,6 +24,7 @@ CLOCK = (CLOCK_LOADED + "psxtrace: clock: vblpos delivered=11 covered=2 late=1 s
          " spuq charged=22 unmatched=1 unmade=0 of 22; key-on rows before the SPU clock's seed=0 (seed tick 1);"
          " spureg charged=33 of 33; vblpos read rows=0 loads counted=0 delivered=0\n"
          "psxtrace: clock: late rows whose target the reference had entered before the wait: 0 of 1\n"
+         "psxtrace: schedule: own SPU clock: 7 waits compared and 1 that lasted over no VBLANK; the distance to the recorded clock has -1 samples of room\n"
          "psxtrace: schedule: memory: @n@ records compared, 0 differ (first 0, last 0)\n")
 GUARD = "subtick-view: RAM guard: armed_presents=37 armed_windows=37 hits=0\n"
 FILLED = "sector-filled: windows=4 engaged=2 walks=90 notree=30 ticks=60 computes=5\n"
@@ -322,6 +323,10 @@ SPOILS = {
     "own-wait-not-compared": ("stock", "own-vsync", sub("9 of 9 waits compared", "8 of 9 waits compared")),
     "own-return-not-compared": ("stock", "own-vsync", sub("8 of 8 returns", "7 of 8 returns")),
     "own-query-not-compared": ("stock", "own-vsync", sub("13 of 13 queries", "12 of 13 queries")),
+    "own-spu-off": ("clock", "own-spu-clock", sub("has -1 samples", "has -2 samples")),
+    "own-spu-never-compared": ("clock", "own-spu-clock", sub("7 waits compared and 1 ", "0 waits compared and 8 ")),
+    "own-spu-not-at-each-wait": ("clock", "own-spu-clock", sub("7 waits compared and 1 ", "6 waits compared and 1 ")),
+    "own-spu-says-nothing": ("clock", "own-spu-clock", drop("own SPU clock")),
     "own-vsync-cut": ("stock", "own-vsync", sub(r"0 off the first one's distance \(first in record 0\)", "0 off ")),
     "own-vsync-joined": ("stock", "own-vsync", sub(r"(psxtrace: schedule: own VSync: .*) 0 off( the first.*)", r"\1 1 off\2\1 0 off\2")),
     "polls-one-more-unmade": ("stock", "replay", sub("reference, 6 of", "reference, 7 of")),

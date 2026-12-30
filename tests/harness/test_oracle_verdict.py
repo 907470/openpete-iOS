@@ -207,7 +207,7 @@ class Verdicts(unittest.TestCase):
     def test_replay_of_a_short_run(self):
         """A short run says every line: what was loaded with the stored numbers, the end with its own."""
         want, log = oracle_fake.healthy(reached=21)
-        self.assertEqual(ov.judge(want, log.replace("consumed 9/9", "consumed 4/9"))["verdict"], "TRUNCATED")
+        self.assertEqual(ov.judge(want, log.replace("consumed 9/9", "consumed 4/9").replace("9 of 9 waits compared", "4 of 4 waits compared"))["verdict"], "TRUNCATED")
         for a, b in (("12 commands", "11 commands"), ("schedule: 5 game reads", "schedule: 4 game reads")):
             self.assertEqual(ov.judge(want, log.replace(a, b))["verdict"], "FAIL")
         for name in ("no-schedule-line", "sidecar-not-loaded", "controller-says-nothing", "replay-line-twice"):
@@ -445,6 +445,21 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(ov.judge(want, log.replace("13 of 13 queries", "1 of 1 queries"))["findings"], [])
         want["schedule"] = False
         self.assertNotIn("own-vsync", ov.judge(want, log)["owed"])
+
+    def test_own_spu_clock_never_compared(self):
+        """A run that compared openpete's own SPU clock nowhere is empty, not wrong."""
+        want, log = oracle_fake.healthy("clock")
+        result = ov.judge(want, log.replace("7 waits compared and 1 ", "0 waits compared and 8 "))
+        self.assertEqual((result["verdict"], [f["check"] for f in result["findings"]]), ("VACUOUS", ["own-spu-clock"]))
+
+    def test_own_counts_reduced_together(self):
+        """The lines of openpete's own VSync and SPU clock cannot vouch for each other: the schedule's own line counts the waits."""
+        want, log = oracle_fake.healthy("clock")
+        want["boot_waits"] = 0
+        for old, new in (("9 of 9 waits compared", "1 of 1 waits compared"), ("8 of 8 returns", "1 of 1 returns"), ("7 waits compared and 1 ", "1 waits compared and 0 ")):
+            self.assertEqual(log.count(old), 1)
+            log = log.replace(old, new)
+        self.assertEqual([f["check"] for f in ov.judge(want, log)["findings"]], ["own-vsync"])
 
     def test_paths_with_a_space(self):
         """The file a line was read from is no part of its name or its numbers, whatever the file is called."""

@@ -39,12 +39,14 @@ QUERY, RETURN = "    openpete_sched_counter_own(1, sc, own);\n", "        if (an
 EARLY, ONCE = "        if (openpete_sched_current_record() < 100u)\n", "        static int s_left = 0;\n        if (openpete_sched_current_record() != 2000u || s_left++)\n"
 DISPATCH = "core/psx/dispatch.c"
 STORE, MARK = "word_gate(1, addr); rg_stores()->write_%s(addr, value);", "    s_cd_at_anchor = 1;\n    sched_charge_late(cpu);\n"
-GUEST = "run_as(0, s_recomp_module->dispatch, cpu, addr)"
 PORT = "    if (s_gate_depth || s_port_code) return;\n"
+PERIOD, HANDED = "    const uint64_t acc = s_spu_clk_frac + (uint64_t)wait * 527722650u;\n", "    return (int)(acc / 715909u);\n"
+GUEST = "run_as(0, s_recomp_module->dispatch, cpu, addr)"
 # The rows: the gate's arguments, and its exit code for a program without a fault.
 DEMO = (("--game", "spyro-1", "--truncate", "8000"), 4)
 SAVE, LOAD = ((("--game", "spyro-3", "--recipe", f"games/spyro-3/reference-ares/oracle-card-{name}.conf"), 0) for name in ("save", "load"))
 RANDOM = (("--game", "spyro-2", "--recipe", "games/spyro-2/reference-ares/oracle-autumn-plains-random.conf", "--truncate", "2100"), 4)
+PLAYED = (RANDOM[0][:4], 0)
 # What a run that stops at a difference shows beside it.
 STOPS = ["complaints", "exit", "records", "replay", "verifier"]
 # name, row, file, the texts changed and what each becomes, the checks that have to notice.
@@ -53,6 +55,11 @@ MUTANTS = (
     ("no comparison at a wait's return", DEMO, THUNKS, {RETURN: ""}, ["own-vsync"]),
     ("no comparison of the counter from record 100 on", DEMO, THUNKS, {QUERY: EARLY + QUERY, RETURN: EARLY + RETURN}, ["own-vsync"]),
     ("one query never compared though the run goes on", DEMO, THUNKS, {QUERY: ONCE + QUERY}, ["own-vsync"]),
+    # One share of the period in 10,000 is some 270 samples over that recording.
+    *((f"the SPU's own period is {name}", PLAYED, THUNKS, {PERIOD: PERIOD.replace("527722650", str(period))}, ["own-spu-clock"])
+      for name, period in (("1.5 % short", 519806810), ("0.1 % short", 527194927), ("0.01 % short", 527669878), ("0.01 % long", 527775422))),
+    ("play hands the SPU 735 samples a VBLANK", PLAYED, THUNKS, {HANDED: "    return 735;\n"}, ["own-spu-clock"]),
+    ("the SPU gets no samples at one VBLANK", PLAYED, THUNKS, {HANDED: "    static int s_n = 0;\n    return ++s_n == 3000 ? 0 : (int)(acc / 715909u);\n"}, ["own-spu-clock"]),
     ("a guest body an arm calls counts as the port's", RANDOM, DISPATCH, {GUEST: GUEST.replace("run_as(0", "run_as(1")}, sorted([*STOPS, "tolerated"])),
     ("the port calls guest bodies past the mark", RANDOM, DISPATCH, {"s_recomp_handed.dispatch = guest_body;": "s_recomp_handed.dispatch = m->dispatch;"},
      sorted([*STOPS, "tolerated"])),

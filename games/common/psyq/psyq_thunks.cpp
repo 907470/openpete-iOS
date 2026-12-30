@@ -643,6 +643,7 @@ static uint32_t s_pad_buf0 = 0;          /* the first port's pad buffer (PadInit
 static int      s_spu_clk_seeded OP_GUARDED_BY(sim) = 0;
 static uint64_t s_spu_clk OP_GUARDED_BY(sim) = 0;          /* reference SPU samples charged to */
 static uint64_t s_spu_clk_frac OP_GUARDED_BY(sim) = 0;     /* remainder of the samples per VBL, in 1/715909 samples */
+static uint64_t s_spu_own OP_GUARDED_BY(sim) = 0;          /* samples play hands the SPU at every VBL run, handed over or not */
 static uint64_t s_spu_clk_charges OP_GUARDED_BY(sim) = 0, s_spu_clk_samples OP_GUARDED_BY(sim) = 0;
 
 /** @brief Charge the SPU envelope to the reference clock tick: the samples from the SPU clock to tick / 768.
@@ -679,15 +680,14 @@ static void spu_clock_charge(uint64_t tick) OP_REQUIRES(sim) {
     s_spu_clk = s;
 }
 
-/** @brief The SPU samples `wait` VBLs charge: the hardware's period until the SPU clock is seeded, then none outside a load window and the same period inside one.
+/** @brief The SPU samples `wait` VBLs last: the hardware's period.
  *
  * The period is 897487.5 GPU clocks per VBLANK (3412.5 clocks by 263
  * lines) at 33868800/53693175 CPU cycles per GPU clock, over 768 cycles per
  * sample: 527722650/715909 samples (737.136), carried as a remainder.
  * @param wait VBLs being run.
- * @return Samples to charge. */
+ * @return The samples. */
 static int spu_vbl_samples(int wait) OP_REQUIRES(sim) {
-    if (s_spu_clk_seeded && !openpete_sched_in_load()) return 0;
     const uint64_t acc = s_spu_clk_frac + (uint64_t)wait * 527722650u;
     s_spu_clk_frac = acc % 715909u;
     return (int)(acc / 715909u);
@@ -710,7 +710,8 @@ static openpete_park_site_t s_wait_site = {0u, 0u};
  *
  * Advances the device VBL count first, so the drive head reads the VBLANK
  * being run. Under the oracle's seeded clock replay the reference's clock
- * charges the SPU instead (spu_vbl_samples). */
+ * charges the SPU instead, outside a load window; what play would hand over is
+ * summed there and compared with that clock (openpete_sched_spu_own). */
 static void vbl_device_head(void) OP_REQUIRES(sim) {
     SDL_AddAtomicInt(&openpete_vbl_device, 1);
     openpete_vbl_leaf_begin();
@@ -719,7 +720,9 @@ static void vbl_device_head(void) OP_REQUIRES(sim) {
      * same clock, with or without an audio device, after the XA decoder
      * has delivered the sectors the drive head reads in it. */
     psyq_cd_stream_pump(1);
-    PsyX_SPUAL_TickEnvelope(spu_vbl_samples(1));
+    const int samples = spu_vbl_samples(1);
+    s_spu_own += (uint64_t)samples;
+    PsyX_SPUAL_TickEnvelope(s_spu_clk_seeded && !openpete_sched_in_load() ? 0 : samples);
     audio_dump_drain();
     openpete_vbl_leaf_end("head");
 }
@@ -1315,6 +1318,7 @@ void psyq_VSync(CPUState* cpu) OP_REQUIRES(sim) {
         (void)openpete_sched_vblpos_late(sched_target);
         sched_charge_to(cpu, sched_target, "VSync", VBL_SRC_VSYNC, 1);
         spu_clock_charge(openpete_sched_wait_tick());
+        openpete_sched_spu_own(s_spu_own);
     } else {
         /* One VBL body per waited VBL. Past the schedule's rows (the
          * trace's end) each advances the position, so the game-visible

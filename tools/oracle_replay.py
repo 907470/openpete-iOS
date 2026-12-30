@@ -33,8 +33,8 @@ HEADER = """# How a green run replays each golden: every number openpete prints 
 """
 # The lines that depend on the golden and on nothing a renderer change moves.
 # A `gte row:` or `vbl row:` belongs to the list of tolerated differences.
-# What openpete's own VSync did is no stored number: the judge holds it to the recording (check_own_vsync).
-LINE = re.compile(r"((?:psxtrace: +(?!schedule: own VSync: )(?:schedule|clock replay|clock|loop|card|vbl deltas|gte|anchor armed): "
+# What openpete's own VSync and SPU clock did is no stored number: the judge holds it to the recording (check_own_vsync, check_own_spu_clock).
+LINE = re.compile(r"((?:psxtrace: +(?!schedule: own (?:VSync|SPU clock): )(?:schedule|clock replay|clock|loop|card|vbl deltas|gte|anchor armed): "
                   r"|cdrom: controller|delivery: (?:held: |D=)|input-log: slot-0 staging: ).*)$", re.M)
 # A srand call whose own argument was not the reference's seed, which replaced it.
 SEED = re.compile(r"(thunks: schedule: srand\(.*)$", re.M)

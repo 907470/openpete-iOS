@@ -662,7 +662,8 @@ tests/harness/check_psx_oracle.sh --recipe games/spyro-1/reference-ares/oracle.c
 
 `capture_golden.sh` writes into a scratch directory and moves the golden into
 place when it is complete, one capture into a folder at a time. It never replaces one: `--out` names a file in a new
-folder for another capture. No manifest is written, and the golden is not kept, over a console image
+folder for another capture. A recording does not depend on the machine:
+two sessions recorded on two machines with other processors and systems were equal in all 40 files. No manifest is written, and the golden is not kept, over a console image
 other than SCPH-1001's (its SHA-256 stands in `golden_manifest.py`; `OPENPETE_BIOS_SHA256` names another), a
 sidecar of another build, a recipe that names one of the recorder's own options (`--disc`, `--bios`), or a movie
 the game did not read once for every record; one read more is taken after the last record alone. A card a recipe can make (`card1_fixture_make`) is made when it is
@@ -1476,6 +1477,20 @@ count. A single wait or answer
 that differs fails the row, also in a short run and in one that stops; the line
 is no stored number. What this does not see stands in the table of
 [what a replayed run does not show](#what-a-replayed-run-does-not-show).
+
+The clock row runs the SPU on the recorded clock, so openpete's own SPU clock, the one
+that plays, is compared beside it (`schedule: own SPU clock`). The function that charges
+the samples of a VBLANK in play counts them at every VBLANK of the replay too. At each
+wait's return that sum is held against the recorded clock divided by 768 cycles, the
+length of a sample. The VBLANK a wait returned in was taken between the wait's entry and
+its return, both of which `.vsync` holds, so the distance between the sum and that VBLANK's
+time lies between two numbers the wait gives. It is one constant, so all waits have to leave
+room for a common value; whole numbers can miss each other by one through rounding, and less
+than that fails. In 451 recordings of the three games the room is 1 to 36 samples. A VBLANK
+of samples lost in the middle takes away 737; the least sharp of the recordings shows a loss
+from 293 on, the attract demos from 4 to 36 on. A wait over no VBLANK says nothing and is
+counted apart. The two kinds together are as many as the returns the `VSync` counter was
+compared at; a run that compared no wait is VACUOUS.
 
 The drive's position, status and responses have no such count.
 `cdrom: controller streams` counts the CdlReadS whose first sector was compared
