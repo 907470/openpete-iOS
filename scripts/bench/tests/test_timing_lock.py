@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BENCH = os.path.dirname(HERE)
@@ -700,18 +701,38 @@ class LaunchHoldTest(unittest.TestCase):
         open(self.f("late.end"), "w").close()
         _wait_for(self.f("w.got"))
 
+    def test_one_that_only_asks_is_no_holder(self):
+        """state() takes the lock for an instant to see whether it is free. Seen as a holder, the asker would be an ancestor that
+        holds the window shut, which ends a timing job, or a launch that a resting one waits out."""
+        fh = timing_lock.flock_hold
+        readings = [[7, 8], [8], [8, 9]]
+        with mock.patch.object(fh, "_locks_now", lambda *a: readings.pop(0)):
+            self.assertEqual(fh.lockers(__file__, "READ"), [8])
+        self.assertEqual(readings, [])
+
     def test_rest_lasts_as_long_as_the_bar(self):
+        """A job that rests bars again once its rest was as long as its bar and the launches it waited out have ended, neither
+        sooner nor only at the longest rest. A bar can pass unseen on a busy machine: the next rest then names other launches."""
+        bar = 2.5
         self.launch("long")
         _wait_for(self.f("long.up"))
-        self.job("w", bar=2.5, rest=60.0)
+        self.job("w", bar=bar, rest=60.0)
         self.until("the job bars", lambda: timing_lock.state()["wanted"])
         self.launch("late")
+        asked = [0.0, 0.0]      # when the state was read last, and the time before: the rest began between the two
+
+        def resting():
+            asked[:] = asked[1], time.monotonic()
+            return timing_lock.state()["resting"]
+        first = self.until("the job rests", resting)["waits_out"]
         _wait_for(self.f("late.up"))
         open(self.f("long.end"), "w").close()
-        self.until("the long launch let go", lambda: [r["label"] for r in timing_lock.launches()] == ["late"])
-        time.sleep(0.3)
-        self.assertIsNone(timing_lock.state()["wanted"], "the job bars again right after it let launches start")
-        self.until("the job bars again", lambda: timing_lock.state()["wanted"])
+
+        def barred_again():
+            st = timing_lock.state()
+            return st["wanted"] or (st["resting"] and st["resting"]["waits_out"] != first)
+        self.until("the job bars again", barred_again)
+        self.assertGreaterEqual(time.monotonic() - asked[0], bar, "the job bars again right after it let launches start")
 
     def test_job_bars_again_for_a_launch_that_never_ends(self):
         self.launch("long")
