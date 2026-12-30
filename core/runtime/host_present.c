@@ -643,6 +643,7 @@ static void inline_canonical_render(const host_session_t* S, const host_iter_t* 
  * One unsuffixed PNG of the offscreen the present blitted, so it carries the
  * sub-tick scene, mods, postfx and overlays as presented, rather than the
  * reference-aligned recompose the --screenshot-on-frame variants need.
+ * A paused run has no canonical present, so its repaint calls this too.
  * Native display only. While the present thread holds the display, the
  * request goes to it (openpete_png_request): it copies its next presented
  * image in that present's own submission and
@@ -976,7 +977,7 @@ static void disc_wait_repaint(const host_session_t* S, const host_iter_t* it) OP
     openpete_native_render_frame((uint64_t)(op_now() / 1000));
 }
 
-/** @brief Fill the display between canonical presents: the eager disengage check, then eager production or the inline intermediate present, then the paused repaint.
+/** @brief Fill the display between canonical presents: the eager disengage check, then eager production or the inline intermediate present, then the paused repaint and the screenshots asked for in the pause.
  *
  * The present deadline is the next sim deadline the pacer will step to (on
  * a sim_due iteration the tail has not advanced it yet). Under eager, a
@@ -1013,6 +1014,7 @@ static void present_between(host_session_t* S, const host_iter_t* it) OP_REQUIRE
     if (S->paused && !S->step_one && !it->did_present) {
         paused_reextract(S, native_re);
         host_paused_repaint(S->opts);
+        present_player_screenshot();
         host_trace_present(HT_P_PAUSED_REPAINT);
     } else {
         disc_wait_repaint(S, it);

@@ -115,6 +115,8 @@ static void bundle_reap(int wait) OP_REQUIRES(sim)
     SDL_WaitThread(s_bp.thr, NULL);
     s_bp.thr = NULL;
     s_bp.job = NULL;
+    /* No present took the screenshot before the worker stopped waiting. */
+    if (s_bp.shot_job == j) s_bp.shot_job = NULL;
     if (j->rc == 0) {
         s_bp.written++;
         OPL_INFO_F("bugreport", "wrote %s: %zu member(s), %llu bytes, %llu redaction(s), "

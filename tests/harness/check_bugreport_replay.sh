@@ -31,6 +31,12 @@
 #           --screenshot-overlays 1 --record-fps-overlay 1 --no-record-audio
 #           (dropped with the outputs they modify); a native screenshot at
 #           feed key 890
+#   pause   as plain, under --renderer vk, paused at feed key 880
+#           (OPENPETE_PAUSE_AT_VBL) for 1000000 paused iterations (headless
+#           ones do not sleep), longer than the 2 s the worker waits for its
+#           image; the press is the bug_report row at the fifth of them
+#           (OPENPETE_LIVE_SWITCH), with no other press; a native screenshot
+#           at feed key 890, whose request keeps the native renderer live
 # and nineteen replays and one refused launch:
 #   skip         the skip bundle as written
 #   skip-late    the skip bundle with its manifest's anchor seq set to 2:
@@ -87,7 +93,10 @@
 # info` over the knobs bundle; the replay's `knob` and `knobs:` lines; the
 # decoded pixels of the screenshots at feed key 4390.
 #
-# Pass criterion: skip IDENTICAL with the launch flags kept and the skip
+# Pass criterion: the pause recording's bundle holds screen.png and a
+# manifest whose answers are done for the screen and the display, and its
+# press came between the pause and the resume, 3 s or more before the resume
+# (else VACUOUS); skip IDENTICAL with the launch flags kept and the skip
 # induced in the replay; mods IDENTICAL; mods-held DIVERGED on
 # game-extra:modsave; skip-late DIVERGED with the launch flags dropped and
 # no induction; plain IDENTICAL with no launch line; env IDENTICAL with an
@@ -125,7 +134,7 @@
 #                      knobs=<applied>|VACUOUS knobs-off=<verdict>/<capture> knobs-old=..
 #                      vk-noshot=<verdict>/<rows> display=<verdict>/<rows> native-only=<verdict>/<rows>
 #                      hang=<verdict>/<matched>/<rows> hang-fixed=.. skip-hang=.. charge=.. og=.. env-dropped=ok|FAIL
-#                      no-disc=<exit> verdict=PASS|FAIL
+#                      no-disc=<exit> pause=<screen>/<display> verdict=PASS|FAIL
 #
 # Usage: tests/harness/check_bugreport_replay.sh [--build-dir=DIR]
 # Exit 0 PASS, 1 FAIL, 64 SKIP (binary or disc missing).
@@ -200,6 +209,10 @@ DISPLAY_DROPPED=(--screenshot-native-only --screenshot-overlays --record-fps-ove
 display_zip="$(record display 900 "${DISPLAY_KEPT[@]}" --screenshot-native-only --screenshot-overlays 1 \
     --record-fps-overlay 1 --no-record-audio --screenshot-on-frame 890 --screenshot-output "$OUT/display-rec__{n}.png")" ||
     fail+=("display recording failed (see $OUT/rec-display.log)")
+# REC_ENV comes after record's own variables, so the empty feed key wins.
+REC_ENV=("OPENPETE_BUGREPORT_AT=" "OPENPETE_PAUSE_AT_VBL=880,1000000,0" "OPENPETE_LIVE_SWITCH=p5:bug_report=1")
+pause_zip="$(record pause 900 --renderer vk --screenshot-on-frame 890 --screenshot-native-only \
+    --screenshot-output "$OUT/pause-rec__{n}.png")" || fail+=("pause recording failed (see $OUT/rec-pause.log)")
 # The hang recording exits 2 at the trip, so record() reports no bundle: find it.
 REC_ENV=("OPENPETE_HANG_THRESHOLD=2000")
 record hang 2400 --skip-to-level summer_forest >/dev/null
@@ -239,6 +252,20 @@ audio_check() {
         done
     fi
 }
+# The press inside the pause got its image and its display report.
+pause_held="$(awk '/frame-step: paused at/ { p = 1 } /bugreport: press at/ && p { t = $1 }
+    /frame-step: resumed at/ && t { printf "%d", ($1 - t) * 1000; exit }' "$OUT/rec-pause.log")"
+(( ${pause_held:-0} >= 3000 )) ||
+    fail+=("pause: VACUOUS: the pause held ${pause_held:-no} ms after a press inside it, want 3000 (see $OUT/rec-pause.log)")
+r_pause="$(python3 -I - "$pause_zip" <<'PY'
+import json, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+a = json.loads(z.read("manifest.json"))["answers"]
+print("%s/%s" % (a["screen"] if "screen.png" in z.namelist() else "missing", a["display"]))
+PY
+)"
+[[ "$r_pause" == done/done ]] || fail+=("pause: the bundle's screen/display are $r_pause, want done/done")
+
 audio_check skip "$skip_zip"
 audio_check plain "$plain_zip"
 audio_check audio "$audio_zip" prime slip stretch
@@ -562,5 +589,5 @@ if (( ${#fail[@]} )); then
     printf 'bugreport-replay: %s\n' "${fail[@]}"
     res=FAIL
 fi
-echo "[bugreport-replay] skip=$v_skip skip-late=$v_late plain=$v_plain mods=$v_mods mods-held=$v_held env=$v_env env-refused=$v_ref audio=$n_audio knobs=$n_knobs knobs-off=$v_koff/${c_off// /:} knobs-old=$v_kold vk-noshot=$r_vk display=$r_disp native-only=$r_nat hang=$r_hang hang-fixed=$v_hfix skip-hang=$v_shang charge=$v_charge og=$v_og env-dropped=$v_drop no-disc=$RC verdict=$res"
+echo "[bugreport-replay] skip=$v_skip skip-late=$v_late plain=$v_plain mods=$v_mods mods-held=$v_held env=$v_env env-refused=$v_ref audio=$n_audio knobs=$n_knobs knobs-off=$v_koff/${c_off// /:} knobs-old=$v_kold vk-noshot=$r_vk display=$r_disp native-only=$r_nat hang=$r_hang hang-fixed=$v_hfix skip-hang=$v_shang charge=$v_charge og=$v_og env-dropped=$v_drop no-disc=$RC pause=$r_pause verdict=$res"
 [[ "$res" == PASS ]]
