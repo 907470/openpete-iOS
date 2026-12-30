@@ -52,6 +52,11 @@ static const openpete_recomp_module s_recomp_sentinel = {
     recomp_unregistered_dispatch,
 };
 static const openpete_recomp_module* s_recomp_module = &s_recomp_sentinel;
+static int guest_body(CPUState* cpu, uint32_t addr);
+static int       s_rg_state = 0;   /* the word gate's wrappers: 0 undecided, 1 installed, -1 not needed */
+/* What the runtime is handed: the registered module, its dispatch behind guest_body. */
+static openpete_recomp_module s_recomp_handed OP_SEALED(recomp);
+OP_SEAL_DEFINE(recomp);
 
 int openpete_recomp_register(const openpete_recomp_module* m) {
     if (!m || m->abi_version != OPENPETE_RECOMP_ABI_VERSION) {
@@ -60,7 +65,10 @@ int openpete_recomp_register(const openpete_recomp_module* m) {
                     m ? m->abi_version : 0u, OPENPETE_RECOMP_ABI_VERSION);
         return -1;
     }
+    op_seal_check(recomp);
     s_recomp_module = m;
+    s_recomp_handed = *m;
+    s_recomp_handed.dispatch = guest_body;
     OPL_INFO_F("dispatch", "recomp module registered (codegen=%s rom=%s)",
                m->codegen_stamp ? m->codegen_stamp : "?",
                (m->rom_sha256 && m->rom_sha256[0]) ? m->rom_sha256 : "-");
@@ -77,7 +85,7 @@ void openpete_recomp_module_set_path(const char* path) {
 const char* openpete_recomp_module_path(void) { return s_recomp_module_path; }
 
 const openpete_recomp_module* openpete_recomp_module_get(void) {
-    return s_recomp_module;
+    return s_recomp_module == &s_recomp_sentinel ? s_recomp_module : &s_recomp_handed;
 }
 
 /* The canonical-SX FIFO (openpete_canonical_sx{0,1,2}_q16) is defined in
@@ -132,7 +140,7 @@ static void note_miss(uint32_t addr, uint32_t ra, uint32_t sp) {
 }
 
 void call_by_address(CPUState* cpu, uint32_t addr) {
-    if (s_recomp_module->dispatch(cpu, addr)) return;
+    if (s_rg_state > 0 ? guest_body(cpu, addr) : s_recomp_module->dispatch(cpu, addr)) return;
 
     /* A jump to 0xA0/0xB0/0xC0 is a BIOS service call, not a missing
      * translation: the BIOS is not part of the recompiled image. */
@@ -651,10 +659,24 @@ int  openpete_psxtrace_gate_host_active(void) { return s_gate_depth > 0; }
  * end at a game load of a RAM word, the guest's loads run through these
  * wrappers, and while it holds rows that end at a store, the guest's stores
  * do; each access outside a host-initiated call goes to
- * psyq_sched_clock_word_gate before it reaches memory. Installed once, at
+ * psyq_sched_clock_word_gate before it reaches memory, unless it is the
+ * port's own (s_port_code). Installed once, at
  * the first counted gate hit; never installed off the clock replay. */
+/* The guest's own accesses alone are counted. An override arm is the port's
+ * code (a renderer's feed, a thunk, a mod): s_port_code is 1 while one runs
+ * and 0 again for the guest body it calls, so that what the arm reads for
+ * itself moves no count. Its workers read on threads of their own, where no
+ * guest code runs. An arm and a body always return: the game has one fiber,
+ * made once, nothing jumps out of a call, and a savestate that is loaded
+ * replaces the guest's memory and registers, not the fiber's stack.
+ *
+ * A PsyQ thunk or a BIOS call that guest code makes is no override arm and has
+ * no mark: what it reads for itself is counted, where the reference left its
+ * library's code out. That can only turn a row red: a word a row names is then
+ * counted once too often and its VBLANK comes early. No thunk reads a word that
+ * a recording names. */
+static int       s_port_code OP_GUARDED_BY(sim) = 0;
 static CPUState* s_rg_cpu = NULL;
-static int       s_rg_state = 0;   /* 0 undecided, 1 installed, -1 not needed */
 static uint32_t (*s_rg_read_word)(uint32_t);
 static uint16_t (*s_rg_read_half)(uint32_t);
 static uint8_t  (*s_rg_read_byte)(uint32_t);
@@ -677,11 +699,13 @@ static rg_stores_t* rg_stores(void) {
     return &s_rg_stores;
 }
 
-/** @brief Pass one guest access to the clock replay's word gate unless it is inside a host-initiated call.
+/** @brief Pass one guest access to the clock replay's word gate unless it is inside a host-initiated call or the port's own.
  * @param store 1 for a store, 0 for a load.
  * @param addr Guest address of the access. */
 static void word_gate(int store, uint32_t addr) {
-    if (s_gate_depth) return;
+    if (!(op_role_mask() & OP_ROLE_BIT_sim)) return;   /* a worker reading for a renderer */
+    OP_ROLE_ASSERT(sim);
+    if (s_gate_depth || s_port_code) return;
     extern void psyq_sched_clock_word_gate(CPUState* cpu, int store, uint32_t addr) __attribute__((weak));
     if (psyq_sched_clock_word_gate) psyq_sched_clock_word_gate(s_rg_cpu, store, addr);
 }
@@ -755,6 +779,47 @@ static void gate_clock(CPUState* cpu, uint32_t addr) {
     if (psyq_sched_clock_gate) psyq_sched_clock_gate(cpu, addr);
 }
 
+/** @brief Say once that a guest body was entered while the port's code was marked: an arm called it past guest_body, and the replay's count lacks what it reads and stores.
+ * @param addr Guest address of the body. */
+static void entered_as_port(uint32_t addr) OP_REQUIRES(sim) {
+    static uint32_t s_named[16] OP_GUARDED_BY(sim);
+    size_t i = 0;
+    while (i < sizeof(s_named) / sizeof(s_named[0]) && s_named[i] != 0u && s_named[i] != addr) i++;
+    if (i == sizeof(s_named) / sizeof(s_named[0]) || s_named[i] == addr) return;
+    s_named[i] = addr;
+    OPL_ERROR_F("dispatch", "guest body 0x%08X was called from the port's code directly: the replay counted none of its loads and stores "
+                "(call it through openpete_recomp_module_get()->dispatch)", addr);
+}
+
+/** @brief Run fn as the port's code or as the guest's, for the word gate's count, and restore whose code called it.
+ * @param port 1 for an override arm, 0 for a guest body.
+ * @param fn The arm or the body.
+ * @param cpu Guest CPU state.
+ * @param addr Guest address of the function.
+ * @return fn's. */
+static int run_as(int port, int (*fn)(CPUState*, uint32_t), CPUState* cpu, uint32_t addr) {
+    OP_ROLE_ASSERT(sim);
+    const int outer = s_port_code;
+    if (port && outer) entered_as_port(addr);   /* an arm runs at a body's entry, which guest_body has marked as the guest's */
+    s_port_code = port;
+    const int ran = fn(cpu, addr);
+    s_port_code = outer;
+    return ran;
+}
+
+/** @brief Run the guest body of a function for the runtime: the registered module's dispatch.
+ *
+ * An override arm calls recompiled code through here, by the module's
+ * dispatch or by call_by_address. A call by name does not link where the module
+ * is a shared object (games/<game>/module_imports.h lists none), and
+ * entered_as_port reports any other way past this.
+ * @param cpu Guest CPU state.
+ * @param addr Guest address of the function.
+ * @return The dispatch's: 1 when addr is translated. */
+static int guest_body(CPUState* cpu, uint32_t addr) {
+    return s_rg_state > 0 ? run_as(0, s_recomp_module->dispatch, cpu, addr) : s_recomp_module->dispatch(cpu, addr);
+}
+
 /** @brief Run the game's override arms for addr with addr marked as the address a re-dispatch re-enters.
  *
  * The previous mark is restored afterwards, so the marks nest with the
@@ -767,7 +832,7 @@ static int gate_override(CPUState* cpu, uint32_t addr) {
     if (!game) return 0;
     const uint32_t outer = s_gate_redispatch;
     s_gate_redispatch = addr;
-    const int handled = game(cpu, addr);
+    const int handled = s_rg_state > 0 ? run_as(1, game, cpu, addr) : game(cpu, addr);
     s_gate_redispatch = outer;
     return handled;
 }

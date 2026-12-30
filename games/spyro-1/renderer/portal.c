@@ -54,6 +54,7 @@
 #include "openpete_env_rows.h"
 #include "feature_registry.h"
 #include "psx_runtime_internal.h"
+#include "openpete_recomp_module.h"   /* a guest body is run through the module's dispatch */
 #include "openpete_subtick_view.h"
 #include "openpete_native_render.h"
 #include "openpete_bugrec_subtick.h"
@@ -81,10 +82,6 @@
 #include "openpete_profile.h"   /* OP_PROF_ACCUM_SCOPE - fiber-hook cost split */
 #include "openpete_thread_roles.h"
 
-extern void     func_8004FEA0(CPUState* cpu);  /* portal sky: close, full colour */
-extern void     func_80050240(CPUState* cpu);  /* portal sky: medium, blended    */
-extern void     func_8004F4BC(CPUState* cpu);  /* portal sky: secondary pass     */
-extern void     func_80050BE0(CPUState* cpu);  /* RenderPortals (the driver)     */
 extern unsigned openpete_frame;
 
 
@@ -2943,17 +2940,17 @@ static uint32_t s_fed_portal[8]; static int s_fed_n = 0;
  * and a blended leaf is fed without fog.
  * @param cpu   guest CPU state
  * @param which the leaf's label in the portal dump
- * @param real  the leaf's recompiled function
+ * @param real  the leaf's guest address
  * @param kind  PORTAL_FLAT, PORTAL_DOME or PORTAL_BLENDED
  * @return 1 after running the leaf, 0 when inert or re-entered */
-static int leaf_hook(CPUState* cpu, const char* which, void (*real)(CPUState*), int kind) OP_REQUIRES(sim) {
+static int leaf_hook(CPUState* cpu, const char* which, uint32_t real, int kind) OP_REQUIRES(sim) {
     int feed = openpete_native_scene_enabled();   /* --renderer vk live */
     if (!portal_dump_enabled() && !feed && !render_paths_active()) return 0; /* inert */
     if (s_leaf_in) return 0;
     s_leaf_in = 1;
     uint32_t a0 = cpu->a0, a1 = cpu->a1, a2 = cpu->a2;
     uint32_t start = cpu->read_word(POLYBUF_CURSOR);
-    real(cpu);
+    openpete_recomp_module_get()->dispatch(cpu, real);
     uint32_t end = cpu->read_word(POLYBUF_CURSOR);
     ngte_view_build(cpu, &s_view);   /* the GTE state the leaf left behind */
     static int s_reports = 0;
@@ -3126,21 +3123,21 @@ static int leaf_hook(CPUState* cpu, const char* which, void (*real)(CPUState*), 
  * @param a The hooked address (unused).
  * @return The leaf_hook verdict. */
 static int on_8004FEA0(CPUState* cpu, uint32_t a) {
-    OP_ROLE_ASSERT(sim); (void)a; return leaf_hook(cpu, "FEA0(close)",     func_8004FEA0, PORTAL_FLAT);    }
+    OP_ROLE_ASSERT(sim); (void)a; return leaf_hook(cpu, "FEA0(close)",     0x8004FEA0u, PORTAL_FLAT);    }
 /** @brief Dispatch hook for func_80050240, the dome leaf fogged toward D_800757D4.
  *
  * @param cpu The guest CPU state.
  * @param a The hooked address (unused).
  * @return The leaf_hook verdict. */
 static int on_80050240(CPUState* cpu, uint32_t a) {
-    OP_ROLE_ASSERT(sim); (void)a; return leaf_hook(cpu, "50240(blended)",  func_80050240, PORTAL_BLENDED); }
+    OP_ROLE_ASSERT(sim); (void)a; return leaf_hook(cpu, "50240(blended)",  0x80050240u, PORTAL_BLENDED); }
 /** @brief Dispatch hook for func_8004F4BC, the unfogged gouraud dome leaf.
  *
  * @param cpu The guest CPU state.
  * @param a The hooked address (unused).
  * @return The leaf_hook verdict. */
 static int on_8004F4BC(CPUState* cpu, uint32_t a) {
-    OP_ROLE_ASSERT(sim); (void)a; return leaf_hook(cpu, "F4BC(secondary)", func_8004F4BC, PORTAL_DOME);    }
+    OP_ROLE_ASSERT(sim); (void)a; return leaf_hook(cpu, "F4BC(secondary)", 0x8004F4BCu, PORTAL_DOME);    }
 
 /** @brief Draw the destination-sky previews of the portals RenderPortals culled but the view shows.
  *
@@ -3357,7 +3354,7 @@ static int on_80050BE0(CPUState* cpu, uint32_t a) {
     static int s_reports = 0;
     if (s_want_dump_this_frame() && s_reports < 8) { ngte_view_build(cpu, &s_view); dump_portal_table(cpu); s_reports++; }
     { OP_PROF_FLAGS_ACCUM_SCOPE("portal.srend", OP_PROF_F_GUEST); OP_PACE_SPLIT_SCOPE(OP_PACE_SPLIT_GUEST);
-      func_80050BE0(cpu); }                    /* real RenderPortals: on-4:3 portals fed via leaves */
+      openpete_recomp_module_get()->dispatch(cpu, 0x80050BE0u); }                    /* real RenderPortals: on-4:3 portals fed via leaves */
     if (feed) feed_revealed_portals(cpu);     /* widescreen: off-4:3 portals the .s culled */
     /* The leaves + reveal have populated s_pcap[] this canonical frame; mark it
      * usable so portal_reextract replays it on the intermediate presents.

@@ -243,6 +243,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:crash_demo_woah.c@F@woah_load_main", "arg:SDL_CreateThreadRuntime", "crashdemo") /* thread-roles: the woah_load_main thread entry binds crashdemo */ \
     ROW("c:disc_cache.c@F@loader_main", "arg:SDL_CreateThreadRuntime|direct:", "disc") /* thread-roles: the loader_main thread entry binds disc */ \
     ROW("c:dispatch.c@F@stall_monitor_main", "arg:SDL_CreateThreadRuntime", "stall") /* thread-roles: the stall_monitor_main thread entry binds stall */ \
+    ROW("c:dispatch.c@F@word_gate", "direct:", "sim") /* thread-roles: called by the wrappers over the guest's loads and stores, which run on the game fiber */ \
+    ROW("c:dispatch.c@F@run_as", "direct:", "sim") /* thread-roles: runs an override arm or a guest body on the game fiber */ \
     ROW("c:dispatch.c@F@rg_stores", "direct:", "sim") /* thread-roles: called by the wrappers over the guest's stores, which run on the game fiber */ \
     ROW("c:host_bugreport.c@F@bundle_worker", "arg:SDL_CreateThreadRuntime|direct:", "bugreport") /* thread-roles: the bundle_worker thread entry binds bugreport */ \
     ROW("c:host_bugreport.c@F@fatal_worker", "arg:SDL_CreateThreadRuntime", "bugreport") /* thread-roles: the fatal_worker thread entry binds bugreport */ \
@@ -335,16 +337,12 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:moby.c@F@moby_run_draw_shaded", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:moby.c@F@moby_run_draw_simple", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:moby.c@F@moby_simple_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
-    ROW("c:particle.c@F@dragonstar_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:particle.c@F@particle_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
-    ROW("c:particle.c@F@particle_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:particle.c@F@verify_enabled", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:player.c@F@player_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:player.c@F@player_verify_enabled", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:shadow.c@F@shadow_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
-    ROW("c:shadow_spyro.c@F@shadow_spyro_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:tracer.c@F@tracer_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
-    ROW("c:tracer.c@F@tracer_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:tracers.c@F@msh_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:bash_demo_egg.c@F@bash_demo_egg_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:cheats.c@F@cheats_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
@@ -439,6 +437,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     SEAL(time, "c:openpete_time.c@F@parse_slack_env") /* thread-roles: called by the two above */ \
     SEAL(time, "c:openpete_time.c@F@parse_census_env") /* thread-roles: called by the two above */ \
     SEAL(game_layout, "c:@F@openpete_game_runtime_register") /* thread-roles: copies the descriptor's layout */ \
+    SEAL(recomp, "c:@F@openpete_recomp_register") /* thread-roles: the process entry attaches the module before openpete_run */ \
     SEAL(disc_builds, "c:@F@openpete_disc_build_add_rows") /* thread-roles: the process entry registers every linked game's rows */ \
     SEAL(psk, "c:portal_sky_s23.c@F@psk_sched_init") /* thread-roles: creates the portal-sky lock and conditions before the worker */
 

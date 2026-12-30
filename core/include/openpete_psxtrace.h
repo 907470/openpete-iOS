@@ -918,6 +918,10 @@ void openpete_psxtrace_gate_host_leave(void);
  * @return 1 inside one, else 0. */
 int openpete_psxtrace_gate_host_active(void);
 
+/* The recompiled module as the runtime is handed it (openpete_recomp_module_get):
+ * the process entry attaches it before openpete_run, which seals it. */
+OP_SEAL_DECLARE(recomp);
+
 /* GTE hash row. Under OPENPETE_GTE_HASH=1 with a `<trace>.gte` sidecar
  * beside the golden, every gte_execute call is folded into one hash per
  * record interval by the rule the capture's recorder uses (the read view of

@@ -48,7 +48,6 @@
 #include "openpete_profile.h"   /* OP_PROF_ACCUM_SCOPE - fiber-hook cost split */
 #include "openpete_thread_roles.h"
 
-extern void     func_800189F0(CPUState* cpu);   /* the real tracer/beam renderer */
 extern unsigned openpete_frame;
 
 
@@ -200,12 +199,6 @@ static void tracer_build_and_feed(CPUState* cpu) OP_REQUIRES(sim) {
     openpete_native_scene_set_tag(0);
 }
 
-/** @brief Runs the game's tracer renderer func_800189F0 inside the hook bracket.
- *
- * @param cpu The guest CPU state.
- * @param addr Unused. */
-static void tracer_run_draw(CPUState* cpu, uint32_t addr) {
-    OP_ROLE_ASSERT(sim); (void)addr; func_800189F0(cpu); }
 /** @brief Bracket pre-step that snapshots the tracer points before the game renderer drains them, when the native feed is on.
  *
  * @param cpu The guest CPU state.
@@ -225,7 +218,7 @@ static void tracer_pre(CPUState* cpu, int feed, int verify) {
 static hook_bracket_state s_tracer_hb;
 static const hook_bracket_desc k_tracer_bracket = {
     .path = RP_TRACER, .prof_tag = "tracer.srend",
-    .run = tracer_run_draw, .pre = tracer_pre,
+    .pre = tracer_pre,
     .st = &s_tracer_hb,
 };
 

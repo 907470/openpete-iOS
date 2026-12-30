@@ -38,7 +38,6 @@
 #include "openpete_profile.h"   /* OP_PROF_ACCUM_SCOPE - fiber-hook cost split */
 #include "openpete_thread_roles.h"
 
-extern void     func_80059A48(CPUState* cpu);  /* the real SPYRO-shadow renderer */
 extern unsigned openpete_frame;
 
 /* ---- spyro-shadow dump ---------------------------------------------------- */
@@ -365,17 +364,10 @@ static void shadow_spyro_compare(CPUState* cpu) OP_REQUIRES(sim) {
             openpete_frame, s_sptri_n, g3, n, nv?sum/nv:0, worst, over2, n, cbad);
 }
 
-/** @brief Runs the guest Spyro shadow renderer func_80059A48; the hook bracket's draw callback.
- *
- * @param cpu The guest CPU state.
- * @param addr Unused. */
-static void shadow_spyro_run_draw(CPUState* cpu, uint32_t addr) {
-    OP_ROLE_ASSERT(sim); (void)addr; func_80059A48(cpu); }
-
 static hook_bracket_state s_shadow_spyro_hb;
 static const hook_bracket_desc k_shadow_spyro_bracket = {
     .path = RP_SHADOW, .prof_tag = "shadow.srend",
-    .run = shadow_spyro_run_draw, .verify_enabled = shadow_verify_enabled,
+    .verify_enabled = shadow_verify_enabled,
     .st = &s_shadow_spyro_hb,
 };
 

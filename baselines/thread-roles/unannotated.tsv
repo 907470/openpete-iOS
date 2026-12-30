@@ -4707,7 +4707,6 @@ games/spyro-1/renderer/particle.c	-	s_part_pc	static	-
 games/spyro-1/renderer/particle.c	-	s_part_pool	static	atomic	1 storing function(s), none reads it
 games/spyro-1/renderer/particle.c	-	s_part_pool_copy	static	-	
 games/spyro-1/renderer/particle.c	-	s_particle_hb	static	-	
-games/spyro-1/renderer/particle.c	-	s_particle_realfn	static	-	
 games/spyro-1/renderer/particle.c	-	s_pcen	static	-	
 games/spyro-1/renderer/particle.c	-	s_pcen_active	static	-	
 games/spyro-1/renderer/particle.c	-	s_pcen_exposed	static	-	

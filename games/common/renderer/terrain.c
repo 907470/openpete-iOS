@@ -106,7 +106,6 @@
 #include <unistd.h>
 #endif
 
-extern void     func_800258F0(CPUState* cpu);  /* the real world renderer */
 extern unsigned openpete_frame;
 
 /* ---- gamestate addresses (psx.map / recompiled C / r_environment.s) -------- */

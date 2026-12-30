@@ -1,3 +1,4 @@
+#include "openpete_recomp_module.h"   /* a guest body is run through the module's dispatch */
 #include "openpete_thread_roles.h"
 #include "openpete_env_rows.h"
 #include "openpete_str.h"      /* op_appendf: census lines built whole */
@@ -44,7 +45,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern void func_80022378(CPUState* cpu);   /* the world draw */
 
 /* ---- knobs -------------------------------------------------------------- */
 static int    s_mode = -1;      /* 0 off, 1 summary, 2 per tick */
@@ -429,7 +429,7 @@ static int on_world_draw(CPUState* cpu, uint32_t addr) {
     s_vis = NULL; s_vis_n = 0;
     terrain_visibility_capture_arm();
     uint32_t startp = cpu->read_word(game_layout.polybuf.cursor);
-    func_80022378(cpu);
+    openpete_recomp_module_get()->dispatch(cpu, 0x80022378u);
     uint32_t endp = cpu->read_word(game_layout.polybuf.cursor);
     s_vis_n = terrain_visibility_capture(&s_vis);
     if (s_vis_n < 0) { s_vis = NULL; s_vis_n = 0; }
