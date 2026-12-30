@@ -515,6 +515,10 @@ class Verdicts(unittest.TestCase):
         for reach in (20, 22):
             self.assertEqual(ov.judge(dict(want, reach=reach), log)["verdict"], "FAIL")
         self.assertEqual(ov.judge(want, log.replace("frame-limit", "psxtrace-eof"))["verdict"], "FAIL")
+        # It ends at the limit asked for, and what a whole run may do at most binds a part of it.
+        for other, check in ((log.replace(" key=9 ", " key=8 "), "exit"), (log.replace("reads_rt_clear=0", "reads_rt_clear=1"), "music")):
+            self.assertEqual([f["check"] for f in ov.judge(want, other)["findings"]], [check])
+        self.assertEqual(ov.judge(want, log.replace("mode_rt_cleared=2", "mode_rt_cleared=0"))["findings"], [])
 
     def test_fail_outranks_vacuous(self):
         """A run that is both keeps the FAIL, in either order."""
@@ -557,6 +561,8 @@ class Verdicts(unittest.TestCase):
                     if data is not None:
                         path.write_bytes(data)
                 self.assertEqual(ov.judge(want, log)["verdict"], verdict, (a, b))
+            found = ov.judge(dict(want, card_left=str(reference), card_reference="-"), log)["findings"]
+            self.assertEqual([(f["level"], "names none that the reference left" in f["text"]) for f in found], [("FAIL", True)])
 
     def test_checks_that_do_not_run(self):
         """A check that raises or returns nothing, and a row that owes too little, are red."""
@@ -632,7 +638,7 @@ class Lists(unittest.TestCase):
 
     def test_short_run(self):
         """A short run owes the rows it settled, and a region no more than its listed count."""
-        self.want.update(truncate=100, reach=16)
+        self.want.update(truncate=9, reach=16)
         short = self.log.replace("records=40 frames_compared=40", "records=16 frames_compared=16").replace("gte: records=39", "gte: records=15")
         short = short.replace("reason=psxtrace-eof", "reason=frame-limit").replace("psxtrace: burst row: %s\n" % oracle_fake.DIFFERS["bursts"], "")
         short = re.sub(r"psxtrace: trace exhausted .*\n", "", short.replace("5 3 19", "4 3 15"))

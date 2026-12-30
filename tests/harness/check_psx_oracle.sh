@@ -39,10 +39,10 @@
 # CARD1_FIXTURE (the slot 1 card image its capture exported) runs openpete
 # with a scratch copy of that image as --card1, so the fixture itself is
 # never written; a missing fixture beside a present golden exits 64, unless
-# the recipe defines `card1_fixture_make DST`, which writes it first. A
-# recipe that also sets CARD1_END (the slot 1 card the capture exported
-# after its last record) fails the run unless the card openpete left is
-# byte-identical to it; OPENPETE_ORACLE_CARD_OUT=PATH keeps openpete's card.
+# the recipe defines `card1_fixture_make DST`, which writes it first. Such a
+# recipe also sets CARD1_END, the slot 1 card the capture exported after its
+# last record: without it the row fails, and so it does unless the card openpete
+# left is byte-identical to it; OPENPETE_ORACLE_CARD_OUT=PATH keeps openpete's card.
 # A recipe whose reference imports CARD1_IMPORT, the card another recipe's
 # capture left (CARD1_SOURCE_RECIPE, e.g. games/spyro-3/oracle-card-save.conf),
 # needs that recipe's golden first when the card is missing.

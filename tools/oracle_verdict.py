@@ -76,7 +76,7 @@ FIELDS = {
     "scan_watch": (bool, "the anti-piracy store watch is armed"),
     "ident_audit": (bool, "OPENPETE_IDENT_AUDIT is set"),
     "card_left": (str, "the card openpete left, `-` for none"),
-    "card_reference": (str, "the card the reference left, `-` when its capture exported none"),
+    "card_reference": (str, "the card the reference left, `-` when the row names none, which fails it"),
     "music_rt_cleared_min": (int, "least mode_rt_cleared of a full run, -1 when the recipe has none"),
     "music_rt_clear_max": (int, "most reads_rt_clear of a full run, -1 when the recipe has none"),
     "constant_regions": (dict, "regions the recipe declares constant, with their reasons"),
@@ -242,6 +242,9 @@ def check_exit(run):
         # A verifier that stops at a divergence ends the process with 2.
         stopped = code == 2 and run.reason in ("psxtrace-divergence", "psxtrace-eof")
         out.append(fail(f"the run exited with code {code} (reason {run.reason or 'none'})", "stopped" if stopped else ""))
+    key = run.last(r"^openpete-exit: reason=frame-limit frames=\d+ key=(\d+) ")
+    if run.reason == "frame-limit" and run.want["truncate"] and key != str(run.want["truncate"]):
+        out.append(fail(f"the run ended by its limit at {key or 'no count'}, not at the {run.want['truncate']} asked for"))
     allowed = {"psxtrace-eof"} | ({"frame-limit"} if run.want["truncate"] else set())
     if run.reason not in allowed:
         out.append(fail(f"the run ended with reason {run.reason or 'none'}, not {' or '.join(sorted(allowed))}",
@@ -551,7 +554,7 @@ def check_regions(run):
 
 
 def check_music(run):
-    """The shared CD body ran; a full run cleared and kept the RT bit within the recipe's bounds."""
+    """The shared CD body ran, and kept the RT bit no more often than the recipe allows; a full run cleared it as often as the recipe asks."""
     row = run.row(r"music: summary: ")
     if not row:
         return [fail("music routing: no summary line (the body never ran)")]
@@ -559,12 +562,11 @@ def check_music(run):
     cleared, reads = run.fields(row, "mode_rt_cleared", "reads_rt_clear")
     if min(cleared, reads) < 0:
         return [fail("music routing: unreadable summary line")]
-    if not run.complete:
-        return []
     least, most = run.want["music_rt_cleared_min"], run.want["music_rt_clear_max"]
     if least < 0 or most < 0:
         return [fail(f"music routing: the recipe lacks MODE_RT_CLEARED_MIN or READS_RT_CLEAR_MAX; measured {cleared} and {reads}")]
-    if cleared < least or reads > most:
+    # What a whole run may do at most, a part of it may not exceed; the least is owed by a whole one alone.
+    if run.complete and cleared < least or reads > most:
         return [fail(f"music routing: mode_rt_cleared={cleared} reads_rt_clear={reads}, expected at least {least} and at most {most}")]
     return []
 
@@ -637,8 +639,7 @@ def check_card(run):
     if not re.search(ENGAGED["card"], run.log, re.M):
         return [vacuous("card image: openpete never loaded the row's card")]
     if run.want["card_reference"] == "-":
-        run.note("card image: the capture exported none; not compared")
-        return []
+        return [fail("card image: the recipe plays on a card and names none that the reference left (CARD1_END)")]
     try:
         left = Path(run.want["card_left"]).read_bytes()
         reference = Path(run.want["card_reference"]).read_bytes()

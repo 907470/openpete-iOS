@@ -49,7 +49,7 @@ ROWS = {
     "watch": ({"scan_watch": True, "sector_filled": "walked"}, FILLED + "[s3-scan] watch: in-range stores=7 hits=0 (recompiler=0)\n"),
     "mods": ({"mods": True}, ""),
     "audit": ({"ident_audit": True}, "[ident-audit 7] same\n"),
-    "card": ({"sector_filled": "walked", "card_left": "a card whose capture exported none"}, FILLED + "memcard: loaded card 0 from /tmp/psx-oracle-card.x/card1.mcr\n"),
+    "card": ({"sector_filled": "walked", "card_left": "@card@", "card_reference": "@card@"}, FILLED + "memcard: loaded card 0 from /tmp/psx-oracle-card.x/card1.mcr\n"),
 }
 
 BASE = """boot: PSX EXE: pc=0x8005478C gp=0
@@ -95,6 +95,15 @@ music: summary: stream_starts=3 mode_rt_cleared=2 reads_rt_clear=0 cd_input_fram
 
 
 @functools.lru_cache
+def card_file():
+    """Return the path of a card that both sides left; it is removed at exit."""
+    with tempfile.NamedTemporaryFile("w", suffix=".mcd", delete=False) as file:
+        file.write("a card")
+    atexit.register(os.unlink, file.name)
+    return file.name
+
+
+@functools.lru_cache
 def replay_file(differs=False):
     """Return the path of a replay.txt that holds how the made-up golden is replayed, stock and clock, by its bare
     name and as one of ares, or by the run of differing() for DIFFERS; it is removed at exit."""
@@ -122,12 +131,12 @@ def healthy(row="stock", records=RECORDS, reached=None, golden="golden.bin", bui
     owes = ROWS[row][0]
     want = {"schema": 5, "game": "spyro-2", "golden": golden, "opened": golden, "golden_build": build, "reference": "ares",
             "reference_id": build, "binary": "b" * 64, "module": "c" * 64, "module_ran": "c" * 64, "disc": "d" * 64, "records": records,
-            "truncate": 0 if reached is None else 100, "reach": reached or 0, "exit_code": 0, "gte": True, "tolerated": "strict", "clock": False,
+            "truncate": 0 if reached is None else 9, "reach": reached or 0, "exit_code": 0, "gte": True, "tolerated": "strict", "clock": False,
             "load_windows": False, "schedule": True, "boot_waits": 1, "memory": False, "windowed": False, "mods": False, "ram_guard": False,
             "reextract": False, "native_feed": True, "terrain_cache": False, "sector_filled": "-", "runahead": 0, "scan_watch": False,
             "ident_audit": False, "card_left": "-", "card_reference": "-", "music_rt_cleared_min": 1, "music_rt_clear_max": 0,
             "constant_regions": {}, "constant_reason": "-", "allowed": [], "with": []}
-    want.update(owes)
+    want.update({key: card_file() if value == "@card@" else value for key, value in owes.items()})
     want["replay"] = f"{replay_file()}:golden {'clock' if want['clock'] else 'stock'}"
     return want, text(row, records, reached, golden, build, module)
 
