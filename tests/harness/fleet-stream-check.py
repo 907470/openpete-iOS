@@ -29,9 +29,11 @@ write. Cases (each prints its counts):
               kill; the re-queued attempt's lines equal the uninterrupted
               run's and pass the unit-end check
   stop        running, pending, local (golden lock held until teardown),
-              racing completion both ways; no ledger row for a stopped unit
+              racing completion both ways; no ledger row for a stopped unit.
+              Each request waits for the marker its case is about, START_S
+              at most
   stop-sync   a stop asked for once a sync stand-in (a host script with a
-              sleeping child) runs, waited for SYNC_START_S at most, ends the
+              sleeping child) runs, waited for START_S at most, ends the
               run within STOP_POLL_S + 2 s: both processes gone, every unit
               stopped, done reason=stopped by user; a request naming another
               unit does not cover the run
@@ -222,6 +224,18 @@ def write_stop(path, line):
     os.replace(path + ".tmp", path)
 
 
+def whole(path):
+    """The text of a file whose last line is whole; "" when there is no such file yet."""
+    try:
+        text = open(path).read()
+    except FileNotFoundError:
+        return ""
+    return text if text.endswith("\n") else ""
+
+
+START_S = 60   # how long a stand-in may take to reach the point a stop waits for, on a loaded machine
+
+
 class FakeCo(gf.Coordinator):
     """A Coordinator over one local host whose supervisor is FAKE_SUP; results land under a temp directory."""
 
@@ -245,7 +259,7 @@ class FakeCo(gf.Coordinator):
         self.hosts = [hs]
         self.hs = hs
         self.skew = {"local": 0.0}
-        self.skip_polls = 0
+        self.stop_at = None
         self.kill_hook = None
 
     def plan(self, job, body, attempt=None):
@@ -262,6 +276,10 @@ class FakeCo(gf.Coordinator):
         """Stream pulls into the case's own directory."""
         return os.path.join(self.tmp, "stream", job.name)
 
+    def local_paused(self, hs):
+        """Never: a stand-in loads nothing, so this machine's timing window does not hold it back."""
+        return False
+
     def pull_unit(self, job, hs):
         """Pull the fake report and its tiles, keep the run candidate; no manifest-hash refusal."""
         local = self.pull_target(job.game, job.tier)
@@ -277,10 +295,14 @@ class FakeCo(gf.Coordinator):
         return []
 
     def poll(self, hs, pending, on_done):
-        """Skip the first skip_polls polls (the host looks unreachable), then poll."""
-        if self.skip_polls:
-            self.skip_polls -= 1
-            return
+        """Write the request of stop_once when its moment has come, then poll unless the host is to look unreachable."""
+        if self.stop_at:
+            ready, line, unread, end = self.stop_at
+            if ready() or time.monotonic() > end:
+                write_stop(self.stop_path, line)
+                self.stop_at = None
+            if unread:
+                return
         super().poll(hs, pending, on_done)
 
     def kill_attempt(self, att):
@@ -296,9 +318,14 @@ class FakeCo(gf.Coordinator):
         self.run_jobs(jobs, deadline=lambda _j, _h: deadline_s, on_done=self.unit_done)
         return time.monotonic() - t0
 
-    def stop_later(self, delay, line):
-        """Write the stop request after delay seconds."""
-        threading.Timer(delay, write_stop, (self.stop_path, line)).start()
+    def stop_once(self, ready, line, unread=False):
+        """Ask for the stop at the first poll that finds ready() true, before that poll reads the host.
+
+        With unread set the host is not read up to that poll, that one
+        included. Past START_S the request is written all the same, so that
+        the run ends and the case's check names what was missing.
+        """
+        self.stop_at = (ready, line, unread, time.monotonic() + START_S)
 
     def stream_log_lines(self):
         """The run's stream.log lines (comment lines excluded)."""
@@ -592,13 +619,13 @@ def case_stop(tmp):
     n0 = len(ledger_rows())
     co = FakeCo(tmp, "stop-running")
     co.golden_fd = gf.try_golden_lock(co.hs.root)
-    unit_s = 60   # how long the unit runs unless it is stopped: the bound holds on a loaded machine
+    unit_s = 2 * START_S   # how long the unit runs unless it is stopped: the bound holds on a loaded machine
     co.plan(UNIT, f"emit SAME {TILES[0]} 0123456789abcdef\nsleep {unit_s}\n")
     job = gf.Job("unit", GAME, TIER)
-    co.stop_later(1.0, f"unit={UNIT}")
-    wall = co.go([job])
-    pid = open(job.atts[1].base + ".pid").read().split()[0]
-    alive = os.path.exists(f"/proc/{pid}")
+    co.stop_once(lambda: whole(job.atts[1].base + ".pid"), f"unit={UNIT}")
+    wall = co.go([job], deadline_s=unit_s)
+    pid = whole(job.atts[1].base + ".pid").split()[:1]
+    alive = not pid or os.path.exists(f"/proc/{pid[0]}")
     marker = os.path.exists(os.path.join(co.stream_dir(job), "STOPPED"))
     lock = os.path.join(gf.expand_root(co.hs.root), "golden.lock")
     held = subprocess.run(["flock", "-n", lock, "true"]).returncode != 0
@@ -606,15 +633,14 @@ def case_stop(tmp):
     free = subprocess.run(["flock", "-n", lock, "true"]).returncode == 0
     check("stop-running+local", job.result["status"] == gf.STOP_STATUS and job.result["rc"] == 1
           and job.stopped and not alive and marker and wall < unit_s and len(ledger_rows()) == n0 and held and free,
-          f"stopped after {wall:.1f} s, supervisor alive: {alive}, STOPPED marker: {marker}, "
+          f"stopped after {wall:.1f} s, supervisor {pid or 'never started'} alive: {alive}, STOPPED marker: {marker}, "
           f"golden lock held before teardown: {held}, free after: {free}, ledger rows +{len(ledger_rows()) - n0}")
 
     co = FakeCo(tmp, "stop-pending")
     co.plan("first", "sleep 1\nreport 'verdict: PASS' 'exit: 0'\nfinish 0 verdict\n")
     first = gf.Job("unit", GAME, TIER, label="first")
     second = gf.Job("unit", GAME, TIER, label="second")
-    co.stop_later(0.0, "unit=second")
-    time.sleep(0.1)
+    write_stop(co.stop_path, "unit=second")
     co.go([first, second])
     launched = os.path.exists(os.path.join(co.hs.run_dir, "u-second"))
     check("stop-pending", second.result["status"] == gf.STOP_STATUS and second.result["host"] == "-"
@@ -625,7 +651,7 @@ def case_stop(tmp):
     co = FakeCo(tmp, "stop-race-done-first")
     co.plan(UNIT, "report 'verdict: PASS' 'exit: 0'\nfinish 0 verdict\n")
     job = gf.Job("unit", GAME, TIER)
-    co.stop_later(0.15, f"unit={UNIT}")
+    co.stop_once(lambda: os.path.exists(job.atts[1].base + ".done"), f"unit={UNIT}")
     co.go([job])
     check("stop-race-done-read-first", job.result["rc"] == 0 and not job.stopped
           and len(ledger_rows()) == n0 + 2,
@@ -633,10 +659,9 @@ def case_stop(tmp):
           f"ledger rows +{len(ledger_rows()) - n0} (its own row kept)")
 
     co = FakeCo(tmp, "stop-race-unread")
-    co.skip_polls = 1
     co.plan(UNIT, "report 'verdict: PASS' 'exit: 0'\nfinish 0 verdict\n")
     job = gf.Job("unit", GAME, TIER)
-    co.stop_later(0.1, f"unit={UNIT}")
+    co.stop_once(lambda: os.path.exists(job.atts[1].base + ".done"), f"unit={UNIT}", unread=True)
     co.go([job])
     done = os.path.exists(job.atts[1].base + ".done")
     check("stop-race-done-unread", job.stopped and job.result["status"] == gf.STOP_STATUS and done
@@ -666,9 +691,6 @@ def case_stop_cli(tmp):
           f"exits {rc1}, {rc2}, {rc3} (done), {rc4} (no run); request {text.split()}")
 
 
-SYNC_START_S = 60   # how long the sync stand-in may take to start on a loaded machine
-
-
 class SyncCo(FakeCo):
     """A FakeCo whose preflight is skipped and whose sync is a host script sleeping in a child, its pids recorded."""
 
@@ -694,12 +716,12 @@ class SyncCo(FakeCo):
     def stop_once_syncing(self, line):
         """Write the stop request once the stand-in and its child run.
 
-        Past SYNC_START_S the request is written all the same, so that the
+        Past START_S the request is written all the same, so that the
         run ends; started is then None, and otherwise the two pids. asked is
         the time of the request.
         """
         def wait():
-            end = time.monotonic() + SYNC_START_S
+            end = time.monotonic() + START_S
             while not (pids := self.pids()) and time.monotonic() < end:
                 time.sleep(0.05)
             self.started, self.asked = pids, time.monotonic()
@@ -724,7 +746,7 @@ def case_stop_sync(tmp):
     marker = job is not None and os.path.exists(os.path.join(co.stream_dir(job), "STOPPED"))
     bound = gf.STOP_POLL_S + 2.0
     check("stop-sync-started", co.started is not None,
-          f"the sync stand-in and its child run within {SYNC_START_S} s: pids {co.started}")
+          f"the sync stand-in and its child run within {START_S} s: pids {co.started}")
     check("stop-sync", rc == 1 and done.get("reason") == gf.STOP_STATUS and job is not None
           and job.stopped and job.result["host"] == "-" and marker and not alive and lag < bound,
           f"run ended {lag:.1f} s after the request (bound {bound:.1f} s), rc {rc}, done "
@@ -1118,9 +1140,10 @@ def case_keep_and_resume_inputs(tmp):
     os.makedirs(co.ship_dir, exist_ok=True)
     with open(os.path.join(co.ship_dir, "fields-spyro-2.txt"), "w") as f:
         f.write("head: x\n")
-    co.stop_later(0.5, f"unit={UNIT}")
     job = gf.Job("unit", GAME, TIER)
-    co.go([job])
+    stamp = os.path.join(co.hs.run_dir, f"u-{UNIT}", "cand", "resume", "bk2.k.stamp")
+    co.stop_once(lambda: whole(stamp), f"unit={UNIT}")
+    co.go([job], deadline_s=2 * START_S)
     co.print_summary(co.run_rc())
     co.teardown()
     kept = os.path.join(co.local_run_dir, "kept")
@@ -1977,7 +2000,7 @@ def case_host_wait(tmp):
               f"--host-wait 1: exit {err and err.code} '{err}' after {dt:.1f} s, {co.calls} preflights")
 
         co = HostWaitCo(tmp, "hw-stop", [held])
-        FakeCo.stop_later(co, 0.5, "all")
+        threading.Timer(0.5, write_stop, (co.stop_path, "all")).start()
         t0 = time.monotonic()
 
         def watched():
