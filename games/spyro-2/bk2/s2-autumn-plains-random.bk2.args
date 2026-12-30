@@ -1,0 +1,4 @@
+# The title loads games/spyro-2/cards/autumn-plains.mcr from slot 1, whose save
+# stands in Autumn Plains; then seeded random input, written by openpete as the
+# game consumed it. The caller gives the card (--card1).
+--no-card2

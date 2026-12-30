@@ -3526,8 +3526,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # save is loaded. The only recordings in which a VBLANK is due at a store,
     # and in which one charged at the anchor is followed by a drive event.
     # Spyro 2's say where the reference's card driver gives a transfer up: on the
-    # blank card, on a full one, and for the length of the attract demo.
-    foreach(_case spyro-3:card-save spyro-3:card-load spyro-2:card-save spyro-2:card-full-save spyro-2:card)
+    # blank card, on a full one, and for the length of the attract demo. In
+    # autumn-plains-random a VBLANK is due at a load openpete's renderer makes too.
+    foreach(_case spyro-3:card-save spyro-3:card-load spyro-2:card-save spyro-2:card-full-save spyro-2:card
+            spyro-2:card-load spyro-2:card-format spyro-2:card-with-save spyro-2:cutscene-intro spyro-2:autumn-plains-random
+            spyro-3:card spyro-3:card-with-save spyro-3:card-load-country-speedway spyro-3:card-load-molten-crater)
         string(REPLACE ":" ";" _case ${_case})
         list(GET _case 0 _g)
         list(GET _case 1 _row)

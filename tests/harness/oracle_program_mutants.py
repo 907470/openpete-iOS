@@ -39,9 +39,12 @@ QUERY, RETURN = "    openpete_sched_counter_own(1, sc, own);\n", "        if (an
 EARLY, ONCE = "        if (openpete_sched_current_record() < 100u)\n", "        static int s_left = 0;\n        if (openpete_sched_current_record() != 2000u || s_left++)\n"
 DISPATCH = "core/psx/dispatch.c"
 STORE, MARK = "word_gate(1, addr); rg_stores()->write_%s(addr, value);", "    s_cd_at_anchor = 1;\n    sched_charge_late(cpu);\n"
+GUEST = "run_as(0, s_recomp_module->dispatch, cpu, addr)"
+PORT = "    if (s_gate_depth || s_port_code) return;\n"
 # The rows: the gate's arguments, and its exit code for a program without a fault.
 DEMO = (("--game", "spyro-1", "--truncate", "8000"), 4)
 SAVE, LOAD = ((("--game", "spyro-3", "--recipe", f"games/spyro-3/reference-ares/oracle-card-{name}.conf"), 0) for name in ("save", "load"))
+RANDOM = (("--game", "spyro-2", "--recipe", "games/spyro-2/reference-ares/oracle-autumn-plains-random.conf", "--truncate", "2100"), 4)
 # What a run that stops at a difference shows beside it.
 STOPS = ["complaints", "exit", "records", "replay", "verifier"]
 # name, row, file, the texts changed and what each becomes, the checks that have to notice.
@@ -50,8 +53,12 @@ MUTANTS = (
     ("no comparison at a wait's return", DEMO, THUNKS, {RETURN: ""}, ["own-vsync"]),
     ("no comparison of the counter from record 100 on", DEMO, THUNKS, {QUERY: EARLY + QUERY, RETURN: EARLY + RETURN}, ["own-vsync"]),
     ("one query never compared though the run goes on", DEMO, THUNKS, {QUERY: ONCE + QUERY}, ["own-vsync"]),
+    ("a guest body an arm calls counts as the port's", RANDOM, DISPATCH, {GUEST: GUEST.replace("run_as(0", "run_as(1")}, sorted([*STOPS, "tolerated"])),
+    ("the port calls guest bodies past the mark", RANDOM, DISPATCH, {"s_recomp_handed.dispatch = guest_body;": "s_recomp_handed.dispatch = m->dispatch;"},
+     sorted([*STOPS, "tolerated"])),
     ("a VBLANK due at a store is delivered after it", SAVE, DISPATCH,
      {STORE % size: f"rg_stores()->write_{size}(addr, value); word_gate(1, addr);" for size in ("word", "half", "byte")}, STOPS),
+    ("the renderer's own loads are counted", RANDOM, DISPATCH, {PORT: "    if (s_gate_depth) return;\n"}, sorted([*STOPS, "tolerated"])),
     ("a VBLANK charged at the anchor belongs to the record before", LOAD, THUNKS, {MARK: "".join(MARK.splitlines(True)[::-1])}, sorted([*STOPS, "level-memory"])),
 )
 

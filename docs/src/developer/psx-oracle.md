@@ -940,10 +940,12 @@ linux-release build:
 | Spyro 2 | card-load-clock, card-full-save-clock | 1300, 520 | 12, 6 |
 | Spyro 2 | card-save-clock, card-format, card-format-clock | 600, 500, 800 | SKIP until their goldens are captured |
 | Spyro 2 | cutscene-intro | - | OUT: diverges at record 215 (above) |
-| Spyro 2 | ares-card, ares-card-full-save, ares-card-save | 20000, 520, 600 | 300, 8, 11 on a loaded machine |
+| Spyro 2 | ares-card, ares-card-with-save | 20000 | 300 on a loaded machine |
+| Spyro 2 | ares-autumn-plains-random, ares-card-format, ares-card-full-save, ares-card-load, ares-card-save, ares-cutscene-intro | 1598, 800, 520, 1300, 600, 1247 | 8 to 25 on a loaded machine |
 | Spyro 3 | stock, clock, card, card+save | 20000 | 173 |
 | Spyro 3 | card-load, card-save | 1200, 1490 | 12, 13 |
-| Spyro 3 | ares-card-load, ares-card-save | 1200, 1490 | 22, 20 on a loaded machine |
+| Spyro 3 | ares-card, ares-card-with-save | 20000 | 240 on a loaded machine |
+| Spyro 3 | ares-card-load, ares-card-load-country-speedway, ares-card-load-molten-crater, ares-card-save | 1200, 2300, 2300, 1490 | 20 to 30 on a loaded machine |
 
 The whole table took 957 s with `OPENPETE_ORACLE_JOBS=2`. The music-routing bounds (`MODE_RT_CLEARED_MIN`,
 `READS_RT_CLEAR_MAX`) come from the recipe and apply to a run that reached
