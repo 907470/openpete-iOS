@@ -32,7 +32,8 @@
 # both (all). A `--switch VBL` token adds the settings legs (switch_legs),
 # whose hold VBL, a VBL of the movie, lies between the freeze's start and the
 # dump; `--switch VBL:backdrop` where the game draws a copy of the level of
-# its own over the backdrop, which no setting changes.
+# its own over the backdrop, which no setting changes. `--moves`: see the pass
+# criterion.
 #
 # Legs per row: one headless capture; one live leg per tick scale (default
 # 0.25 0.5 1, --scales "A B ..."), Xvfb at the row's window (640x448 by
@@ -50,10 +51,13 @@
 # equals it too. Engagement (refused as VACUOUS, never PASS): each eager leg
 # logged `eager: engaged`, presented at least one intermediate scene, wrote
 # a reference, and its `[freeze-bd]` line counts rendered >= 1 and
-# displayed >= 1 (a render of a kept slot, not the canonical fallback); a
-# row with eager legs needs at least one whose reference differs from
-# bd-shot-f<pin> (tickn>0), or the reference cannot tell the displayed scene
-# from the tick's own frame. Pass criterion of the inline leg: its frozen_tex
+# displayed >= 1 (a render of a kept slot, not the canonical fallback). A leg
+# that rendered the pin's scene and not its reference's fails, whatever the
+# pictures: bd-live is named by the scene drawn. A `--moves` token says that
+# the world moves up to the pin; the reference of at least one eager leg must
+# then differ from bd-shot-f<pin> as well (tickn>0). Where the world stands still before
+# the screen opens, a leg that keeps up ends on the pin's own picture, and
+# only one too slow to show the last tick has another. Pass criterion of the inline leg: its frozen_tex
 # dump and its bd-live-f<pin> each equal bd-shot-f<pin>, 0 differing pixels;
 # engagement: its `[freeze-bd]` line counts rendered >= 1 and fallback >= 1
 # (a render of the canonical pin). The control reports its frozen dump
@@ -150,8 +154,9 @@ run_leg() {  # dir movie flim dump mode(headless|live|inline) scale bd(1|0)
 # `:backdrop` row.
 # One eager leg (eager_leg) turns the filter on alone: its backdrop is drawn
 # again from the kept ring slot, and `bare` counts the slots that were fed
-# without texel bounds, 0 wanted. It runs at a quarter of the tick rate, so
-# that a software device shows a scene of the draw the pause keeps.
+# without texel bounds, 0 wanted. Its ticks slow down to a twentieth ahead of
+# the pin, so that a software device beside other work shows a scene of the
+# draw the pause keeps.
 switch_legs() {  # dir movie flim dump hold pin
     local dir="$1" movie="$2" flim="$3" dump="$4" hold="$5" pin="$6" r k d bad=0 verdict why
     local copied=0; [[ "$hold" == *:backdrop ]] && { copied=1; hold="${hold%:backdrop}"; }
@@ -192,7 +197,7 @@ switch_legs() {  # dir movie flim dump hold pin
         done
     done
     ROW_ARGS=("${args[@]}" --texture-filter nearest)
-    ROW_ENV=("${envs[@]}" "OPENPETE_PAUSE_AT_VBL=$hold,400,0" OPENPETE_LIVE_SWITCH=p20:texture-filter=1)
+    ROW_ENV=("${envs[@]}" "OPENPETE_PAUSE_AT_VBL=$hold,400,0" "OPENPETE_LIVE_SWITCH=$((pin - 6)):tick_scale=0.05,p20:texture-filter=1")
     run_leg "$dir/eager-switched" "$movie" "$flim" "$dump" live 0.25 1 || echo "  leg eager-switched produced no log"
     eager_leg "$dir/eager-switched/run.log" "$pin" "$dump" || bad=1
     return "$bad"
@@ -262,7 +267,7 @@ while IFS='|' read -r bk2 flim dump pin launch; do
     rows=$((rows + 1))
     pg_split_launch "${launch:-}"
     # The harness's own tokens: the row's window and its leg set.
-    ROW_WIN="$WINDOW"; ROW_LEGS=eager; ROW_SWITCH=""; rest=(); next=""
+    ROW_WIN="$WINDOW"; ROW_LEGS=eager; ROW_SWITCH=""; ROW_MOVES=0; rest=(); next=""
     for t in "${ROW_ARGS[@]}"; do
         case "$next" in
             window) ROW_WIN="$t"; next=""; continue;;
@@ -273,6 +278,7 @@ while IFS='|' read -r bk2 flim dump pin launch; do
             --window) next=window;;
             --legs)   next=legs;;
             --switch) next=switch;;
+            --moves)  ROW_MOVES=1;;
             *)        rest+=("$t");;
         esac
     done
@@ -305,7 +311,7 @@ while IFS='|' read -r bk2 flim dump pin launch; do
         echo "[live-freeze-bd] game=$GAME bk2=$bk2 leg=headless verdict=VACUOUS reason=no bd-shot-f$pin.png (see $hd/run.log)"
         failed=$((failed + 1)); continue
     fi
-    seen=0
+    told=0
     for l in "${legs[@]}"; do
         IFS=: read -r kind scale bd <<<"$l"
         d="$OUT/$tag/$kind-$scale"
@@ -336,9 +342,10 @@ while IFS='|' read -r bk2 flim dump pin launch; do
             rdiff="$(op_px_diff "$d/bd-live-f${rv:-none}.png" "$ref")"
             if (( eager == 0 || inter == 0 )); then verdict=VACUOUS; why="eager not engaged (engaged=$eager intermediates=$inter)"
             elif (( rendered == 0 || displayed == 0 )); then verdict=VACUOUS; why="rendered=$rendered displayed=$displayed"
+            elif [[ -f "$ref" && ! -f "$d/bd-live-f$rv.png" && -f "$d/bd-live-f$pin.png" ]]; then verdict=FAIL; why="the pin's scene was drawn, not f$rv"
             elif ! [[ "$diff" =~ ^[0-9]+$ && "$rdiff" =~ ^[0-9]+$ ]]; then verdict=VACUOUS; why="dump $diff/$rdiff"
             elif (( diff != 0 || rdiff != 0 )); then verdict=FAIL; fi
-            [[ "$tickn" =~ ^[0-9]+$ ]] && (( tickn > 0 )) && seen=$((seen + 1))
+            [[ "$tickn" =~ ^[1-9][0-9]*$ ]] && told=$((told + 1))
         fi
         [[ "$verdict" == PASS ]] || failed=$((failed + 1))
         echo "[live-freeze-bd] game=$GAME bk2=$bk2 leg=$kind-$scale ref=f${rv:-none} diff=$diff render_diff=$rdiff" \
@@ -347,7 +354,7 @@ while IFS='|' read -r bk2 flim dump pin launch; do
     if [[ -n "$ROW_SWITCH" ]]; then
         switch_legs "$OUT/$tag" "$movie" "$flim" "$dump" "$ROW_SWITCH" "$pin" || failed=$((failed + 1))
     fi
-    if (( seen == 0 )) && [[ "$ROW_LEGS" != inline ]]; then
+    if (( ROW_MOVES && told == 0 )); then
         echo "[live-freeze-bd] game=$GAME bk2=$bk2 verdict=VACUOUS reason=no live reference differs from bd-shot-f$pin.png"
         failed=$((failed + 1))
     fi

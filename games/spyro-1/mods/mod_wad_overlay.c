@@ -42,6 +42,7 @@
 #include "openpete_log.h"
 #include "openpete_str.h"
 #include "openpete_mods.h"
+#include "openpete_paths.h"
 #include "openpete_psx.h"
 
 #include <stdio.h>
@@ -139,6 +140,17 @@ static int level_index_to_id(int idx) {
     return (idx / 6 + 1) * 10 + idx % 6;
 }
 
+/** @brief Writes the path below an asset root of a level's override file, `wad/levelID.KIND.bin` with `id` in two digits. */
+static void wad_rel(int id, const char* kind, char* out, size_t cap) {
+    snprintf(out, cap, "wad/level%02d.%s.bin", id, kind);
+}
+
+int spyro1_mod_wad_level_file(int i, char* out, size_t cap) {
+    if (i < 0 || i >= 2 * WAD_LEVELS) return -1;
+    wad_rel(level_index_to_id(i >> 1), (i & 1) ? "ovl" : "data", out, cap);
+    return 0;
+}
+
 /** @brief Builds the override file path logical level `id` would take from one asset root.
  *
  * The path is `ROOT/wad/levelID.KIND.bin`: the root's directory, `id` in
@@ -157,7 +169,9 @@ static int wad_override_path(int id, const char* kind, int root, char* out,
     const char* owner = NULL;
     const char* dir = openpete_mods_asset_root(root, &owner);
     if (!dir) return -1;
-    snprintf(out, cap, "%s/wad/level%02d.%s.bin", dir, id, kind);
+    char rel[48];
+    wad_rel(id, kind, rel, sizeof rel);
+    snprintf(out, cap, "%s/%s", dir, rel);
     if (owner_out) *owner_out = owner;
     return 0;
 }
@@ -165,13 +179,15 @@ static int wad_override_path(int id, const char* kind, int root, char* out,
 /** @brief Resolves the winning WAD override for logical level `id` against the current enabled set.
  *
  * Walks the asset roots from the highest priority (last registered) down
- * and takes the first whose owner is enabled (or unowned) and which ships
+ * and takes the first that serves and which ships
  * `wad/levelID.KIND.bin` of exactly `want_len` bytes, the length the
  * guest WAD TOC declares for the entry. A resize mod declares its new
  * length in that table; a file of any other size never serves. A level's
- * files serve as a set: an ovl serves only when the same root's data file,
- * if present, is `want_data_len` bytes, so a root shipping a whole level
- * never leaks its code overlay into a stock load of the same sectors.
+ * files serve as a set: an ovl serves only when the same mod's data file,
+ * if present, is `want_data_len` bytes, so a mod shipping a whole level
+ * never leaks its code overlay into a stock load of the same sectors. Of a
+ * mod with several roots only the one openpete_mods_asset_find names is
+ * asked for a file.
  * @param id The logical level id.
  * @param kind "data" or "ovl".
  * @param want_len The byte length the guest TOC declares for this entry.
@@ -190,12 +206,13 @@ static int wad_find_override(int id, const char* kind, uint32_t want_len,
     int is_ovl = kind[0] == 'o';
     for (int r = openpete_mods_asset_root_count() - 1; r >= 0; r--) {
         const char* owner = NULL;
-        char p[1088];
-        if (wad_override_path(id, kind, r, p, sizeof p, &owner) != 0)
-            continue;
+        char p[OPENPETE_PATH_MAX], rel[48];
         /* A live-disabled mod's assets must not reach the guest; the slot
          * falls through to the next enabled mod that supplies this level. */
-        if (owner && owner[0] && !openpete_mods_is_enabled(owner)) continue;
+        if (!openpete_mods_asset_root_serves(r)) continue;
+        wad_rel(id, kind, rel, sizeof rel);
+        if (openpete_mods_asset_find(r, rel, p, sizeof p) != r) continue;
+        (void)openpete_mods_asset_root(r, &owner);
         if (!owner || !owner[0]) owner = "?";
         struct stat st;
         if (stat(p, &st) != 0) continue;
@@ -207,9 +224,10 @@ static int wad_find_override(int id, const char* kind, uint32_t want_len,
             continue;
         }
         if (is_ovl) {
-            char dp[1088];
+            char dp[OPENPETE_PATH_MAX];
             struct stat ds;
-            if (wad_override_path(id, "data", r, dp, sizeof dp, NULL) == 0 &&
+            wad_rel(id, "data", rel, sizeof rel);
+            if (openpete_mods_asset_find(r, rel, dp, sizeof dp) >= 0 &&
                 stat(dp, &ds) == 0 &&
                 (uint32_t)ds.st_size != want_data_len)
                 continue; /* whole-level set: data mismatched -> hold ovl */
@@ -286,7 +304,7 @@ static void wad_init(void) {
     int overrides = 0;
     for (int id = 10; id <= 69; id++) {
         for (int r = openpete_mods_asset_root_count() - 1; r >= 0; r--) {
-            char p[1088];
+            char p[OPENPETE_PATH_MAX];
             struct stat st;
             if (wad_override_path(id, "data", r, p, sizeof p, NULL) == 0 &&
                 stat(p, &st) == 0) { overrides++; break; }
@@ -354,7 +372,7 @@ static void wad_seg_latch(int i) {
     const char* kind = (i & 1) ? "ovl" : "data";
     wad_seg_t* L = wad_seg_at(i);
     const int lid = level_index_to_id(i >> 1);
-    char path[1088];
+    char path[OPENPETE_PATH_MAX];
     const char* owner = NULL;
     /* Which LOGICAL level is streaming this segment? Ask the
      * guest: the id in flight (g_NextLevelId during a load,
@@ -399,7 +417,7 @@ static void wad_seg_latch(int i) {
     const char* cstem = NULL;
     if (openpete_mods_custom_files_for(serve_id, &cdir, &cstem)) {
         struct stat st;
-        char dp[1088];
+        char dp[OPENPETE_PATH_MAX];
         openpete_mods_custom_asset_path(cdir, cstem, kind[0] == 'o',
                                         path, sizeof path);
         openpete_mods_custom_asset_path(cdir, cstem, 0, dp, sizeof dp);

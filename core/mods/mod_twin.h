@@ -55,6 +55,8 @@ struct openpete_mod_form {
     size_t    words[OPENPETE_MOD_TWIN_PROFILES];
     uint8_t   outcome[OPENPETE_MOD_TWIN_PROFILES]; /* OPENPETE_FORM_* */
     unsigned  alpha_kept;        /* bit p: profile p's form is proven to keep the alpha (mod_spv_alpha.h) */
+    char      pair[65];          /* of a material's forms of a mod's filter: the hash of the modules, "" for none (mod_filter_mark.h) */
+    int       refused;           /* display owner: the driver refused a profile, and that is in the log; the modules are kept for the run (mod_twin_trim) */
 };
 
 /* The plain module of one profile. */
@@ -68,6 +70,7 @@ struct openpete_mod_twin {
     atomic_int        refs;     /* the owner's, and one for each build under way */
     mod_twin_build_fn build;
     const char*       owner;    /* mod id for log lines; process lifetime */
+    const char*       named;    /* the mod the menus name: the owner, or a combined module's first member's; process lifetime */
     void*             in;       /* the build's input */
     int               in_owned; /* freed with the head */
     int               engine;   /* a stage of the engine and no material */
@@ -122,7 +125,7 @@ void mod_form_fail(openpete_mod_form* f, int profile, int memory);
  * @param n Their count. */
 void mod_twin_trim(openpete_mod_twin* t, const openpete_filter_t* const* use, int n);
 
-/** @brief Drop a reference; the last frees the head, its records and an owned input.
+/** @brief Drop a reference; the last frees the head, its records and an owned input, and begins the count of the marks that are still waiting for the driver (openpete_mods_form_shown).
  *
  * @param t The head, or NULL. */
 void mod_twin_release(openpete_mod_twin* t);

@@ -52,6 +52,11 @@ static const openpete_recomp_module s_recomp_sentinel = {
     recomp_unregistered_dispatch,
 };
 static const openpete_recomp_module* s_recomp_module = &s_recomp_sentinel;
+static int guest_body(CPUState* cpu, uint32_t addr);
+static int       s_rg_state = 0;   /* the word gate's wrappers: 0 undecided, 1 installed, -1 not needed */
+/* What the runtime is handed: the registered module, its dispatch behind guest_body. */
+static openpete_recomp_module s_recomp_handed OP_SEALED(recomp);
+OP_SEAL_DEFINE(recomp);
 
 int openpete_recomp_register(const openpete_recomp_module* m) {
     if (!m || m->abi_version != OPENPETE_RECOMP_ABI_VERSION) {
@@ -60,7 +65,10 @@ int openpete_recomp_register(const openpete_recomp_module* m) {
                     m ? m->abi_version : 0u, OPENPETE_RECOMP_ABI_VERSION);
         return -1;
     }
+    op_seal_check(recomp);
     s_recomp_module = m;
+    s_recomp_handed = *m;
+    s_recomp_handed.dispatch = guest_body;
     OPL_INFO_F("dispatch", "recomp module registered (codegen=%s rom=%s)",
                m->codegen_stamp ? m->codegen_stamp : "?",
                (m->rom_sha256 && m->rom_sha256[0]) ? m->rom_sha256 : "-");
@@ -77,7 +85,7 @@ void openpete_recomp_module_set_path(const char* path) {
 const char* openpete_recomp_module_path(void) { return s_recomp_module_path; }
 
 const openpete_recomp_module* openpete_recomp_module_get(void) {
-    return s_recomp_module;
+    return s_recomp_module == &s_recomp_sentinel ? s_recomp_module : &s_recomp_handed;
 }
 
 /* The canonical-SX FIFO (openpete_canonical_sx{0,1,2}_q16) is defined in
@@ -132,7 +140,7 @@ static void note_miss(uint32_t addr, uint32_t ra, uint32_t sp) {
 }
 
 void call_by_address(CPUState* cpu, uint32_t addr) {
-    if (s_recomp_module->dispatch(cpu, addr)) return;
+    if (s_rg_state > 0 ? guest_body(cpu, addr) : s_recomp_module->dispatch(cpu, addr)) return;
 
     /* A jump to 0xA0/0xB0/0xC0 is a BIOS service call, not a missing
      * translation: the BIOS is not part of the recompiled image. */
@@ -647,26 +655,62 @@ int  openpete_psxtrace_gate_host_active(void) { return s_gate_depth > 0; }
  * psyq_sched_clock_gate.
  * @param cpu Guest CPU state.
  * @param addr Guest address of the function entered. */
-/* The clock replay's read gate: while the golden holds `.vblpos` rows that
+/* The clock replay's word gate: while the golden holds `.vblpos` rows that
  * end at a game load of a RAM word, the guest's loads run through these
- * wrappers, which pass each load outside a host-initiated call to
- * psyq_sched_clock_read_gate before the load reads memory. Installed once,
- * at the first counted gate hit; never installed off the clock replay. */
+ * wrappers, and while it holds rows that end at a store, the guest's stores
+ * do; each access outside a host-initiated call goes to
+ * psyq_sched_clock_word_gate before it reaches memory, unless it is the
+ * port's own (s_port_code). Installed once, at
+ * the first counted gate hit; never installed off the clock replay. */
+/* The guest's own accesses alone are counted. An override arm is the port's
+ * code (a renderer's feed, a thunk, a mod): s_port_code is 1 while one runs
+ * and 0 again for the guest body it calls, so that what the arm reads for
+ * itself moves no count. Its workers read on threads of their own, where no
+ * guest code runs. An arm and a body always return: the game has one fiber,
+ * made once, nothing jumps out of a call, and a savestate that is loaded
+ * replaces the guest's memory and registers, not the fiber's stack.
+ *
+ * A PsyQ thunk or a BIOS call that guest code makes is no override arm and has
+ * no mark: what it reads for itself is counted, where the reference left its
+ * library's code out. That can only turn a row red: a word a row names is then
+ * counted once too often and its VBLANK comes early. No thunk reads a word that
+ * a recording names. */
+static int       s_port_code OP_GUARDED_BY(sim) = 0;
 static CPUState* s_rg_cpu = NULL;
-static int       s_rg_state = 0;   /* 0 undecided, 1 installed, -1 not needed */
 static uint32_t (*s_rg_read_word)(uint32_t);
 static uint16_t (*s_rg_read_half)(uint32_t);
 static uint8_t  (*s_rg_read_byte)(uint32_t);
 static uint32_t (*s_rg_lwl)(uint32_t, uint32_t);
 static uint32_t (*s_rg_lwr)(uint32_t, uint32_t);
+/* The stores the wrappers go over. */
+typedef struct {
+    void (*write_word)(uint32_t, uint32_t);
+    void (*write_half)(uint32_t, uint16_t);
+    void (*write_byte)(uint32_t, uint8_t);
+    void (*swl)(uint32_t, uint32_t);
+    void (*swr)(uint32_t, uint32_t);
+} rg_stores_t;
+static rg_stores_t s_rg_stores OP_GUARDED_BY(sim);
 
-/** @brief Pass one guest load to the clock replay's read gate unless it is inside a host-initiated call.
- * @param addr Guest address of the load. */
-static void read_gate(uint32_t addr) {
-    if (s_gate_depth) return;
-    extern void psyq_sched_clock_read_gate(CPUState* cpu, uint32_t addr) __attribute__((weak));
-    if (psyq_sched_clock_read_gate) psyq_sched_clock_read_gate(s_rg_cpu, addr);
+/** @brief Return the stores the word gate's wrappers go over; the guest's stores run on the sim thread alone, which is checked here.
+ * @return They. */
+static rg_stores_t* rg_stores(void) {
+    OP_ROLE_ASSERT(sim);
+    return &s_rg_stores;
 }
+
+/** @brief Pass one guest access to the clock replay's word gate unless it is inside a host-initiated call or the port's own.
+ * @param store 1 for a store, 0 for a load.
+ * @param addr Guest address of the access. */
+static void word_gate(int store, uint32_t addr) {
+    if (!(op_role_mask() & OP_ROLE_BIT_sim)) return;   /* a worker reading for a renderer */
+    OP_ROLE_ASSERT(sim);
+    if (s_gate_depth || s_port_code) return;
+    extern void psyq_sched_clock_word_gate(CPUState* cpu, int store, uint32_t addr) __attribute__((weak));
+    if (psyq_sched_clock_word_gate) psyq_sched_clock_word_gate(s_rg_cpu, store, addr);
+}
+/** @brief Pass one guest load to the word gate. @param addr Guest address of the load. */
+static void read_gate(uint32_t addr) { word_gate(0, addr); }
 /** @brief Read gate, then the word load it wraps. @param addr Guest address. @return The word. */
 static uint32_t rg_read_word(uint32_t addr) { read_gate(addr); return s_rg_read_word(addr); }
 /** @brief Read gate, then the halfword load it wraps. @param addr Guest address. @return The halfword. */
@@ -678,12 +722,41 @@ static uint32_t rg_lwl(uint32_t addr, uint32_t rt) { read_gate(addr); return s_r
 /** @brief Read gate, then the `lwr` it wraps. @param addr Guest address. @param rt Register value. @return The merged value. */
 static uint32_t rg_lwr(uint32_t addr, uint32_t rt) { read_gate(addr); return s_rg_lwr(addr, rt); }
 
-/** @brief Install the read gate's wrappers over cpu's load functions when the clock replay has `read` rows; decided once.
+/** @brief Word gate, then the word store it wraps. @param addr Guest address. @param value The word. */
+static void rg_write_word(uint32_t addr, uint32_t value) { word_gate(1, addr); rg_stores()->write_word(addr, value); }
+/** @brief Word gate, then the halfword store it wraps. @param addr Guest address. @param value The halfword. */
+static void rg_write_half(uint32_t addr, uint16_t value) { word_gate(1, addr); rg_stores()->write_half(addr, value); }
+/** @brief Word gate, then the byte store it wraps. @param addr Guest address. @param value The byte. */
+static void rg_write_byte(uint32_t addr, uint8_t value) { word_gate(1, addr); rg_stores()->write_byte(addr, value); }
+/** @brief Word gate, then the `swl` it wraps. @param addr Guest address. @param rt Register value. */
+static void rg_swl(uint32_t addr, uint32_t rt) { word_gate(1, addr); rg_stores()->swl(addr, rt); }
+/** @brief Word gate, then the `swr` it wraps. @param addr Guest address. @param rt Register value. */
+static void rg_swr(uint32_t addr, uint32_t rt) { word_gate(1, addr); rg_stores()->swr(addr, rt); }
+
+/** @brief Install the word gate's wrappers over cpu's store functions.
  * @param cpu Guest CPU state. */
-static void read_gate_install(CPUState* cpu) {
-    if (!openpete_sched_vblpos_read_words()) { s_rg_state = -1; return; }
-    s_rg_state = 1;
+static void store_gate_install(CPUState* cpu) {
+    rg_stores_t* const under = rg_stores();
+    under->write_word = cpu->write_word;
+    cpu->write_word = rg_write_word;
+    under->write_half = cpu->write_half;
+    cpu->write_half = rg_write_half;
+    under->write_byte = cpu->write_byte;
+    cpu->write_byte = rg_write_byte;
+    under->swl = cpu->swl;
+    cpu->swl = rg_swl;
+    under->swr = cpu->swr;
+    cpu->swr = rg_swr;
+}
+
+/** @brief Install the word gate's wrappers over cpu's loads, its stores or both, as the clock replay has rows that name them; decided once.
+ * @param cpu Guest CPU state. */
+static void word_gate_install(CPUState* cpu) {
+    const int loads = openpete_sched_vblpos_words(0), stores = openpete_sched_vblpos_words(1);
+    s_rg_state = loads || stores ? 1 : -1;
     s_rg_cpu = cpu;
+    if (stores) store_gate_install(cpu);
+    if (!loads) return;
     s_rg_read_word = cpu->read_word; cpu->read_word = rg_read_word;
     s_rg_read_half = cpu->read_half; cpu->read_half = rg_read_half;
     s_rg_read_byte = cpu->read_byte; cpu->read_byte = rg_read_byte;
@@ -695,15 +768,56 @@ static void read_gate_install(CPUState* cpu) {
  *
  * Skipped for the re-entry a re-dispatch makes, inside a nested gate, and
  * off clock replay. The first counted entry installs the guest load
- * wrappers that let a delivery land at a read target instead of an entry.
+ * and store wrappers that let a delivery land at a word instead of an entry.
  * @param cpu Guest CPU state.
  * @param addr Guest address of the function entered. */
 static void gate_clock(CPUState* cpu, uint32_t addr) {
     if (addr == s_gate_redispatch) { s_gate_redispatch = 0; return; }
     if (s_gate_depth || !openpete_sched_clock_replay()) return;
-    if (!s_rg_state) read_gate_install(cpu);
+    if (!s_rg_state) word_gate_install(cpu);
     extern void psyq_sched_clock_gate(CPUState* cpu, uint32_t addr) __attribute__((weak));
     if (psyq_sched_clock_gate) psyq_sched_clock_gate(cpu, addr);
+}
+
+/** @brief Say once that a guest body was entered while the port's code was marked: an arm called it past guest_body, and the replay's count lacks what it reads and stores.
+ * @param addr Guest address of the body. */
+static void entered_as_port(uint32_t addr) OP_REQUIRES(sim) {
+    static uint32_t s_named[16] OP_GUARDED_BY(sim);
+    size_t i = 0;
+    while (i < sizeof(s_named) / sizeof(s_named[0]) && s_named[i] != 0u && s_named[i] != addr) i++;
+    if (i == sizeof(s_named) / sizeof(s_named[0]) || s_named[i] == addr) return;
+    s_named[i] = addr;
+    OPL_ERROR_F("dispatch", "guest body 0x%08X was called from the port's code directly: the replay counted none of its loads and stores "
+                "(call it through openpete_recomp_module_get()->dispatch)", addr);
+}
+
+/** @brief Run fn as the port's code or as the guest's, for the word gate's count, and restore whose code called it.
+ * @param port 1 for an override arm, 0 for a guest body.
+ * @param fn The arm or the body.
+ * @param cpu Guest CPU state.
+ * @param addr Guest address of the function.
+ * @return fn's. */
+static int run_as(int port, int (*fn)(CPUState*, uint32_t), CPUState* cpu, uint32_t addr) {
+    OP_ROLE_ASSERT(sim);
+    const int outer = s_port_code;
+    if (port && outer) entered_as_port(addr);   /* an arm runs at a body's entry, which guest_body has marked as the guest's */
+    s_port_code = port;
+    const int ran = fn(cpu, addr);
+    s_port_code = outer;
+    return ran;
+}
+
+/** @brief Run the guest body of a function for the runtime: the registered module's dispatch.
+ *
+ * An override arm calls recompiled code through here, by the module's
+ * dispatch or by call_by_address. A call by name does not link where the module
+ * is a shared object (games/<game>/module_imports.h lists none), and
+ * entered_as_port reports any other way past this.
+ * @param cpu Guest CPU state.
+ * @param addr Guest address of the function.
+ * @return The dispatch's: 1 when addr is translated. */
+static int guest_body(CPUState* cpu, uint32_t addr) {
+    return s_rg_state > 0 ? run_as(0, s_recomp_module->dispatch, cpu, addr) : s_recomp_module->dispatch(cpu, addr);
 }
 
 /** @brief Run the game's override arms for addr with addr marked as the address a re-dispatch re-enters.
@@ -718,7 +832,7 @@ static int gate_override(CPUState* cpu, uint32_t addr) {
     if (!game) return 0;
     const uint32_t outer = s_gate_redispatch;
     s_gate_redispatch = addr;
-    const int handled = game(cpu, addr);
+    const int handled = s_rg_state > 0 ? run_as(1, game, cpu, addr) : game(cpu, addr);
     s_gate_redispatch = outer;
     return handled;
 }

@@ -246,9 +246,6 @@ int    shadow_ellipse_fit(const float ring[SHADOW_FAN_RING][3], shadow_ellipse* 
 int    shadow_ellipse_place(const shadow_ellipse* prev, const float prev_rot[3], const shadow_ellipse* curr,
                             const float curr_rot[3], float t, float out[3][3]);
 
-/** @brief Reports whether the player's shadow is drawn as an ellipse; OPENPETE_SHADOW_QUALITY=high turns it on.
- * @return 1 when on, else 0. */
-int    shadow_quality_high(void);
 /** @brief Places the fan's ellipse from the ticks' poses, or marks the fan as the ring.
  *
  * A newer pose without area leaves the fan drawing nothing.
@@ -258,7 +255,7 @@ int    shadow_quality_high(void);
  * @param up The world heights of the anchor at `prev` and at `curr`.
  * @param alpha The phase, 0 at `prev` and 1 at `curr`. */
 void   shadow_fan_set_ellipse(shadow_fan* f, const shadow_pose* prev, const shadow_pose* curr,
-                              const double up[2], double alpha);
+                              const double up[2], double alpha) OP_REQUIRES(sim);
 
 /** @brief Hands the renderer the fan's footprint block and feeds the fan triangles and the prism hull.
  *
@@ -369,8 +366,7 @@ void   shadow_reextract(CPUState* cpu) OP_REQUIRES(sim);
  * the set of mobys whose shadows it drew. The list is chosen by
  * cut_held_set_pick: the previous copy swapped in, the current copy when tick
  * N built none, or no list when tick N-1 built none; whether tick N drew the
- * path does not gate the held feed, and a fixed-address list walks its copy
- * instead of being re-read. Call on before shadow_reextract and off after it.
+ * path does not gate the held feed. Call on before shadow_reextract and off after it.
  * @param on Nonzero to choose the held list, zero to restore.
  * @return 1 while a held list is walked, else 0. */
 int    shadow_replay_prev_list(int on);

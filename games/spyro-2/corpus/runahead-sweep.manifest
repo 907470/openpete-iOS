@@ -25,3 +25,9 @@ open-pause-menu.bk2 | 1391 | 40 | 1 2 3 | OPENPETE_INTERMEDIATE_ALPHA=1.0
 # his shadow. The window starts after VBL 1378: around it his pose in the fall
 # differs on the ticks led across it.
 colossus-ice-skating.bk2 | 1380 | 53 | 1 2 3
+#
+# summer-forest-camera-pan at 16:9 with extended LOD: the widened cull admits
+# mobys the 4:3 queue lacks, while the camera pans. The occlusion cull decides
+# from the rects of earlier presents, which a leg's first captured tick lacks, so
+# the row runs without it.
+summer-forest-camera-pan.bk2 | 2415 | 40 | 1 3 | OPENPETE_MOBY_OCCLUSION=0 --aspect 16:9 --lod extended

@@ -6,6 +6,7 @@
 #include "openpete_log.h"
 #include "openpete_memcard.h"
 #include "openpete_psx.h"
+#include "openpete_state_hash.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -13,13 +14,9 @@
 #include <string.h>
 
 #include <SDL3/SDL.h>
+#include "openpete_thread_roles.h"   /* OP_REQUIRES */
 extern SDL_AtomicInt openpete_vbl;
 extern SDL_AtomicInt openpete_vbl_device;
-
-/* Provided by run.c (gameplay_hash_compute_ex). Mirrors the Lua dumper's
- * scripts/openpete_state_hash.lua so the value-equality check is
- * meaningful. */
-extern uint64_t gameplay_hash_compute_ex(uint64_t* out_per_region);
 
 #define PSXTRACE_VERSION        2u
 #define PSXTRACE_FRMR_MAGIC     0x524D5246u  /* 'FRMR' */
@@ -1205,7 +1202,7 @@ static void ratchet_finalize(openpete_psxtrace_t* t, int eof_reached) {
     t->hard_fail_reason = "ratchet-stale";
 }
 
-void openpete_psxtrace_finalize(openpete_psxtrace_t* t) {
+void openpete_psxtrace_finalize(openpete_psxtrace_t* t) OP_REQUIRES(sim) {
     /* A transient burst still open when the WHOLE trace was consumed never
      * re-converged -> hard fail. But if the run was cut short (frame-limit,
      * crash, fast smoke) before the trace's end, an open burst is merely
@@ -1360,7 +1357,7 @@ static void report_vbl_deltas(const openpete_psxtrace_t* t) {
                    t->records_uncompared, t->records_skipped);
 }
 
-void openpete_psxtrace_exit_report(openpete_psxtrace_t* t) {
+void openpete_psxtrace_exit_report(openpete_psxtrace_t* t) OP_REQUIRES(sim) {
     OPL_INFO_F("psxtrace",
                "summary: records=%u frames_compared=%llu not_compared=%u skipped=%u "
                "hash_mismatches=%llu first_div_frame=%u "

@@ -246,8 +246,8 @@ names; the `state_regions_derivation_<game>` ctest re-derives it with
 one source of the game's disc and boot flags for the shell and Python
 harnesses (`scripts/presentation-game.sh`, `scripts/lib/game_conf.py`).
 The golden itself is generated, never committed:
-`tests/harness/check_psx_oracle.sh --game <game>` captures it from the
-reference build on the first run and verifies against it after; a
+`scripts/capture_golden.sh` captures it from the reference build and
+`tests/harness/check_psx_oracle.sh --game <game>` verifies against it; a
 ctest row `psx_oracle_match_<game>` runs it under `ctest -L oracle`. A new
 game's acceptance is the gate at PASS over 20000 records with a POKE
 negative control failing at its record

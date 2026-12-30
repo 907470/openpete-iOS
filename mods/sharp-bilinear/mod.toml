@@ -1,0 +1,30 @@
+# sharp-bilinear: the hard squares of the unfiltered picture, with clean edges.
+# Each texel stays one flat colour and only the last pixel before the next one is
+# mixed, so squares keep an even width and do not crawl when the camera moves.
+# Far away, where a texel is no wider than a pixel, it is plain bilinear.
+#
+# uses: `[[filter]]` - a filter that asks how large a texel is on the screen (`px`)
+# uses: `[texture_filter.channels]` - `any`, every textured surface
+
+[mod]
+id      = "sharp-bilinear"
+name    = "Sharp Bilinear"
+version = "0.1.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 14           # texture filters
+state    = "none"      # nothing derived from guest history
+runahead = "pure"      # no tick hooks
+sim_mutative = false
+
+[[filter]]
+name      = "sharp"
+shader    = "shaders/sharp.glsl"
+footprint = "2x2"      # the four texels round the pixel
+picks     = 4
+sees      = "nothing"
+
+[texture_filter]
+label = "SHARP"
+
+[texture_filter.channels]
+any = "sharp"

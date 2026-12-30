@@ -8,6 +8,7 @@
 #include "openpete_mods.h"
 #include "openpete_mod_api.h"
 #include "openpete_log.h"
+#include "mod_files.h"
 #include "mod_vec.h"
 #include "game_extras.h" /* game_is_gameplay_live, game_read_player_pose */
 
@@ -15,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* bk2 status mirror: run.c publishes per sim frame while a movie is
  * loaded; zero-initialized = "no movie" for movie-less sessions. The
@@ -100,23 +102,48 @@ void openpete_mods_game_state_sampled(openpete_mods_game_state_t* out) {
  * openpete_mods_toggle_epoch() so a flip invalidates it. A consumer that
  * instead bakes the roots into a one-shot scan is restart-scoped, and
  * its Mods-panel row has to say so. A first enable during the session
- * appends its root here at the tail (= highest priority). */
+ * appends its root here at the tail (= highest priority).
+ *
+ * A mod with a prepare step has up to three roots, one behind the other,
+ * the one its own files win from last. When its made files are replaced a
+ * new set is appended and the roots before it are retired: a retired root
+ * keeps its index and serves nothing. In this order a consumer on another
+ * thread never finds the mod without files.
+ *
+ * Threads: the sim thread appends and retires, and the main thread before it
+ * runs. The sound pack, music and level data read there. The texture pack
+ * also reads from the present thread, at any moment of an append. */
 
-/* Roots the table allocates up front; it grows past this. */
-#define ASSET_ROOTS_INIT 16
+/* Roots per block of the table. */
+#define ASSET_ROOTS_BLOCK 16
 
 typedef struct {
-    char        dir[1024];
+    char        dir[OPENPETE_PATH_MAX];
     const char* owner;
+    _Atomic int retired;
 } asset_root_t;
-static mod_fvec s_roots;   /* asset_root_t, append-only, index-stable */
+/* asset_root_t, append-only. In blocks, which never move: the thread that
+ * draws asks whether a root serves while the sim thread appends one. */
+static mod_cvec s_roots;
+/* Roots a reader may ask for. Stored with release after a root's fields, so
+ * whoever loads the count sees each root below it whole: a texture source
+ * made from a half-written one would stay empty for the session. */
+static _Atomic int s_roots_ready;
 
-int openpete_mods_register_asset_root(const char* dir, const char* owner) {
-    if (!dir || !dir[0]) return -1;
+/** @brief Return root @p i, or NULL when there is none ready. */
+static asset_root_t* root_at(int i) {
+    return i < 0 || i >= openpete_mods_asset_root_count() ? NULL : (asset_root_t*)mod_cvec_at(&s_roots, (size_t)i);
+}
+
+/** @brief Append one directory to the root table and register its own textures.
+ * @param dir The directory.
+ * @param owner The mod's id, valid for the process.
+ * @return 0, or -1 when the table cannot grow. */
+static int root_add(const char* dir, const char* owner) {
     if (!s_roots.elem_size)
-        mod_fvec_init(&s_roots, sizeof(asset_root_t), ASSET_ROOTS_INIT,
-                      "asset_roots", ASSET_ROOTS_INIT);
-    asset_root_t* r = (asset_root_t*)mod_fvec_push(&s_roots);
+        mod_cvec_init(&s_roots, sizeof(asset_root_t), ASSET_ROOTS_BLOCK,
+                      "asset_roots", ASSET_ROOTS_BLOCK);
+    asset_root_t* r = (asset_root_t*)mod_cvec_push(&s_roots);
     if (!r) {
         OPL_WARN_F("mods", "asset-root table allocation failed - %s's "
                    "assets ignored", owner ? owner : "?");
@@ -135,21 +162,58 @@ int openpete_mods_register_asset_root(const char* dir, const char* owner) {
             OPL_INFO_F("mods", "asset root %s: %d own-texture PNG(s)",
                        r->dir, n);
     }
+    atomic_store_explicit(&s_roots_ready, (int)mod_cvec_count(&s_roots), memory_order_release);
     return 0;
 }
 
 /* Documented at the declaration in openpete_mods.h. */
+int openpete_mods_register_asset_roots(const openpete_mod_asset_dirs_t* dirs, const char* owner) {
+    int rc = 0;
+    for (int i = dirs->n - 1; i >= 0; i--)
+        if (root_add(dirs->dir[i], owner) != 0) rc = -1;
+    return rc;
+}
+
+/* Documented at the declaration in openpete_mods.h. */
+void openpete_mods_retire_asset_roots(const char* owner, int before) {
+    for (int i = 0; i < before; i++) {
+        asset_root_t* r = root_at(i);
+        if (r && r->owner && strcmp(r->owner, owner) == 0) atomic_store(&r->retired, 1);
+    }
+}
+
+/* Documented at the declaration in openpete_mods.h. */
 int openpete_mods_asset_root_count(void) {
-    return (int)mod_fvec_count(&s_roots);
+    return atomic_load_explicit(&s_roots_ready, memory_order_acquire);
+}
+
+/* Documented at the declaration in openpete_mods.h. */
+int openpete_mods_asset_root_serves(int i) {
+    asset_root_t* r = root_at(i);
+    return r && !atomic_load(&r->retired) &&
+           (!r->owner || !r->owner[0] || openpete_mods_is_enabled(r->owner));
+}
+
+/* Documented at the declaration in openpete_mods.h. */
+int openpete_mods_asset_find(int root, const char* rel, char* out, size_t cap) {
+    const asset_root_t* of = root_at(root);
+    if (!of) return -1;
+    for (int i = openpete_mods_asset_root_count() - 1; i >= 0; i--) {
+        asset_root_t* r = root_at(i);
+        struct stat st;
+        if (i != root && (!r->owner || !of->owner || strcmp(r->owner, of->owner) != 0)) continue;
+        if (atomic_load(&r->retired)) continue;
+        const int n = snprintf(out, cap, "%s/%s", r->dir, rel);
+        if (n >= 0 && (size_t)n < cap && stat(out, &st) == 0 && !S_ISDIR(st.st_mode)) return i;
+    }
+    return -1;
 }
 
 /* Documented at the declaration in openpete_mods.h. Every caller copies
  * the returned dir inside the call. */
 const char* openpete_mods_asset_root(int i, const char** owner) {
-    const asset_root_t* r;
-    if (i < 0) return NULL;
-    r = (const asset_root_t*)mod_fvec_at(&s_roots, (size_t)i);
-    if (!r) return NULL;
+    asset_root_t* r = root_at(i);
+    if (!r || atomic_load(&r->retired)) return NULL;
     if (owner) *owner = r->owner;
     return r->dir;
 }

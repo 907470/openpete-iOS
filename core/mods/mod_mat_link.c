@@ -332,12 +332,14 @@ openpete_mod_link_ctx_t* openpete_mod_link_ctx_new(const char* sdk_dir) {
  * @param ctx The context.
  * @param text The text; must outlive the input.
  * @param path The path; NULL for a text that is no file's, whose own directory is the SDK's.
+ * @param made The directory searched last, or NULL.
  * @param preamble The preamble, or NULL. */
 static void link_input(openpete_mod_glsl_input_t* in, const openpete_mod_link_ctx_t* ctx, const char* text,
-                       const char* path, const char* preamble) {
+                       const char* path, const char* made, const char* preamble) {
     openpete_mod_glsl_input_init(in, text, OPENPETE_MOD_GLSL_STAGE_FRAG, path ? NULL : ctx->sdk_shader_dir,
                                  path ? path : "link.frag", "");
     snprintf(in->sdk_shader_dir, sizeof in->sdk_shader_dir, "%s", ctx->sdk_shader_dir);
+    if (made) snprintf(in->made_shader_dir, sizeof in->made_shader_dir, "%s", made);
     in->preamble = preamble;
 }
 
@@ -444,7 +446,7 @@ static int header_build(openpete_mod_link_ctx_t* ctx, int contract, int profile,
              "#version 450\n#extension GL_GOOGLE_include_directive : require\n#include \"%s\"\n",
              k_contract_header[contract]);
     openpete_mod_glsl_input_t in;
-    link_input(&in, ctx, src, NULL, openpete_mod_link_profile_preamble(contract, profile));
+    link_input(&in, ctx, src, NULL, NULL, openpete_mod_link_profile_preamble(contract, profile));
     char* pre = openpete_mod_glsl_preprocess(&in, "/dev/null", NULL);
     toks_t tk = { NULL, 0, 0 };
     int state = -1;
@@ -1017,7 +1019,7 @@ static size_t module_compile(openpete_mod_link_ctx_t* ctx, const char* text, con
                              const char* log_path, uint32_t** words) {
     if (compile) return compile(user, text, preamble, log_path, words);
     openpete_mod_glsl_input_t in;
-    link_input(&in, ctx, text, NULL, preamble);
+    link_input(&in, ctx, text, NULL, NULL, preamble);
     return openpete_mod_glsl_compile(&in, NULL, log_path, words);
 }
 
@@ -1165,13 +1167,13 @@ void openpete_mod_link_prebuilt(int contract, int profile, const uint32_t* spv, 
 /** @brief Preprocess a member and keep its text, its extension lines and the text's SHA-256.
  *
  * @return 0, or -1 when glslang's preprocessor refuses the source. */
-static int member_text(openpete_mod_link_ctx_t* ctx, const char* src, const char* src_path,
+static int member_text(openpete_mod_link_ctx_t* ctx, const char* src, const char* src_path, const char* made,
                        const char* log_path, openpete_mod_link_member_t* m) {
     char preamble[256];
     const char* prof = openpete_mod_link_profile_preamble(m->contract, m->profile);
     snprintf(preamble, sizeof preamble, "%s%s", k_contract_guard[m->contract], prof ? prof : "");
     openpete_mod_glsl_input_t in;
-    link_input(&in, ctx, src, src_path, preamble);
+    link_input(&in, ctx, src, src_path, made, preamble);
     char* pre = openpete_mod_glsl_preprocess(&in, log_path, NULL);
     if (!pre) return -1;
     sbuf_t body = { NULL, 0, 0, 0 }, exts = { NULL, 0, 0, 0 };
@@ -1244,12 +1246,12 @@ void openpete_mod_link_inspect(int contract, int profile, const uint32_t* spv, s
     verdict(out, OPENPETE_MOD_LINK_PENDING, "source checks and one-member compile not run");
 }
 
-int openpete_mod_link_prepare(openpete_mod_link_ctx_t* ctx, const char* src, const char* src_path,
+int openpete_mod_link_prepare(openpete_mod_link_ctx_t* ctx, const char* src, const char* src_path, const char* made,
                               openpete_mod_link_compile_fn compile, void* user,
                               const char* log_path, openpete_mod_link_member_t* m) {
     openpete_mod_link_member_free(m);
     if (!src) return verdict(m, OPENPETE_MOD_LINK_NO_SOURCE, "no source");
-    if (member_text(ctx, src, src_path, log_path, m) != 0) {
+    if (member_text(ctx, src, src_path, made, log_path, m) != 0) {
         char why[256];
         log_head(log_path, why, sizeof why);
         return verdict(m, OPENPETE_MOD_LINK_PREPROCESS, why);

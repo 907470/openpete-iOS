@@ -70,9 +70,11 @@ static inline uint64_t openpete_filter_own(const openpete_filter_t* f) {
 #define OPENPETE_TEXTURE_FILTER_CHANNELS 10
 /* Channels that can be drawn with a filter, so the most filters in use. */
 #define OPENPETE_TEXTURE_FILTERS_MAX 7
+/* Room for a mod's directory. */
+#define OPENPETE_TEXTURE_FILTER_DIR_MAX 1024
 
 /* What every channel is drawn with while a mod is the choice. Copied whole. */
-typedef struct {
+typedef struct openpete_texture_filter_table {
     uint32_t serial;       /* another one for every table that differs; 0 before the first           */
     int      by_mod;       /* 0: a built-in is the choice (openpete_native_get_texture_filter), and
                             * nothing below is set. 1: a mod is, and it decides every channel, also
@@ -80,10 +82,14 @@ typedef struct {
     const void* mod;       /* the loader's object of the mod that is drawn, else NULL                */
     uint32_t load;         /* counts that object's loads: a reload makes another one                 */
     char     id[64];       /* the mod's id, for a line in the log and for nothing else               */
+    char     dir[OPENPETE_TEXTURE_FILTER_DIR_MAX];   /* its directory, where the stages of the engine that
+                            * draw its filters have their cache; "" while no mod is drawn            */
     int      filters;      /* how many of filter[] are in use                                        */
     const openpete_filter_t* filter[OPENPETE_TEXTURE_FILTERS_MAX];
     int8_t   channel[OPENPETE_TEXTURE_FILTER_CHANNELS];   /* by OP_CHAN_*: an index of filter[], -1 for nearest */
     int      widest;       /* the widest footprint in use, -1 for none                               */
+    int      tried;        /* the player let what the mark holds of this mod draw: materials that
+                            * were held from its filters are asked for again                         */
 } openpete_texture_filter_table_t;
 
 /** @brief Copy the table in force; any thread.
@@ -112,9 +118,10 @@ void openpete_texture_filter_table(openpete_texture_filter_table_t* out);
  *
  * One exception: a filter that got its line for the third time in a run and is
  * then left keeps it until the table in the picture has had
- * OPENPETE_MOD_FILTER_MARK_PRESENTS presents. A mod that goes to and fro all
- * the time would otherwise have the disk written at every turn, while a filter
- * held for nothing costs the player one press. */
+ * OPENPETE_MOD_FILTER_MARK_PRESENTS presents and OPENPETE_MOD_FILTER_MARK_TICKS
+ * ticks. A mod that goes to and fro all the time would otherwise have the disk
+ * written at every turn, while a filter held for nothing costs the player one
+ * press. */
 
 /** @brief Tell that the renderer asks for the pipelines of a table; once for each table, ahead of the first pipeline that is compiled for it, on whatever thread.
  *
@@ -122,19 +129,39 @@ void openpete_texture_filter_table(openpete_texture_filter_table_t* out);
  * driver may stop while it compiles. When a filter of the table is new to the
  * run its line is on the disk before this returns, so the call may wait for
  * the disk. Any one thread at a time.
- * @param t The table, copied by openpete_texture_filter_table. */
-void openpete_texture_filter_drawing(const openpete_texture_filter_table_t* t);
+ * @param t The table, copied by openpete_texture_filter_table.
+ * @return 1, or 0 when there is no memory for the lines of its new filters: nothing of the table may then be compiled. */
+int openpete_texture_filter_drawing(const openpete_texture_filter_table_t* t);
 
 /** @brief Tell that a picture was handed to the screen, after each present; any one thread at a time, and never waits.
  *
  * The first one of a table makes it the table in the picture. A filter whose
- * tables were presented often enough (OPENPETE_MOD_FILTER_MARK_PRESENTS) is
- * harmless, and its line goes at the next tick boundary.
+ * tables were presented often enough (OPENPETE_MOD_FILTER_MARK_PRESENTS) and
+ * for long enough (OPENPETE_MOD_FILTER_MARK_TICKS) is harmless, and its line
+ * goes at the next tick boundary.
  * @param serial The serial of the table that the picture was drawn with, which is the one before as long as the new one's pipelines are made. */
 void openpete_texture_filter_presented(uint32_t serial);
 
 /** @brief Tell that the graphics device was lost, before the shutdown is asked for: the file then stays as it is; any thread. */
 void openpete_texture_filter_device_lost(void);
+
+/** @brief Take this run's filters out of the file at an orderly end, unless the graphics device was lost.
+ *
+ * The held ones stay, and the run sets no mark after it. Called once the graphics device is gone: a driver that hangs in a compile
+ * while the window closes then leaves the lines where they are. */
+void openpete_texture_filter_end(void);
+
+/** @brief Tell that the graphics driver refused a filter, or that the engine's stages do not compile with it: its mod's choice then draws every channel at the nearest texel and says SHADER ERROR, for this run or until the filter is another one; any thread.
+ *
+ * @param key The filter's key.
+ * @param why What failed, for the log. */
+void openpete_texture_filter_refused(const char* key, const char* why);
+
+/** @brief Tell that memory ran out twice over the filters of a table: when it is the one in force, the choice it was made of then draws every channel at the nearest texel and says NOT ENOUGH MEMORY, until the player chooses again; any thread.
+ *
+ * It says nothing about the filters, nor about a choice made since.
+ * @param table The table's serial. */
+void openpete_texture_filter_no_memory(uint32_t table);
 
 /** @brief Report whether the choice in force is held back, since one of its mod's filters stopped an earlier run, until the player lets it draw; any thread.
  *
@@ -189,6 +216,11 @@ void openpete_texture_filter_touch(void);
  * @return The count. */
 unsigned openpete_texture_filter_touched(void);
 
+/** @brief Return a count that moves with every choice, one of the same value too; any thread.
+ *
+ * @return The count, never 0. */
+unsigned openpete_texture_filter_choices(void);
+
 /* One value that the TEX FILTER row offers. */
 typedef struct {
     char choice[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];   /* the value, as openpete_texture_filter_choose takes it */
@@ -202,6 +234,8 @@ typedef struct {
     openpete_texture_filter_offer_t        now;    /* the choice it looked at           */
     const char*                            words;  /* how it stands, "" when it is drawn; a constant string */
     int                                    held;   /* it is not drawn until the player lets it (openpete_texture_filter_try) */
+    const char*                            with;   /* the mod of a material that a filter of the choice is held from, "" for none */
+    uint32_t                               drawn;  /* the serial of the choice's table when that has filters of a mod, else 0 */
 } openpete_texture_filter_offers_t;
 
 /** @brief Replace what the menus are offered; the sync of the mods alone calls it.
@@ -209,10 +243,23 @@ typedef struct {
  * @param offers The offers, copied. */
 void openpete_texture_filter_offers_put(const openpete_texture_filter_offers_t* offers);
 
-/** @brief Report whether the choice in force is held back, as the last sync found it; any thread.
+/** @brief Report whether something of the choice in force waits for the player to let it draw, as the last sync found it: the choice, or a material with it (openpete_texture_filter_with); any thread.
  *
  * @return 1 or 0. */
 int openpete_texture_filter_held(void);
+
+/** @brief Note that a material and a filter stopped an earlier run together, so that the material is drawn without it; any thread.
+ *
+ * @param filter The filter's key.
+ * @param owner The material's mod. */
+void openpete_texture_filter_pair_held(const char* filter, const char* owner);
+
+/** @brief Copy the id of the mod whose material a filter of the choice in force is held from, while the rest of the choice is drawn whole; any thread.
+ *
+ * @param id Receives the id, "" for none; the first of several.
+ * @param cap Its size.
+ * @return 1 when there is one. */
+int openpete_texture_filter_with(char* id, size_t cap);
 
 /** @brief Copy one of the values that the TEX FILTER row offers: the built-ins, the mods that are on and a choice, and the choice in force when it is none of these; any thread.
  *
@@ -225,7 +272,8 @@ int openpete_texture_filter_offer(int i, openpete_texture_filter_offer_t* out);
  *
  * @param label Receives the label.
  * @param cap Its size.
- * @return "" for a choice that is drawn, else why it is not, as the menu writes it: a constant string. */
+ * @return "" for a choice that is drawn, else why it is not, as the menu writes it: a constant string. COMPILING stands there from the
+ * table on until the renderer has presented it and draws every material with it that it can, and again while a later one is made. */
 const char* openpete_texture_filter_standing(char* label, size_t cap);
 
 /** @brief Write the hint of the TEX FILTER row where it has something to say of the value in force: why the chosen mod is not drawn, or which mod set the value and what the player's own is; any thread.

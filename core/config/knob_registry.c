@@ -301,6 +301,7 @@ static int perfstats_set(knob_desc_t *k, double v) {
 
 static const char *const k_vprec_names[] = { "subpixel", "integer" };
 static const char *const k_texmap_names[] = { "perspective", "affine" };
+static const char *const k_shadowq_names[] = { "classic", "high" };   /* openpete_shadow_quality_t */
 static const char *const k_texfilter_names[] = { "nearest", "bilinear" };
 static const char *const k_stick_names[] = { "linear", "console" };
 /** @brief The stick response the live pad decode applies: 0 linear, 1 console.
@@ -401,6 +402,24 @@ static int texfilter_choice_at(const knob_desc_t *k, int i, char *value, size_t 
     snprintf(value, vcap, "%s", o.choice);
     snprintf(caption, ccap, "%s", i < (int)(sizeof k_texfilter_names / sizeof k_texfilter_names[0]) ? o.choice : o.label);
     return 1;
+}
+
+/** @brief The parsed --shadow-quality as the row's index. */
+static double shadowq_opt(const struct openpete_options *opts) { return opts->shadow_quality; }
+/** @brief The chosen shadow quality: 0 classic, 1 high.
+ *
+ * Returns the stored value until the native renderer is up. */
+static double shadowq_get(const knob_desc_t *k) {
+    KNOB_LIVE_OR_STORED(k);
+    return openpete_native_get_shadow_quality();
+}
+/** @brief Choose the shadow quality from `v`: 1 is high, any other value classic.
+ *
+ * The feeds take it at the next scene. */
+static int shadowq_set(knob_desc_t *k, double v) {
+    openpete_native_set_shadow_quality((int)v == 1);
+    k->stored_num = ((int)v == 1);
+    return 0;
 }
 
 /** @brief The raster-quantize multiplier, 0 when off.
@@ -1764,6 +1783,19 @@ static const knob_desc_t g_builtin[] = {
           "bilinear (blend the four texels around each pixel of the level and\n"
           "its characters; 2D stays sharp) | mod:ID (the filters of a mod\n"
           "that is on). Native renderer only." },
+
+    { "shadow_quality", "Shadow quality", "Display", "--shadow-quality", NULL,
+      "classic = Spyro's shadow as on the PSX, a few flat triangles with "
+      "corners; high = a smooth ellipse that follows Spyro's pose, about as "
+      "large and as dark.",
+      KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_shadowq_names), 0, 0,
+      shadowq_get, shadowq_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
+      .opt_num = shadowq_opt,
+      .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
+      .def_str = "classic",
+      .help_arg = "MODE", .help_order = 327,
+      .help_text = "the shadow under Spyro: {def} (default = the PSX shape) | high (a\n"
+          "smooth ellipse that follows the pose). Native renderer only." },
 
     { "lod", "LOD", "Display", "--lod", NULL,
       "classic = authentic PSX detail bands; extended = full detail at any "
@@ -3143,11 +3175,21 @@ static const knob_desc_t g_builtin_debug[] = {
         "call. Read at instance creation."),
     ENVROW_LATCHED("VK_FAULT", "Debug", "",
         "submit:N = the N-th fenced Vulkan queue submit (a frame or present "
-        "submit) returns device-lost without submitting, which drives the "
-        "device-lost shutdown on a working device. Read at the first "
-        "submit."),
+        "submit) fails without submitting, which drives the "
+        "device-lost shutdown on a working device. compile:MS = a pipeline "
+        "compile of the pool ends MS milliseconds after its submit at the "
+        "earliest, as on a slow driver. Read at the first submit."),
     ENVROW_DEVICE("GPU_TIMERS", "Debug", "0",
         "Per-pass GPU timestamp zones (query pools created at device init)."),
+    ENVROW_DEVICE("GPU_MARKS", "Debug", "1",
+        "When the graphics device is lost, log how far the GPU came and what "
+        "it had read: the passes begun and not completed, and the buffers "
+        "and images nearest the address the driver reports. 0 = off, 1 = a "
+        "mark at each pass's begin and end and the addresses of buffers and "
+        "images. Written to the log only. Off by default on a CPU Vulkan "
+        "device. The address needs VK_EXT_device_fault, the marks that and "
+        "VK_AMD_buffer_marker; without them the pass timestamps stand in. "
+        "Read at device creation."),
     ENVROW_LIVE("PHASE_TIMERS", "Debug", "0",
         "Once-per-second per-phase CPU us report (re-resolved per VBL)."),
     ENVROW_LIVE("MOD_TIMERS", "Debug", "0",

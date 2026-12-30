@@ -14,14 +14,15 @@
 # process (scripts/lib/flock_hold.py) keeps LOCK_SH on the lock until this
 # shell ($$) exits, so a timing job cannot take the window between the gate
 # and the launch after it. A later call in the same shell (or a subshell of
-# it) keeps that hold, unless a timing job is waiting for the window: then
-# the hold is released, the call waits until the window closes, and holds
-# again. A container launched under the hold receives
+# it) keeps that hold, unless a waiting timing job bars new launches: then
+# the hold is released, the call waits until the job has had the window or
+# lets launches start again, and holds again. Under a hold of an ancestor it
+# returns 0 at once. A container launched under the hold receives
 # OPENPETE_TIMING_COVERED=1 (scripts/lib/container.sh).
 #
 # The window is scripts/bench/timing_lock.py's flock on
 # $OPENPETE_BENCH_DIR/timing.lock (default ~/.local/share/openpete/bench),
-# its want lock timing.want, plus a hand-written TIMING-WINDOW marker there.
+# its locks timing.want and timing.wish, plus a hand-written TIMING-WINDOW marker there.
 
 op_timing_gate() {
     local label="${1:-${0##*/}}"

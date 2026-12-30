@@ -1,4 +1,4 @@
--- openpete_state_hash.lua - Lua mirror of core/runtime/run.c's
+-- openpete_state_hash.lua - Lua mirror of core/runtime/state_hash.c's
 -- gameplay_hash_compute_ex(). Hashes each state region the openpete
 -- runtime hashes, with the same FNV-1a-64 polynomial and the same
 -- indirect-pointer dereference logic.
@@ -51,7 +51,7 @@ local function read_u32(mem, off)
 end
 
 -- Compute total + per-region hashes. Mirrors gameplay_hash_compute_ex in
--- core/runtime/run.c. Skipped regions get hash 0 (matches the C path).
+-- core/runtime/state_hash.c. Skipped regions get hash 0 (matches the C path).
 --
 -- mem      : uint8_t* into 2 MB main RAM (PCSX.getMemPtr()).
 -- regions  : table from openpete_state_regions.gen.lua (require'd).

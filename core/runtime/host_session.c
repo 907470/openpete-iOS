@@ -9,6 +9,7 @@
 #include "openpete_bugreport.h"
 #include "openpete_bugreport_replay.h"
 #include "host_loop_internal.h"
+#include "openpete_state_hash.h"
 #include "host_state_ops.h"
 #include "host_hotkeys.h"
 #include "run_internal.h"
@@ -29,6 +30,7 @@
 #include "openpete_menu.h"
 #include "openpete_mods.h"
 #include "openpete_native_render.h"
+#include "openpete_texture_filter.h"
 #include "openpete_pace_log.h"
 #include "openpete_present_thread.h"
 #include "openpete_profile.h"
@@ -138,7 +140,7 @@ static int open_hash_log(host_session_t* S) OP_REQUIRES(sim)
         S->exit_reason = "setup-hash-log";
         return -1;
     }
-    gameplay_hash_log_emit_header(S->out.hash_log);
+    gameplay_hash_log_emit_header(S->out.hash_log, GAMEPLAY_HASH_FNV);
     runahead_rows_arm();
     OPL_INFO_F("gameplay-hash-log", "FNV1a-64 over %zu state regions to %s",
                openpete_state_region_count, path);
@@ -149,7 +151,8 @@ static int open_hash_log(host_session_t* S) OP_REQUIRES(sim)
  *
  * The recorder buffers in memory and writes the file at close, so a
  * SIGTERM against the run still produces a usable movie; a hang-watchdog
- * exit skips close, so the crash exit-flush writes the movie there. The
+ * exit skips close, so the crash exit-flush writes the movie there. A path
+ * that takes no file is replaced at the start and a toast says so. The
  * load delay is constant for the run (the option, else the game's
  * default) and is resolved before the movie load so a movie recorded under
  * another value is refused up front.
@@ -159,10 +162,14 @@ static int open_bk2(host_session_t* S) OP_REQUIRES(sim)
 {
     const openpete_options_t* opts = S->opts;
     if (opts->bk2_record_path && *opts->bk2_record_path) {
-        if (bk2_record_begin(opts->bk2_record_path, opts->bk2_record_args) != 0) {
+        const int rec = bk2_record_begin(opts->bk2_record_path, opts->bk2_record_args);
+        if (rec < 0) {
             S->exit_reason = "setup-bk2-record";
             return -1;
         }
+        if (rec > 0)
+            openpete_osd_notify("host", "bk2.record", 15000,
+                                "MOVIE FOLDER NOT WRITABLE - SAVING TO THE BK2 FOLDER");
         S->bk2.recording = true;
         openpete_crash_set_exit_flush(OP_EXIT_FLUSH_RECORD, bk2_record_exit_flush);
     }
@@ -645,6 +652,7 @@ static void close_shutdown(const host_session_t* S) OP_REQUIRES(sim)
     if (!S->split) {
         openpete_stall_monitor_stop();   /* its clock reads must not overlap SDL_Quit */
         openpete_native_render_shutdown();
+        openpete_texture_filter_end();   /* the device is gone, and no compile runs any more */
         PsyX_Shutdown();
         host_trace_close_step(HT_S_RENDER_SHUTDOWN);
     }

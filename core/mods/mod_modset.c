@@ -1,6 +1,6 @@
 /* core/mods/mod_modset.c - the save modset tags: the order-free set form
  * that cards carry and the ordered form that savestates carry, the order
- * hash, and the savestate comparison of a stored tag against the running
+ * hash, and the savestate judgement of a stored tag against the running
  * modset (contract in openpete_mods.h). Pure code: no loader state. */
 #include "openpete_mods.h"
 
@@ -35,20 +35,27 @@ static size_t ms_finish(ms_buf_t* b) {
     return b->len;
 }
 
-/** @brief Append the set form of @p n members, ids sorted. */
-static void ms_set(ms_buf_t* b, const openpete_modset_member_t* m, int n) {
-    int* ix = n > 0 ? (int*)malloc((size_t)n * sizeof *ix) : NULL;
-    if (n > 0 && !ix) {
-        ms_puts(b, "(modset tag allocation failed)");
-        return;
-    }
-    for (int i = 0; i < n; i++) {
+/** @brief Return the indices of @p n members in the order a tag lists them, sorted by id, for free(); NULL when memory runs out. */
+static int* ms_sorted(const openpete_modset_member_t* m, int n) {
+    int* ix = (int*)malloc(((size_t)n + 1) * sizeof *ix);
+    for (int i = 0; ix && i < n; i++) {
         int j = i - 1;
         while (j >= 0 && strcmp(m[ix[j]].id, m[i].id) > 0) {
             ix[j + 1] = ix[j];
             j--;
         }
         ix[j + 1] = i;
+    }
+    return ix;
+}
+
+/** @brief Append the set form of @p n members, ids sorted. */
+static void ms_set(ms_buf_t* b, const openpete_modset_member_t* m, int n) {
+    if (n <= 0) return;
+    int* ix = ms_sorted(m, n);
+    if (!ix) {
+        ms_puts(b, "(modset tag allocation failed)");
+        return;
     }
     for (int i = 0; i < n; i++) {
         if (i) ms_puts(b, "+");
@@ -99,6 +106,26 @@ uint64_t openpete_modset_order_hash(const openpete_modset_event_t* ev,
     return h;
 }
 
+void openpete_modset_format_files(char out[OPENPETE_MODSET_FILES_CAP], const openpete_modset_member_t* m, int n) {
+    uint64_t h = openpete_fnv1a64_init();
+    int any = 0;
+    for (int i = 0; i < n; i++) {
+        if (!m[i].files || !m[i].files[0]) continue;
+        /* The NULs keep an id and a digest apart from their neighbours. */
+        h = openpete_fnv1a64_update(h, m[i].id, strlen(m[i].id) + 1);
+        h = openpete_fnv1a64_update(h, m[i].files, strlen(m[i].files) + 1);
+        any = 1;
+    }
+    out[0] = '\0';
+    if (any) snprintf(out, OPENPETE_MODSET_FILES_CAP, "~%016" PRIx64, h);
+}
+
+/** @brief Return the length of an ordered tag without the ending for made files. */
+static size_t ms_order_len(const char* tag) {
+    const size_t n = strlen(tag), end = OPENPETE_MODSET_FILES_CAP - 1;
+    return n > end && tag[n - end] == '~' ? n - end : n;
+}
+
 openpete_modset_verdict_t openpete_modset_compare(const char* saved,
                                                   const char* now_order,
                                                   const char* now_set) {
@@ -111,12 +138,106 @@ openpete_modset_verdict_t openpete_modset_compare(const char* saved,
                                            : OPENPETE_MODSET_SET_DIFFERS;
     if (strcmp(saved, now_order) == 0) return OPENPETE_MODSET_MATCH;
     /* The set part sits between the prefix and the fixed-width hash. */
-    const size_t n = strlen(saved);
+    const size_t n = ms_order_len(saved);
     if (n <= pl + MS_HASH_CHARS || saved[n - MS_HASH_CHARS] != '#')
         return OPENPETE_MODSET_SET_DIFFERS;
     const size_t set_n = n - pl - MS_HASH_CHARS;
-    return (strlen(now_set) == set_n &&
-            strncmp(saved + pl, now_set, set_n) == 0)
-               ? OPENPETE_MODSET_ORDER_DIFFERS
-               : OPENPETE_MODSET_SET_DIFFERS;
+    if (strlen(now_set) != set_n || strncmp(saved + pl, now_set, set_n) != 0)
+        return OPENPETE_MODSET_SET_DIFFERS;
+    return ms_order_len(now_order) == n && strncmp(saved, now_order, n) == 0
+               ? OPENPETE_MODSET_FILES_DIFFER
+               : OPENPETE_MODSET_ORDER_DIFFERS;
+}
+
+/** @brief Return what stands behind a member that a set part lists at a place, or NULL when another text stands there.
+ * @param at The place.
+ * @param end The set part's end.
+ * @param m The member. */
+static const char* ms_behind(const char* at, const char* end, const openpete_modset_member_t* m) {
+    const size_t i = strlen(m->id), v = strlen(m->version);
+    if ((size_t)(end - at) < i + 1 + v || memcmp(at, m->id, i) != 0 || at[i] != '@' ||
+        memcmp(at + i + 1, m->version, v) != 0)
+        return NULL;
+    at += i + 1 + v;
+    return at == end ? at : *at == '+' ? at + 1 : NULL;
+}
+
+/** @brief Mark the running members a stored tag of either form may not be compared without: each that it names, and each that counts for more than its level data.
+ *
+ * An id and a version may hold `+` and `@`, so the tag is not searched: it is
+ * walked along the members, which it lists in the same order.
+ * @param saved The tag.
+ * @param m The members.
+ * @param n Their count.
+ * @param keep Receives 1 or 0 per member.
+ * @return 0, or -1 when memory runs out. */
+static int ms_mark_named(const char* saved, const openpete_modset_member_t* m, int n, int* keep) {
+    const size_t pl = strlen(OPENPETE_MODSET_ORDER_PREFIX);
+    const char *at = saved, *end = saved + strlen(saved);
+    if (strncmp(saved, OPENPETE_MODSET_ORDER_PREFIX, pl) == 0) {
+        at += pl;
+        if (end - at >= MS_HASH_CHARS) end -= MS_HASH_CHARS;
+    }
+    int* ix = ms_sorted(m, n);
+    if (!ix) return -1;
+    for (int i = 0; i < n; i++) {
+        const char* const next = ms_behind(at, end, &m[ix[i]]);
+        keep[ix[i]] = next || !m[ix[i]].level_data_only;
+        if (next) at = next;
+    }
+    free(ix);
+    return 0;
+}
+
+/** @brief Compare a stored tag with both tags of a member list. */
+static openpete_modset_verdict_t ms_compare_members(const char* saved, const openpete_modset_member_t* km, int kn,
+                                                    uint64_t order_hash) {
+    const size_t set_len = openpete_modset_format_set(NULL, 0, km, kn);
+    const size_t ord_len = openpete_modset_format_order(NULL, 0, km, kn, order_hash);
+    char* set = (char*)malloc(set_len + 1);
+    char* order = (char*)malloc(ord_len + OPENPETE_MODSET_FILES_CAP);
+    openpete_modset_verdict_t v = OPENPETE_MODSET_SET_DIFFERS;
+    if (set && order) {
+        openpete_modset_format_set(set, set_len + 1, km, kn);
+        openpete_modset_format_order(order, ord_len + 1, km, kn, order_hash);
+        char end[OPENPETE_MODSET_FILES_CAP];
+        openpete_modset_format_files(end, km, kn);
+        memcpy(order + ord_len, end, strlen(end) + 1);
+        v = openpete_modset_compare(saved, order, set);
+    }
+    free(set);
+    free(order);
+    return v;
+}
+
+openpete_modset_verdict_t openpete_modset_judge(const char* saved, const openpete_modset_member_t* m, int n,
+                                                const openpete_modset_event_t* ev, int ne, char* left_out, size_t cap) {
+    ms_buf_t names = {left_out, cap, 0};
+    openpete_modset_member_t* km = (openpete_modset_member_t*)calloc((size_t)n + 1, sizeof *km);
+    openpete_modset_event_t* ke = (openpete_modset_event_t*)calloc((size_t)ne + 1, sizeof *ke);
+    openpete_modset_verdict_t v = OPENPETE_MODSET_SET_DIFFERS;
+    int* keep = (int*)calloc((size_t)n + 1, sizeof *keep);
+    int kn = 0, kne = 0;
+    saved = saved ? saved : "";
+    if (km && ke && keep && ms_mark_named(saved, m, n, keep) == 0) {
+        for (int i = 0; i < n; i++) {
+            if (keep[i]) {
+                km[kn++] = m[i];
+                continue;
+            }
+            if (names.len) ms_puts(&names, ", ");
+            ms_puts(&names, m[i].id);
+        }
+        for (int i = 0; i < ne; i++) {
+            int k = 0;
+            while (k < kn && strcmp(km[k].id, ev[i].id) != 0) k++;
+            if (k < kn) ke[kne++] = ev[i];
+        }
+        v = ms_compare_members(saved, km, kn, openpete_modset_order_hash(ke, kne));
+    }
+    ms_finish(&names);
+    free(keep);
+    free(km);
+    free(ke);
+    return v;
 }

@@ -192,6 +192,12 @@ int moby_native_prev_queue_mobys(uint32_t* out, int max, op_time_t* ref_ns);
  * @param on Nonzero on a held camera cut. */
 void moby_native_held_scratch(int on);
 
+/** @brief Drop the specular capture when the render the present shows ran no specular pass, though an earlier render of the epoch did.
+ *
+ * Only runahead puts more than one render in an epoch. Runs before the epoch
+ * closes. */
+void moby_native_spec_retire_unshown(void) OP_REQUIRES(sim);
+
 /** @brief Whether a previous-queue replay (moby_native_replay_prev_queue) is in progress, with the epoch it replays.
  *
  * A second queue the same cull wrote (the simple models') replays its own
@@ -425,6 +431,14 @@ int moby_native_canon_drawn_mobys(const uint32_t** out);
  * @param out Receives the borrowed array.
  * @return The entry count. */
 int moby_native_revealed_mobys(const uint32_t** out);
+
+/** @brief The mobys the last render's regular cull dropped that a present at the committed camera of a runahead lead may still draw.
+ *
+ * Latched by the render's regular pass; empty while the presents do not keep
+ * the committed camera under a lead.
+ * @param out Receives the borrowed array.
+ * @return The entry count. */
+int moby_native_trail_mobys(const uint32_t** out) OP_REQUIRES_SHARED(sim);
 
 /** @brief The mobys the reveal walk of the last canonical regular pass admitted, under the tick's own camera.
  *

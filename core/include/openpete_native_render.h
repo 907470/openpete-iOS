@@ -751,6 +751,21 @@ void openpete_native_set_vertex_precision(int integer_snap);
  * @return 1 for the integer grid, 0 for sub-pixel. */
 int openpete_native_get_vertex_precision(void);
 
+/** @brief Choose the shape of the player's shadow: the game's own, or a smooth ellipse.
+ *
+ * Stores a wanted value from any thread; the feeds take it at the next
+ * openpete_native_producer_knobs_latch. Logs the new setting. Renderer state only.
+ * @param high Non-zero for the ellipse, zero for the game's shape. */
+void openpete_native_set_shadow_quality(int high);
+
+/** @brief Return the shadow quality the next latch applies, for the settings rows and the settings save.
+ * @return 1 for the ellipse, 0 for the game's shape. */
+int openpete_native_get_shadow_quality(void);
+
+/** @brief Return whether the feeds draw the ellipse, as latched on the sim thread.
+ * @return 1 when they do, else 0. */
+int openpete_native_shadow_quality_high(void) OP_REQUIRES_SHARED(sim);
+
 /** @brief Return whether integer vertex snap is active for the feeds, as latched on the sim thread.
  *
  * Feeders that synthesize vertices on another primitive's edge (the terrain
@@ -912,6 +927,17 @@ void openpete_native_set_texture_filter(int bilinear);
  * later present (rhi_tex_filter).
  * @return 1 for bilinear (any filter OPENPETE_TEXFILTER names included), 0 for nearest. */
 int  openpete_native_get_texture_filter(void);
+struct openpete_texture_filter_table;
+/** @brief Take note of a new table of texture filters, so that the texel bounds its filters read are built ahead of the first present that draws them; any thread.
+ *
+ * The presenting thread copies the table itself. Between the two, model
+ * decodes and the terrain build see how far the filters of a mod read.
+ * @param t The table (openpete_texture_filter.h). */
+void openpete_native_texture_filter_table(const struct openpete_texture_filter_table* t);
+/** @brief Return the serial of the table of texture filters that is in the picture and complete: presented, with nothing of it still being made; any thread.
+ *
+ * @return The serial, 0 while something is out or before the first present. */
+uint32_t openpete_native_texture_filter_whole(void);
 /** @brief Read OPENPETE_MOBY_TRUESCOPE: whether moby ordering keys yield to true depth.
  *
  * Reads the variable at each call and keeps nothing, so any thread may call
@@ -3871,7 +3897,9 @@ void openpete_native_render_snapshot_settle(void) OP_REQUIRES_SHARED(sim);
  * earlier copy, is dropped and the next call retries it.
  * OPENPETE_FBSNAP_RESOLVE_FAIL=N fails the Nth window compose of the run
  * (fault injection). Runs on the host loop with the display in hand, after
- * the present. No-op when native render is off or nothing is pending. */
+ * the present, and in a windowed run waits for no pipeline compile: a face
+ * whose pipeline is missing is drawn without its material and keeps that look
+ * in the image. No-op when native render is off or nothing is pending. */
 void openpete_native_render_snapshot_fb_window(void) OP_REQUIRES(sim);
 
 /** @brief Log the run's engagement summaries and tear down the device and window.

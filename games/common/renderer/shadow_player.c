@@ -226,7 +226,7 @@ static int plsh_pose(CPUState* cpu, const uint8_t* sh, const uint8_t* pl, int sh
  * @param TR The anchor's translation.
  * @param strip Receives the sixteen projected points.
  * @return 1 when projected; 0 when the silhouette is unavailable. */
-static int plsh_strip_tick(CPUState* cpu, const ngte_view* v, const double TR[3], shadow_pt strip[PLSH_RING_N]) {
+static int plsh_strip_tick(CPUState* cpu, const ngte_view* v, const double TR[3], shadow_pt strip[PLSH_RING_N]) OP_REQUIRES(sim) {
     const uint32_t st = game_layout.shadow.player.state, pl = game_layout.player.base;
     double r[PLSH_RING_N];
     if (!plsh_radii(cpu, cpu->read_word(pl + game_layout.shadow.player.avatar_anim),
@@ -255,7 +255,7 @@ static int plsh_strip_tick(CPUState* cpu, const ngte_view* v, const double TR[3]
  * @param strip Receives the sixteen projected points.
  * @return 1 when projected; 0 when a silhouette is unavailable. */
 static int plsh_strip_pair(CPUState* cpu, const ngte_view* v, const double TR[3], const shadow_pose_pair* pp,
-                           shadow_pt strip[PLSH_RING_N]) {
+                           shadow_pt strip[PLSH_RING_N]) OP_REQUIRES(sim) {
     shadow_pose a, b;
     if (!plsh_pose(cpu, pp->curr_sh, pp->curr_pl, s_fan.shrunk, &b) ||
         !plsh_pose(cpu, pp->prev_sh, pp->shape_on ? pp->prev_pl : pp->curr_pl, s_fan.shrunk, &a)) return 0;

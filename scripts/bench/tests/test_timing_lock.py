@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BENCH = os.path.dirname(HERE)
@@ -627,12 +628,198 @@ class LaunchHoldTest(unittest.TestCase):
             self.assertEqual(fh.read().strip(), "True",
                              "a child of a held launch waited on a timing job that waits on its parent")
 
+    def job(self, name, bar, rest):
+        """writer() with the lengths of the two waiting states given in seconds."""
+        code = ("import sys; sys.path.insert(0, %r); import timing_lock as t; t.BAR_S, t.REST_S, t.POLL_S = %r, %r, 0.05; "
+                "sys.exit(t.main(sys.argv[1:]))" % (BENCH, bar, rest))
+        p = subprocess.Popen(
+            [sys.executable, "-c", code, "run", "--purpose", name, "--", "bash", "-c",
+             'touch "$D/%s.got"; until [ -e "$D/%s.go" ] || [ -e "$D/release" ]; do sleep 0.05; done' % (name, name)],
+            env=dict(os.environ, D=self.dir), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.procs.append(p)
+        return p
+
+    def launch(self, name):
+        """Start a launch under `shared` that runs until <name>.end or the
+        scratch `release` file appears; <name>.up says it started."""
+        p = subprocess.Popen(
+            [sys.executable, TL, "shared", "--label", name, "--", "bash", "-c",
+             'touch "$D/%s.up"; until [ -e "$D/%s.end" ] || [ -e "$D/release" ]; do sleep 0.05; done' % (name, name)],
+            env=dict(os.environ, D=self.dir), stderr=subprocess.DEVNULL)
+        self.procs.append(p)
+        return p
+
+    def until(self, what, test, timeout=20.0):
+        """Poll `test` until it returns a true value, and return that."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            got = test()
+            if got:
+                return got
+            time.sleep(0.02)
+        raise AssertionError("timed out: " + what)
+
+    def status(self):
+        r = subprocess.run([sys.executable, TL, "status"], capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    def test_short_launches_leave_the_window_to_the_waiting_job_first(self):
+        self.launch("short")
+        _wait_for(self.f("short.up"))
+        self.job("w", bar=30.0, rest=30.0)
+        self.until("the job bars", lambda: timing_lock.state()["wanted"])
+        code, said = self.status()
+        self.assertEqual(code, 1, said)
+        self.assertIn("wanted by w", said)
+        self.assertIn("bars new launches", said)
+        self.launch("late")
+        time.sleep(0.5)
+        open(self.f("short.end"), "w").close()
+        _wait_for(self.f("w.got"))
+        self.assertFalse(os.path.exists(self.f("late.up")), "a new launch started ahead of the waiting job")
+        open(self.f("w.go"), "w").close()
+        _wait_for(self.f("late.up"))
+
+    def test_long_launch_bars_new_ones_for_a_bounded_time_only(self):
+        long = self.launch("long")
+        _wait_for(self.f("long.up"))
+        self.job("w", bar=1.5, rest=60.0)
+        self.until("the job bars", lambda: timing_lock.state()["wanted"])
+        self.launch("late")
+        _wait_for(self.f("late.up"), timeout=10)        # beside the long one, which still runs
+        self.assertIsNone(long.poll())
+        code, said = self.status()
+        self.assertEqual(code, 0, said)
+        self.assertRegex(said, r"wanted by w \(pid \d+, since .*\), which lets new launches start and waits out "
+                               r"pid %d, held shut by 2 launch\(es\): pid %d long, " % (long.pid, long.pid))
+        self.assertRegex(said, r"pid \d+ late, ")
+        time.sleep(1.6)                                 # past the shortest rest
+        self.assertIsNone(timing_lock.state()["wanted"], "the job bars again while the long launch runs")
+        open(self.f("long.end"), "w").close()
+        self.until("the job bars again once the long launch ended", lambda: timing_lock.state()["wanted"])
+        self.assertFalse(os.path.exists(self.f("w.got")))
+        open(self.f("late.end"), "w").close()
+        _wait_for(self.f("w.got"))
+
+    def test_one_that_only_asks_is_no_holder(self):
+        """state() takes the lock for an instant to see whether it is free. Seen as a holder, the asker would be an ancestor that
+        holds the window shut, which ends a timing job, or a launch that a resting one waits out."""
+        fh = timing_lock.flock_hold
+        readings = [[7, 8], [8], [8, 9]]
+        with mock.patch.object(fh, "_locks_now", lambda *a: readings.pop(0)):
+            self.assertEqual(fh.lockers(__file__, "READ"), [8])
+        self.assertEqual(readings, [])
+
+    def test_rest_lasts_as_long_as_the_bar(self):
+        """A job that rests bars again once its rest was as long as its bar and the launches it waited out have ended, neither
+        sooner nor only at the longest rest. A bar can pass unseen on a busy machine: the next rest then names other launches."""
+        bar = 2.5
+        self.launch("long")
+        _wait_for(self.f("long.up"))
+        self.job("w", bar=bar, rest=60.0)
+        self.until("the job bars", lambda: timing_lock.state()["wanted"])
+        self.launch("late")
+        asked = [0.0, 0.0]      # when the state was read last, and the time before: the rest began between the two
+
+        def resting():
+            asked[:] = asked[1], time.monotonic()
+            return timing_lock.state()["resting"]
+        first = self.until("the job rests", resting)["waits_out"]
+        _wait_for(self.f("late.up"))
+        open(self.f("long.end"), "w").close()
+
+        def barred_again():
+            st = timing_lock.state()
+            return st["wanted"] or (st["resting"] and st["resting"]["waits_out"] != first)
+        self.until("the job bars again", barred_again)
+        self.assertGreaterEqual(time.monotonic() - asked[0], bar, "the job bars again right after it let launches start")
+
+    def test_job_bars_again_for_a_launch_that_never_ends(self):
+        self.launch("long")
+        _wait_for(self.f("long.up"))
+        self.job("w", bar=0.5, rest=1.5)
+        for _ in range(2):
+            self.until("the job bars", lambda: timing_lock.state()["wanted"])
+            self.until("the job rests", lambda: timing_lock.state()["resting"])
+
+    def test_resting_job_takes_a_window_that_opens(self):
+        self.launch("long")
+        _wait_for(self.f("long.up"))
+        self.job("w", bar=5.0, rest=60.0)
+        self.until("the job rests", lambda: timing_lock.state()["resting"])
+        open(self.f("long.end"), "w").close()
+        _wait_for(self.f("w.got"), timeout=3)           # before the rest would be over
+
+    def test_second_job_does_not_bar_while_the_first_rests(self):
+        self.launch("long")
+        _wait_for(self.f("long.up"))
+        self.job("first", bar=0.3, rest=60.0)
+        self.until("the first job rests", lambda: timing_lock.state()["resting"])
+        self.job("second", bar=60.0, rest=60.0)
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            self.assertIsNone(timing_lock.state()["wanted"], "two waiting jobs bar launches in turn")
+            time.sleep(0.02)
+        self.assertEqual(timing_lock.state()["resting"]["purpose"], "first")
+
+    def test_timeout_counts_through_both_states(self):
+        code = ("import sys, time; sys.path.insert(0, %r); import timing_lock as t; t.BAR_S, t.REST_S, t.POLL_S = 0.4, 0.4, 0.05; "
+                "a = time.monotonic(); print(t.acquire('w', timeout=2.0), time.monotonic() - a)" % BENCH)
+        self.launch("long")
+        _wait_for(self.f("long.up"))
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30).stdout.split()
+        self.assertEqual(out[0], "None")
+        self.assertTrue(1.9 <= float(out[1]) < 8.0, out)
+        st = timing_lock.state()
+        self.assertEqual((st["wanted"], st["resting"]), (None, None))
+
+    def test_child_with_its_own_hold_passes_under_a_later_hold_of_its_parent(self):
+        """The child took its hold first, its parent afterwards. A yield of the
+        child opens nothing while the parent, which waits for it, holds on."""
+        self.bash('source "$GATE"; bash -c \'source "$GATE"; op_timing_gate child; touch "$D/child.held"; '
+                  'until [ -e "$D/next" ]; do sleep 0.05; done; '
+                  'OPENPETE_TIMING_GATE_TIMEOUT=2 op_timing_gate child; echo $? > "$D/child.rc"; touch "$D/child.done"\' & '
+                  'until [ -e "$D/child.held" ]; do sleep 0.05; done; '
+                  'op_timing_gate parent; touch "$D/parent.held"; wait')
+        _wait_for(self.f("parent.held"))
+        self.writer("w")
+        self.until("the job bars", lambda: timing_lock.state()["wanted"])
+        open(self.f("next"), "w").close()
+        _wait_for(self.f("child.done"))
+        with open(self.f("child.rc")) as fh:
+            self.assertEqual(fh.read().strip(), "0", "the child waited on a job that waits on its parent")
+
+    def test_waiting_child_passes_once_its_parent_holds(self):
+        want = timing_lock.flock_hold.open_lock(timing_lock.want_path())
+        self.assertTrue(timing_lock.flock_hold.try_lock(want, timing_lock.flock_hold.EX))
+        hold = None
+        try:
+            child = subprocess.Popen([sys.executable, TL, "shared", "--label", "child", "--timeout", "12", "--", "true"],
+                                     stderr=subprocess.PIPE, text=True)
+            self.procs.append(child)
+            self.assertIn("child launch waits", child.stderr.readline())
+            hold = timing_lock.flock_hold.hold(timing_lock.lock_path(), timing_lock.flock_hold.SH)
+            self.assertEqual(child.wait(timeout=30), 0, "the child did not see its parent's hold while it waited")
+        finally:
+            os.close(want)
+            if hold is not None:
+                hold.release()
+
     def test_timing_job_under_its_own_launch_hold_refuses(self):
         p = self.bash('source "$GATE"; op_timing_gate parent || exit 9; '
                       'python3 "$TL" run --purpose nested -- true; echo rc=$?')
         out, err = p.communicate(timeout=30)
         self.assertIn("rc=69", out, err)
         self.assertIn("ancestor", err)
+
+    def test_timing_job_inside_its_own_window_runs_at_once(self):
+        p = self.bash('python3 "$TL" run --purpose outer -- bash -c \'python3 "$TL" run --purpose inner -- echo ran; '
+                      'echo rc=$?; python3 "$TL" status\'')
+        out, err = p.communicate(timeout=30)
+        self.assertIn("ran\nrc=0", out, err)
+        self.assertIn("held by outer", out)      # the inner job's end left the window to the outer one
+        self.assertIn("inside this job's window for inner", err)
+        self.assertEqual(err.count("window released"), 1, err)
 
     def test_in_process_hold_upgrades_to_the_window(self):
         self.assertTrue(timing_lock.gate(label="harness"))

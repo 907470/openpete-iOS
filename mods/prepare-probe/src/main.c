@@ -1,4 +1,5 @@
-/* main.c - prepare-probe's entry: log what the prepare step left, and the setting as the entry reads it. */
+/* main.c - prepare-probe's entry: log what the prepare step left, and the setting as the entry reads it.
+ * gen.refuse, which is no input of the step, makes the entry fail. */
 #include "prepare/gen.h"
 #include "openpete_mod_api.h"
 
@@ -31,6 +32,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     static uint8_t made[PROBE_SECTORS * SECTOR], now[PROBE_SECTORS * SECTOR];
     const char* dir = api->prepared_dir(self);
     char text[2048] = "";
+    if (api->config_int(self, "gen.refuse", 0)) return 1;
     s_api = api;
     s_self = self;
     if (dir) {
@@ -45,6 +47,10 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     }
     api->log(self, 2, "probe: scale at entry %d", (int)api->config_int(self, "gen.scale", 1));
     api->log(self, 2, "probe: entered, dir %s, info %s", dir ? dir : "NULL", text[0] ? text : "none");
+    if (api->config_int(self, "gen.assets", 0)) {
+        api->log(self, 2, "probe: shader %s", api->shader_register(self, "shaders/probe.frag") >= 0 ? "yes" : "no");
+        (void)api->sfx_play(self, "probe", 1.0f);
+    }
     probe_hold("entry");
     return 0;
 }

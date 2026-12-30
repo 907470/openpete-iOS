@@ -9,6 +9,7 @@
 // Disc image: games/spyro-1/spyro-1/build/SCUS-94228.cue
 // Disc BIN SHA256: fc866b2a02e010a6658f8af2de28bb3001eb33513e5924af014e35643c6dee37
 
+#include "openpete_recomp_module.h"   /* a guest body is run through the module's dispatch */
 #include "openpete_state_stores.h"
 #include "openpete_disc_build.h"
 #include "openpete_env_rows.h"
@@ -554,7 +555,6 @@ static const game_disc_layout_t k_disc_layout = {
  * cpu->write_word with a frame-gated tracer to capture the prim-buffer
  * write stream and diff bad vs good frames. The depth flag prevents the
  * recursive call into the function body from re-entering this branch. */
-extern void func_80023AC4(CPUState* cpu);
 extern void openpete_trace_writes_begin(CPUState* cpu);
 extern void openpete_trace_writes_end(CPUState* cpu);
 
@@ -729,7 +729,7 @@ static int spyro1_override_dispatch(CPUState* cpu, uint32_t addr) {
     if (addr == 0x80023AC4u && !s_in_traced_call) {
         s_in_traced_call = 1;
         openpete_trace_writes_begin(cpu);
-        func_80023AC4(cpu);
+        openpete_recomp_module_get()->dispatch(cpu, 0x80023AC4u);
         openpete_trace_writes_end(cpu);
         s_in_traced_call = 0;
         return 1;

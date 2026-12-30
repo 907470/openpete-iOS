@@ -123,8 +123,8 @@ print(f"[ram-diff] anchor {name} @ 0x{pc:08X}: dispatch entry, not a loop head")
 PY
 
 # Under the reference's schedule: when the game's golden and its sidecars
-# exist (games/<game>/oracle.conf names the golden; check_psx_oracle.sh
-# captures it), openpete runs --psxtrace-verify on it so its VBLs, reads
+# exist (games/<game>/oracle.conf names the golden; scripts/capture_golden.sh
+# makes it), openpete runs --psxtrace-verify on it so its VBLs, reads
 # and seeds follow the reference's and hit N is the reference's hit N;
 # --psxtrace-keep-going so a divergence before the hit does not end the run
 # (the diff is the diagnosis). The sidecar's reads then define the

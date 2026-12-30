@@ -116,6 +116,9 @@ typedef struct openpete_prep_found {
     openpete_prep_key_t*  key;                     /**< NULL when the inputs could not be read. */
     char                  dir[OPENPETE_PATH_MAX];  /**< On a hit the directory that holds the outputs, else "". */
     char                  why[OPENPETE_PREP_WHY_MAX];
+    char**                outputs;                 /**< On a hit the outputs' paths below `dir`, sorted; else NULL. */
+    int                   output_count;
+    char                  digest[65];              /**< On a hit a hash of every output's path, size and content; else "". Equal files give an equal digest, whatever inputs made them. */
 } openpete_prep_found_t;
 
 /** @brief Copy inputs with everything they point at, for a job that outlives its caller's tables.
@@ -168,7 +171,7 @@ int openpete_prep_key_disc(const openpete_prep_key_t* key, const char* game, uin
 void openpete_prep_lookup(const openpete_prep_inputs_t* in, const openpete_prep_ctl_t* ctl, openpete_prep_found_t* out);
 
 /** @brief Release what an outcome holds.
- * @param found The outcome; its key becomes NULL. */
+ * @param found The outcome; its key and its outputs become NULL. */
 void openpete_prep_found_free(openpete_prep_found_t* found);
 
 /** A lookup on the lookup thread. */

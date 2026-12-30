@@ -96,15 +96,24 @@ a line when a save is loaded under a different set; progress is never
 blocked, and `--adopt-saves` re-tags. Per-save data a mod keeps belongs
 in [save records](save-records.md), not in the save's spare bytes. A mod with no `src/` and no
 `[[level]]` is derived non-mutative. A mod with `src/` is assumed mutative
-unless it sets `sim_mutative = false`. A savestate records the mutative
+unless it sets `sim_mutative = false`. On Spyro 1 a mod with level data files
+(`assets/wad/level<ID>.data.bin` or `.ovl.bin`) is mutative whatever it declares,
+since the game reads them; the load logs a line when the manifest says otherwise. A savestate records the mutative
 mods and the order they entered and hooked functions in: the `enabled.txt`
 order at launch, each mod enabled from the Mods tab or hot-reloaded during
 the session, and each override registered after the mod's entry point
 returned. It loads only under the same mods, versions and order: the log
 says `MODSET MISMATCH (mods)` or `MODSET MISMATCH (order)` and prints both
 tags, such as `v2:a@1.0+b@2.0#5f1c09a2e43b7d80` (the mods, then a hash of
-the order). A savestate written before the order was recorded carries a
-tag without the `v2:` prefix and loads under the same mods in any order. Asset replacements, shaders, `draw_text`,
+the order). `~` and 16 more digits stand behind the order when a mutative mod
+runs with files its [`[prepare]`](#prepare) step made; a state saved with other
+files, or while a level data file of the mod's folder stood in place of a made
+one, is refused with `MODSET MISMATCH (generated files differ)`. A savestate written before the order was recorded carries a
+tag without the `v2:` prefix and loads under the same mods in any order. A
+savestate that does not name a mod which is mutative for its level data files
+alone still loads with the mod on, since v0.5.1 and older versions did not
+record such a mod; a log line names it. One made with the mod is refused
+without it. Asset replacements other than level data, shaders, `draw_text`,
 `ui_status`, and `notify` never write guest RAM. The obsolete key
 `sim_neutral` has the opposite sense; it is still read when `sim_mutative`
 is absent, and the load logs a warning naming the `sim_mutative` line to
@@ -188,6 +197,11 @@ separately and carries no stability promise.
 See [Custom levels](levels.md) and
 [Shaders](shaders.md#declare-a-material-in-the-manifest).
 
+### `[[filter]]` and `[texture_filter]`
+
+The texture filters a mod brings and the kinds of surface that take them:
+[Texture filters](texture-filters.md#the-manifest).
+
 ### `[prepare]`
 
 A mod whose sources export `openpete_mod_prepare` (`openpete_mod_prepare.h`)
@@ -245,6 +259,16 @@ With `required = false` the mod enters without files after a failed step,
 at the start and when a setting is applied, and `prepared_dir` returns NULL.
 Its row in the Mods tab says why. Switching it off and on there makes the next
 start run the step again.
+
+What the step writes under `assets/` and `shaders/` is found as if it lay in the
+mod's folder: textures, sounds, tracks, level data, the shaders of
+`shader_register`, `[[material]]` and `[[filter]]`, and what those include.
+`[[level]]` files are not. A file of the same path in the mod's folder is used in
+place of a made one, for an asset in `assets/<game>/` first and then in
+`assets/`, and the load logs a line that names both. With the block, both
+of those directories are searched; without it, `assets/` is searched only when there is no
+`assets/<game>/`. A file under any other path the mod opens itself, below
+`prepared_dir`.
 
 The step has 2 seconds to return once `api->cancelled` says 1, which happens
 when the player skips it or quits. It returns `OPENPETE_MOD_PREPARE_RETRY` then;

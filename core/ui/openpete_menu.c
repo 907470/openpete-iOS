@@ -36,7 +36,7 @@
 
 /* --- rows ---------------------------------------------------------------- */
 enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SSAA,
-       ROW_WOBBLE, ROW_PIXEL, ROW_TEXMAP, ROW_TEXFILTER, ROW_DITHER, ROW_LOD, ROW_FOG,
+       ROW_WOBBLE, ROW_PIXEL, ROW_TEXMAP, ROW_TEXFILTER, ROW_SHADOWS, ROW_DITHER, ROW_LOD, ROW_FOG,
        ROW_FREECAM, ROW_ADVANCED, ROW_QUIT,
        ROW_COUNT,
        /* MODSEL/MODEN are parked past ROW_COUNT: hidden from display +
@@ -47,7 +47,7 @@ enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SS
 
 static const char* const ROW_LABEL[ROW_COUNT] = {
     "DISPLAY", "ASPECT", "FPS", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
-    "PIXELATION", "TEX MAPPING", "TEX FILTER", "DITHER", "LOD", "FOG", "FREECAM",
+    "PIXELATION", "TEX MAPPING", "TEX FILTER", "SHADOWS", "DITHER", "LOD", "FOG", "FREECAM",
     "ADVANCED", "EXIT GAME",
 };
 
@@ -76,6 +76,7 @@ ROW_SURFACE[ROW_MODEN + 1] = {
     [ROW_PIXEL]   = { "menu.pixelation", "raster_quantize",  "DRAW THE SCENE ON THE PSX PIXEL GRID",    1 },
     [ROW_TEXMAP]  = { "menu.texmap",     "texture_mapping",  "AFFINE TEXTURES AS ON THE PSX",           1 },
     [ROW_TEXFILTER] = { "menu.texfilter", "texture_filter",  "SMOOTH TEXTURES INSTEAD OF SHARP PIXELS",  1 },
+    [ROW_SHADOWS] = { "menu.shadows",    "shadow_quality",   "PSX OR SMOOTH SHADOW UNDER SPYRO",        1 },
     [ROW_DITHER]  = { "menu.dither",     "dither",           "PSX 15 BIT COLOUR AND DITHER",            1 },
     [ROW_LOD]     = { "menu.lod",        "lod",              "CLASSIC OR FULL DETAIL AT ANY DISTANCE",  1 },
     [ROW_FOG]     = { "menu.fog",        "fog",              "DISTANCE FOG",                            1 },
@@ -368,6 +369,7 @@ static const char* value_str(int row, char* buf, int buflen) {
     case ROW_PIXEL:    return s_pix_labels[s_pixel_idx];
     case ROW_TEXMAP:   return s_texmap_idx ? "AFFINE" : "CORRECT";
     case ROW_TEXFILTER: return texfilter_label(buf, buflen);
+    case ROW_SHADOWS:  return openpete_native_get_shadow_quality() ? "HIGH" : "CLASSIC";
     case ROW_DITHER:   return s_dither_idx ? "15-BIT" : "OFF";
     case ROW_LOD: return s_lod_idx ? "EXTENDED" : "CLASSIC";
     case ROW_FOG:      return s_fog_labels[fog_idx_from_live()];
@@ -487,9 +489,10 @@ static void exit_game(void) {
  *
  * DISPLAY writes the opposite of the live window state, which the fullscreen
  * row's setter turns into the toggle request Alt+Enter raises; FOG writes the
- * entry @p step away from the live pin and TEX FILTER the choice @p step away
- * from the one in force; FREECAM writes the engage request,
- * which the camera site applies only when it differs from the live state.
+ * entry @p step away from the live pin, TEX FILTER the choice @p step away
+ * from the one in force and SHADOWS the other of its two values; FREECAM
+ * writes the engage request, which the camera site applies only when it
+ * differs from the live state.
  * The other value rows write the entry their shadow index selects. ADVANCED
  * and EXIT act (open_advanced, exit_game); the mod rows apply nothing here:
  * their adjust step sets the live state directly. A row whose ROW_SURFACE
@@ -498,7 +501,7 @@ static void exit_game(void) {
  * marked too, since the writer reads the window state the request has
  * settled by then.
  * @param row The row index.
- * @param step The adjust direction, +1 or -1; FOG and TEX FILTER read it. */
+ * @param step The adjust direction, +1 or -1; FOG, SHADOWS and TEX FILTER read it. */
 static void apply_row(int row, int step) {
     double v;
     switch (row) {
@@ -523,6 +526,7 @@ static void apply_row(int row, int step) {
         texfilter_step(step);
         openpete_settings_save_mark(ROW_SURFACE[row].knob);
         return;
+    case ROW_SHADOWS:  v = wrap_idx(openpete_native_get_shadow_quality() + step, 2); break;
     case ROW_DITHER:   v = s_dither_idx;                                     break;
     case ROW_LOD:      v = s_lod_idx;                                        break;
     /* Entry 0 unpins (OPENPETE_FOG_AUTO): the fog form follows LOD again. */
@@ -795,7 +799,8 @@ int openpete_menu_toggle(void) {
          * menu never shows a stale value: SHOW FPS (--perf-stats / the M
          * overlay's Performance stats row), LOD (the "L" toggle flips
          * the wanted LOD mode), and FREECAM (the "F" key / left-stick
-         * click). FOG and TEX FILTER read the live value and need no re-sync. */
+         * click). FOG, SHADOWS and TEX FILTER read the live value and need no
+         * re-sync. */
         s_showfps_idx = openpete_native_fps_overlay_enabled();
         s_lod_idx     = openpete_no_lod_wanted() ? 1 : 0;
         s_freecam_idx = openpete_freecam_active() ? 1 : 0;
@@ -951,6 +956,7 @@ void openpete_menu_adjust(int dx) {
     case ROW_DITHER:   s_dither_idx = wrap_idx(s_dither_idx + step, 2);           break;
     case ROW_LOD:      s_lod_idx    = wrap_idx(s_lod_idx    + step, 2);           break;
     case ROW_TEXFILTER:
+    case ROW_SHADOWS:
     case ROW_FOG:      break;   /* apply_row steps from the live value */
     case ROW_FREECAM:  s_freecam_idx = wrap_idx(s_freecam_idx + step, 2);         break;
     case ROW_MODSEL:

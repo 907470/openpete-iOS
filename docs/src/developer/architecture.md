@@ -162,7 +162,8 @@ session and take values or their own state.
 | `host_present.c` | the present phase, the world-liveness and sub-tick-liveness predicates, the inline shed predictor |
 | `eager.c` | eager production: the span plan at each canonical tick and the scenes published to the present thread's ring |
 | `present_thread.c` | the present thread, and the display borrow and return around a blocking read on the sim thread |
-| `run.c` | the entry points, the event pump, `run_host_init`, the thread split, the gameplay hash, the live-knob queue, the mute and audio feed |
+| `run.c` | the entry points, the event pump, `run_host_init`, the thread split, the live-knob queue, the mute and audio feed |
+| `state_hash.c` | the hashes of the gameplay-state regions: FNV-1a-64 for the oracle and `--gameplay-hash-log`, XXH3-64 for the bug-report recorder |
 | `host_trace.c` | the decision trace |
 
 `OPENPETE_LOOP_TRACE=<path>` writes one 64-byte record per iteration (the

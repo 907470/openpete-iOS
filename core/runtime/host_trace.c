@@ -80,11 +80,11 @@ static uint8_t exit_code_of(const char* r)
     static const char* const k_names[] = {
         NULL, "frame-limit", "bk2-end", "psxtrace-eof", "psxtrace-divergence",
         "psxtrace-error", "user-quit", "game-returned", "record-frames",
-        "max-runtime-seconds",
+        "max-runtime-seconds", [HT_X_DEVICE_LOST] = "device-lost",
     };
     if (!r) return HT_X_NONE;
     for (unsigned i = 1; i < sizeof k_names / sizeof k_names[0]; i++)
-        if (strcmp(r, k_names[i]) == 0) return (uint8_t)i;
+        if (k_names[i] && strcmp(r, k_names[i]) == 0) return (uint8_t)i;
     return HT_X_OTHER;
 }
 

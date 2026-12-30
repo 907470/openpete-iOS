@@ -19,6 +19,7 @@
 
 #include "renderer/player_game.h"
 #include "openpete_env_rows.h"
+#include "openpete_recomp_module.h"   /* a guest body is run through the module's dispatch */
 #include "renderer/player.h"
 #include "renderer/moby.h"          /* moby_tiledef_decode: the same texture triple */
 #include "renderer/native_gte.h"
@@ -29,7 +30,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern void func_80023AC4(CPUState* cpu);   /* the game's player renderer */
 
 /* The numerical harness that verifies this decode against the routine's own
  * output; a Spyro 1 carve-out (renderer/spyro.c). */
@@ -43,7 +43,7 @@ void spyro_verify_run(CPUState* cpu, uint32_t startp, uint32_t endp);
  * The walk brackets the polybuf cursor around the call and reads back what
  * the routine leaves; the routine's output is never replaced.
  * @param cpu The guest CPU state. */
-static void s1_run_draw(CPUState* cpu) { func_80023AC4(cpu); }
+static void s1_run_draw(CPUState* cpu) { openpete_recomp_module_get()->dispatch(cpu, 0x80023AC4u); }
 
 /** @brief Extracts a signed bit field as the MIPS sll-then-sra pair `(v << lsh) >> rsh` does.
  *

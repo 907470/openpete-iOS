@@ -8,23 +8,30 @@
 #include "openpete_live_latch.h"
 #include "openpete_log.h"
 #include "openpete_mod_api.h"   /* OP_CHAN_* */
+#include "openpete_mods.h"      /* OPENPETE_THREAD_LOCAL */
 #include "openpete_native_render.h"
+#include "openpete_texture_filter.h"
+#include "openpete_thread_roles.h"
 #include "rhi.h"
 
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-/* The setters' wanted filter, an RHI_TEX_FILTER_* value, and the plans made of
- * it, as words (nr_filter_plan_word): the one queued by the latch, the one
- * asked for, whose pipelines may still compile, and the one drawn, with how
- * often it changed. */
-static _Atomic(int)      s_texfilter_want = 0;
-static _Atomic(uint32_t) s_queued = 0;   /* thread-roles: written at init and by the presenting thread */
-static _Atomic(uint32_t) s_asked  = 0;   /* thread-roles: written at init and by the presenting thread */
-static _Atomic(uint32_t) s_drawn  = 0;   /* thread-roles: written at init and by the presenting thread */
-static _Atomic(uint32_t) s_serial = 0;   /* thread-roles: written by the presenting thread */
+/* The setters' wanted filter, an RHI_TEX_FILTER_* value. */
+static _Atomic(int) s_texfilter_want = 0;
+
+/* The plans made of it or of a mod's table: the one queued by the latch, the
+ * one asked for, whose pipelines may still compile, and the one drawn, whose
+ * serial says how often it changed. Written at init and by the presenting
+ * thread; a reader on another thread copies one whole under the lock, which is
+ * held for that copy alone. */
+enum { QUEUED, ASKED, DRAWN, PLANS };
+static const op_lock_cap_t s_plan_lock;
+static atomic_int          s_plan_busy;
+static nr_filter_plan      s_plan[PLANS] OP_GUARDED_BY_CAP(s_plan_lock);
 
 /* The counts of a run with a table (nr_filter_note_run, nr_filter_note_tri),
  * by channel and filter; the presenting thread's, read at shutdown. */
@@ -32,6 +39,39 @@ enum { RUNS, TRIS, BLENDED, BARE, COUNTS };
 static _Atomic(int)                s_noting;   /* a table is set, as the last latch found it */
 static _Atomic(unsigned long long) s_count[16][RHI_TEX_FILTERS][COUNTS];
 static _Atomic(unsigned long long) s_presents, s_draws, s_binds;
+
+/** @brief Take the plans' lock, spinning over another thread's copy. */
+static void plans_lock(void) OP_ACQUIRE_CAP(s_plan_lock) OP_NO_THREAD_SAFETY_ANALYSIS
+{
+    while (atomic_exchange_explicit(&s_plan_busy, 1, memory_order_acquire)) { }
+}
+
+/** @brief Let the plans' lock go. */
+static void plans_unlock(void) OP_RELEASE_CAP(s_plan_lock) OP_NO_THREAD_SAFETY_ANALYSIS
+{
+    atomic_store_explicit(&s_plan_busy, 0, memory_order_release);
+}
+
+/** @brief Copy a plan; any thread.
+ * @param which QUEUED, ASKED or DRAWN.
+ * @return The plan. */
+static nr_filter_plan plan_get(int which)
+{
+    plans_lock();
+    const nr_filter_plan p = s_plan[which];
+    plans_unlock();
+    return p;
+}
+
+/** @brief Replace a plan.
+ * @param which QUEUED, ASKED or DRAWN.
+ * @param p The plan. */
+static void plan_put(int which, const nr_filter_plan *p)
+{
+    plans_lock();
+    s_plan[which] = *p;
+    plans_unlock();
+}
 
 /** @brief Return the texel filter the OPENPETE_TEXFILTER harness variable names, -1 when it is unset or names none.
  *
@@ -114,38 +154,109 @@ void nr_filter_boot(const openpete_options_t *opts)
     const int filter = tex_filter_boot(opts);
     op_live_set(&s_texfilter_want, filter);
     const nr_filter_plan p = plan_now(filter, 0);
-    s_drawn = s_asked = s_queued = nr_filter_plan_word(&p);
+    for (int i = 0; i < PLANS; i++) plan_put(i, &p);
     rhi_set_tex_forms(p.tex);
+    openpete_texture_filter_table_t t;
+    openpete_texture_filter_table(&t);
+    openpete_native_texture_filter_table(&t);   /* one made before the device was */
     char text[160];
     nr_filter_plan_text(&p, text, sizeof text);
     if (rhi_tex_forms_first(p.tex))
         OPL_INFO_F("native", "texture-filter: %s", text);
 }
 
-void nr_filter_latch(void)
+/* The table in force as this thread last copied it. */
+static OPENPETE_THREAD_LOCAL openpete_texture_filter_table_t t_table;
+
+const openpete_texture_filter_table_t *nr_filter_table(void) { return &t_table; }
+
+/** @brief Return the plan to draw at this present: the harness table's, else that of the table in force where a mod is the choice, else the wanted filter's.
+ *
+ * A mod's plan is announced at each present, so that the model decodes build
+ * their faces' bounds while its modules are still being made.
+ * @param still The presents since the first at this VBL.
+ * @return The plan. */
+static nr_filter_plan plan_wanted(unsigned still)
+{
+    if (!table_text()) {
+        if (openpete_texture_filter_serial() != t_table.serial) openpete_texture_filter_table(&t_table);
+        if (t_table.by_mod) {
+            const nr_filter_plan p = nr_filter_plan_of_mod(&t_table);
+            rhi_announce_tex_forms(p.tex);
+            return p;
+        }
+    }
+    nr_filter_plan p = plan_now(op_live_get(&s_texfilter_want), still);
+    p.table = t_table.serial;
+    return p;
+}
+
+void nr_filter_latch(bool whole)
 {
     static _Atomic(unsigned) s_vbl, s_still;   /* thread-roles: the presenting thread's */
     const unsigned vbl = openpete_feed_key_now();
     s_still = s_vbl == vbl ? s_still + 1u : 0u;
     s_vbl = vbl;
-    const nr_filter_plan p = plan_now(op_live_get(&s_texfilter_want), s_still);
-    s_queued = nr_filter_plan_word(&p);
+    const nr_filter_plan want = plan_wanted(s_still), drawn = plan_get(DRAWN);
+    const nr_filter_plan p = nr_filter_plan_next(&want, &drawn, whole);
+    plan_put(QUEUED, &p);
     s_noting = table_text() != NULL;
 }
 
-rhi_tex_forms nr_filter_queued(void) { return nr_filter_plan_of(s_queued).tex; }
+nr_filter_plan nr_filter_queued(void) { return plan_get(QUEUED); }
 
-void nr_filter_ask(void) { s_asked = s_queued; }
+nr_filter_plan nr_filter_asked(void) { return plan_get(ASKED); }
 
-void nr_filter_show(void)
+void nr_filter_ask(void)
 {
-    if (s_asked == s_drawn) return;
-    s_drawn = s_asked;
-    atomic_fetch_add(&s_serial, 1u);
-    const nr_filter_plan p = nr_filter_plan_of(s_drawn);
+    const nr_filter_plan p = plan_get(QUEUED);
+    plan_put(ASKED, &p);
+}
+
+void nr_filter_unask(void)
+{
+    const nr_filter_plan p = plan_get(DRAWN);
+    plan_put(ASKED, &p);
+}
+
+bool nr_filter_show(void)
+{
+    nr_filter_plan p = plan_get(ASKED);
+    const nr_filter_plan before = plan_get(DRAWN);
+    const bool same = nr_filter_plan_same(&p, &before);
+    if (same && p.table == before.table) return false;
+    p.choice.serial = before.choice.serial + !same;
+    plan_put(DRAWN, &p);
+    if (same) return false;
+    if (nr_filter_plan_alike(&p, &before)) return true;
     char text[160];
     nr_filter_plan_text(&p, text, sizeof text);
     OPL_INFO_F("native", "texture-filter -> %s (pipelines re-baked)", text);
+    return true;
+}
+
+static _Atomic(uint32_t) s_whole;   /* thread-roles: written by the presenting thread, read on any thread */
+
+void nr_filter_composed(nr_filter_picture p) { atomic_store(&s_whole, p.whole ? p.table : 0u); }
+
+void nr_filter_presented(nr_filter_picture p)
+{
+    nr_filter_composed(p);
+    openpete_texture_filter_presented(p.table);
+}
+
+uint32_t openpete_native_texture_filter_whole(void) { return atomic_load(&s_whole); }
+
+void nr_filter_stop_plant(const char *at)
+{
+#ifndef OPENPETE_HIDE_DEBUG_FLAGS
+    const char *e = op_envrow_get("OPENPETE_FILTER_STOP_PLANT");
+    if (!e || strcmp(e, at) != 0) return;
+    fprintf(stderr, "filter-stop-plant: %s: the process ends here\n", at);
+    _Exit(137);
+#else
+    (void)at;
+#endif
 }
 
 int nr_filter_held(void)
@@ -162,7 +273,8 @@ int nr_filter_held(void)
         s_flight = flight;
     }
     if (s_twin + s_flight == 0) return NR_FILTER_FREE;
-    s_at = s_queued == s_drawn ? 0 : s_at + 1;
+    const nr_filter_plan queued = plan_get(QUEUED), drawn = plan_get(DRAWN);
+    s_at = nr_filter_plan_same(&queued, &drawn) ? 0 : s_at + 1;
     if (!s_at || s_at > s_twin + s_flight + 1) return NR_FILTER_FREE;
     if (s_at == s_twin + s_flight + 1) return NR_FILTER_RELEASED;
     const int held = s_at <= s_twin ? NR_FILTER_TWIN_OUT : NR_FILTER_IN_FLIGHT;
@@ -171,12 +283,7 @@ int nr_filter_held(void)
 #endif
 }
 
-nr_filter_plan nr_filter_drawn(void)
-{
-    nr_filter_plan p = nr_filter_plan_of(s_drawn);
-    p.choice.serial = s_serial;
-    return p;
-}
+nr_filter_plan nr_filter_drawn(void) { return plan_get(DRAWN); }
 
 /* Announced so that the model decodes build their faces' bounds from now on,
  * not from the rebuild request. */
@@ -184,6 +291,10 @@ void openpete_native_set_texture_filter(int bilinear) {
     const int filter = tex_filter_of(bilinear);
     op_live_set(&s_texfilter_want, filter);
     rhi_announce_tex_forms(plan_now(filter, 0).tex);
+}
+
+void openpete_native_texture_filter_table(const openpete_texture_filter_table_t *t) {
+    if (t->by_mod && !table_text()) rhi_announce_tex_forms(nr_filter_plan_of_mod(t).tex);
 }
 
 int openpete_native_get_texture_filter(void) {

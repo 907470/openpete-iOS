@@ -1090,6 +1090,29 @@ bool failure_read(const std::string& path, const openpete_prep_key& key, const c
     return true;
 }
 
+/** @brief Fill an outcome's outputs and digest from a result's record.
+ *
+ * The record lists them in the order they were written, which a mod's own
+ * threads decide, so both are made from the sorted list.
+ * @param gen_dir The result's directory.
+ * @param out Receives them. */
+void list_outputs(const std::string& gen_dir, openpete_prep_found_t* out) {
+    std::vector<Output> list = record_read(gen_dir).outputs;
+    std::sort(list.begin(), list.end(), [](const Output& a, const Output& b) { return a.path < b.path; });
+    Fold fold;
+    out->outputs = new char*[list.size() + 1];
+    for (const Output& o : list) {
+        fold.add(o.path);
+        fold.add(std::to_string(o.size));
+        fold.add(o.sha);
+        char* const name = new char[o.path.size() + 1];
+        std::memcpy(name, o.path.c_str(), o.path.size() + 1);
+        out->outputs[out->output_count++] = name;
+    }
+    const std::string hex = fold.done();
+    std::memcpy(out->digest, hex.c_str(), sizeof out->digest);
+}
+
 /** @brief Find a key's result.
  * @param in The inputs.
  * @param key Their key.
@@ -1112,6 +1135,7 @@ openpete_prep_state_t select_gen(const openpete_prep_inputs_t& in, const openpet
         const std::string files = place.dir + "/" + gen.name + "/files";
         if (files.size() >= sizeof out->dir) return because(out->why, OPENPETE_PREP_ERROR, "the path %s is too long", files.c_str());
         touch(place.dir, gen.name);
+        list_outputs(place.dir + "/" + gen.name, out);
         std::memcpy(out->dir, files.c_str(), files.size() + 1);
         return state;
     }
@@ -1222,6 +1246,10 @@ void openpete_prep_lookup(const openpete_prep_inputs_t* in, const openpete_prep_
 void openpete_prep_found_free(openpete_prep_found_t* found) {
     delete found->key;
     found->key = nullptr;
+    for (int i = 0; i < found->output_count; i++) delete[] found->outputs[i];
+    delete[] found->outputs;
+    found->outputs = nullptr;
+    found->output_count = 0;
 }
 
 /* The job's owner and the lookup thread each hold a share. */
@@ -1292,7 +1320,7 @@ void openpete_prep_lookup_finish(openpete_prep_job_t* job, openpete_prep_found_t
     /* A result of -1 is a job that shutdown dropped before it ran. */
     if (out && mod_prep_done(job->worker) && mod_prep_result(job->worker) == 0) {
         *out = job->found;
-        job->found.key = nullptr;
+        job->found = {};
     }
     mod_prep_release(job->worker);
     store_lock();
@@ -1438,6 +1466,7 @@ void openpete_prep_run_finish(openpete_prep_run_t* run, const openpete_prep_inpu
         std::remove((place.dir + "/" + run->key.substr(0, 16) + ".failed").c_str());
         place.verified.insert(run->gen);
         touch(place.dir, run->gen);
+        list_outputs(run->dir, out);
         std::memcpy(out->dir, files.c_str(), files.size() + 1);
     } else {
         out->state = because(out->why, OPENPETE_PREP_ERROR, "cannot write %s/record; is the disk full?", run->dir.c_str());

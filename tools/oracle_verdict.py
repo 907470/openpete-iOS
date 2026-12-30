@@ -62,6 +62,8 @@ FIELDS = {
     "clock": (bool, "the clock row"),
     "load_windows": (bool, "regions may differ only inside the golden's load windows"),
     "schedule": (bool, "the golden carries the reference's schedule"),
+    "boot_waits": (int, "the waits its .vsync holds in record 0, whose counter owes no comparison"),
+    "memory": (bool, "the golden carries a hash of further RAM for each record"),
     "replay": (str, "FILE:ROW, the stored numbers of how this golden is replayed"),
     "windowed": (bool, "the windowed row"),
     "mods": (bool, "the caller gave the run mods: a forwarded --mods-dir"),
@@ -184,9 +186,9 @@ def fail(text, kind=""):
     return (FAIL, text, kind)
 
 
-def vacuous(text):
-    """A finding that makes the run VACUOUS."""
-    return (VACUOUS, text, "")
+def vacuous(text, kind=""):
+    """A finding that makes the run VACUOUS; KIND as in fail()."""
+    return (VACUOUS, text, kind)
 
 
 def check_entry(run):
@@ -248,9 +250,7 @@ def check_exit(run):
 
 
 def check_records(run):
-    """Every record the run consumed was compared, none was passed over, and a full run consumed them all.
-
-    Where the golden has a hash of further RAM for each record, all of those were compared too and none differed."""
+    """Every record the run consumed was compared, none was passed over, and a full run consumed them all."""
     want = run.want["records"]
     if run.records < 0:
         return [fail("no summary line: the verifier did not report")]
@@ -276,11 +276,19 @@ def check_records(run):
         out.append(vacuous("no record was compared"))
     elif run.compared != run.records or run.left_out != [0, 0]:
         out.append(fail(f"of {run.records} records {run.compared} were compared, {run.left_out[0]} not compared and {run.left_out[1]} passed over"))
-    if re.search(r"psxtrace: schedule: memory: \d+ hashes", run.log):
-        row = run.last(r"psxtrace: schedule: memory: (\d+ records compared, \d+ differ)")
-        run.note(f"level memory: {row or 'no end line'}")
-        if row != f"{run.records} records compared, 0 differ":
-            out.append(fail(f"level memory: of {run.records} records {row or 'none is said to be compared'}"))
+    return out
+
+
+def check_level_memory(run):
+    """The golden's hash of further RAM was loaded for every record it holds, compared at every record the run consumed, and none differed."""
+    loaded = run.last(r"psxtrace: schedule: memory: (\d+) hashes over \d+ pieces of RAM, \d+ bytes")
+    row = run.last(r"psxtrace: schedule: memory: (\d+ records compared, \d+ differ)")
+    run.note(f"level memory: {row or 'no end line'}")
+    out = []
+    if loaded != str(run.want["records"]):
+        out.append(fail(f"level memory: the golden holds {run.want['records']} hashes, the run loaded {loaded or 'none'}"))
+    if row != f"{run.records} records compared, 0 differ":
+        out.append(fail(f"level memory: of {run.records} records {row or 'none is said to be compared'}"))
     return out
 
 
@@ -317,6 +325,9 @@ def check_gte(run):
         out.append(fail(f"gte: {rows} rows and {skipped} skipped do not make the {run.records - 1} intervals of the run"))
     if skipped:
         out.append(fail(f"gte: {skipped} intervals have no row in the golden's sidecar"))
+    # Both sides count the commands of the compared intervals: apart without a row that says where, a count is wrong.
+    if not mismatches and ops != ref_ops:
+        out.append(fail(f"gte: {ops} commands hashed, the golden has {ref_ops}, and no record differs"))
     if mismatches != len(re.findall(r"psxtrace: gte row: ", run.log)):
         out.append(fail(f"gte: {mismatches} mismatching record(s) and another number of rows"))
     return out
@@ -435,6 +446,66 @@ def check_schedule(run):
         return [fail("schedule: it failed, or its summary cannot be read")]
     left = [f"{m[i + 1]} {what}, {m[i]} consumed" for i, what in ((1, "waits"), (3, "reads"), (5, "seeds")) if m[i] != m[i + 1]]
     return ([fail("schedule: the reference made " + "; ".join(left))] if left else []) + replay_findings(run)
+
+
+OWN_VSYNC = re.compile(r"schedule: own VSync: (\d+) of (\d+) waits compared, (\d+) of another length \(first in record \d+\), \d+ entered just before a VBLANK, "
+                       r"(\d+) of (\d+) returns and (\d+) of (\d+) queries compared, (\d+) off the first one's distance \(first in record \d+\), (\d+) in flight at the end")
+
+
+def check_own_vsync(run):
+    """openpete's own VSync, which the recorded waits and counts stand in for, would have waited as long and counted alike, wherever the recording answered.
+
+    What is owed a comparison is counted apart from what was compared, for each kind by itself, and the
+    returns owed are no fewer than the recording's waits that were answered from record 1 on.
+    A run ends where it yields to the host, which can be while the VBLANKs up to an answer are charged:
+    that one answer never reached the game. A run that came to the golden's end did not end there."""
+    row = run.last(r"psxtrace: (schedule: own VSync: .*)")
+    m = OWN_VSYNC.fullmatch(row)
+    if not m:
+        return [fail(f"schedule: no whole line compares openpete's own waits and counter: {row or 'there is none'}")]
+    waits, answered, longer, returns, returned, queries, queried, off, flying = map(int, m.groups())
+    out = []
+    consumed = re.match(r"psxtrace: schedule: consumed (\d+)/", run.last(r"(psxtrace: schedule: consumed .*)"))
+    if not consumed or answered != int(consumed[1]):
+        out.append(fail(f"schedule: {answered} waits were answered by the line of openpete's own VSync, {consumed[1] if consumed else 'none'} by the schedule's"))
+    if returned < answered - run.want["boot_waits"]:
+        out.append(fail(f"schedule: {returned} wait returns are owed a comparison; {answered} waits were answered, {run.want['boot_waits']} of them in record 0"))
+    if flying:
+        if flying > 1 or run.reason == "psxtrace-eof" or sorted((returned - returns, queried - queries)) != [0, 1]:
+            out.append(fail(f"schedule: {flying} answer(s) of the recording in flight at the end of a run that ended for {run.reason or 'no reason'}"))
+        returned, queried = returns, queries
+    for kind, compared, owed in (("waits", waits, answered), ("wait returns", returns, returned), ("queries", queries, queried)):
+        if not owed:
+            out.append(vacuous(f"schedule: the recording answered none of openpete's {kind}"))
+        elif compared != owed:
+            out.append(fail(f"schedule: {compared} of openpete's own {kind} were compared, the recording answered {owed}"))
+    return out + ([fail(row)] if longer or off else [])
+
+
+# The least room the recorded waits leave for the distance between the samples play hands the SPU and the recorded clock. The
+# VBLANK a wait returned in was taken after the wait's entry and no later than its return, and with the console's period the
+# samples up to that VBLANK less its time are one constant. So the constant lies between the samples less the return's time and
+# the samples less the entry's, for every wait: the spans have a point in common. The samples and both times are rounded down,
+# which can move either end by less than one, so that whole numbers can miss each other by one.
+SPU_ROOM = -1
+OWN_SPU = re.compile(r"schedule: own SPU clock: (\d+) waits compared and (\d+) that lasted over no VBLANK; "
+                     r"the distance to the recorded clock has (-?\d+) samples of room")
+
+
+def check_own_spu_clock(run):
+    """What play hands the SPU at each VBLANK, which the recorded clock stands in for, keeps step with that clock from wait to wait."""
+    row = run.last(r"psxtrace: (schedule: own SPU clock: .*)")
+    m = OWN_SPU.fullmatch(row)
+    if not m:
+        return [fail(f"schedule: no whole line compares openpete's own SPU clock: {row or 'there is none'}")]
+    run.note(row)
+    compared, none, room = map(int, m.groups())
+    if not compared:
+        return [vacuous("schedule: openpete's own SPU clock was compared at no wait")]
+    vsync = OWN_VSYNC.fullmatch(run.last(r"psxtrace: (schedule: own VSync: .*)"))
+    if not vsync or compared + none != int(vsync[4]):
+        return [fail(f"schedule: openpete's own SPU clock was looked at in {compared + none} waits, its counter in {vsync[4] if vsync else 'none'}")]
+    return [fail(row)] if room < SPU_ROOM else []
 
 
 def replay_findings(run):
@@ -618,8 +689,39 @@ def scene_accounting(run, presents, ring):
     return [fail("accounting: the scene counts do not reconcile")] if lost or staged else []
 
 
+# How many scenes between ticks a windowed run has to present, against the number of its ticks (several may lie between two). Measured: 81 to 99 for
+# 100 ticks on a quiet machine, 69 to 78 bound to three cores, 0.3 to 19 beside sixteen busy loops on sixteen cores: openpete then leaves these
+# scenes out, and the row has not run what it is for.
+SUBTICK_SHARE = 0.05
+
+# How long a windowed run's threads wait for a core in each second they run when the machine has too few for them, by the launcher's last line
+# (run_to_its_end.py). It never lets a run pass: one that had too few cores has decided nothing and is VACUOUS, whoever took them.
+# Measured: 0.08 to 0.12 on a quiet machine, 0.41 to 0.48 bound to three cores, 1.7 to 5.9 beside the loops, whether those give way or not.
+# That is one run a load and game, on one machine of sixteen cores; every windowed run notes its figure, so another machine shows whether the limit holds.
+WAITED = 1.0
+CORES = re.compile(r"\n\[psx-oracle\] cores: the run's threads ran (\d+\.\d) s and waited (\d+\.\d) s for a core, over \d+ s\n\Z")
+
+
+def waited(run):
+    """Return the seconds the run's threads waited for a core in each second they ran, or None when the log's last line does not say."""
+    said = CORES.search(run.log)
+    return float(said[2]) / float(said[1]) if said and float(said[1]) else None
+
+
+def cores_said(share):
+    """Put what waited() returned into words."""
+    return "nothing says how long its threads waited for a core" if share is None else f"its threads waited {share:.2f} s for a core in each second they ran"
+
+
+def few_scenes(run, text):
+    """The finding for a windowed run with too few scenes between ticks, of a kind of its own where the threads had too few cores: that one may come right alone."""
+    share = waited(run)
+    kind = "too-few-cores" if share is not None and share >= WAITED else "few-scenes"
+    return vacuous(f"{kind}: windowed: {text}; {cores_said(share)}", kind)
+
+
 def check_windowed(run):
-    """The present thread presented sub-tick scenes with its write refusal armed, and lost none."""
+    """The present thread presented sub-tick scenes, SUBTICK_SHARE of the number of ticks at least, with its write refusal armed, and lost none."""
     presents = run.row(r"present-thread: \d+ scene\(s\) presented")
     ring = run.row(r"scene-ring: \d+ scene\(s\) published")
     presented = count(presents, r"present-thread: (\d+) scene")
@@ -630,7 +732,9 @@ def check_windowed(run):
     if "present-thread: started" not in run.log or presented <= 0:
         out.append(vacuous("windowed: the present thread never presented"))
     if reextracts <= 0 or intermediate <= 0:
-        out.append(vacuous("windowed: no sub-tick scene was presented; the run verified the canonical path only"))
+        out.append(few_scenes(run, "no sub-tick scene was presented; the run verified the canonical path only"))
+    elif intermediate < SUBTICK_SHARE * run.records:
+        out.append(few_scenes(run, f"{intermediate} scenes between ticks were presented over {run.records} ticks, fewer than {100 * SUBTICK_SHARE:.0f} for 100"))
     if "present-ram: write refusal armed" not in run.log:
         out.append(vacuous("windowed: the present thread's write refusal never armed"))
     return out + scene_accounting(run, presents, ring)
@@ -691,8 +795,21 @@ def check_stop(run):
 
 
 # The windowed row runs against the wall clock. This one warning says that the loop came late, not whether the machine or openpete itself held it up;
-# the ticks are as many and the same.
+# the ticks are as many and the same. Once at the start is the rule, 339 ms at most; with others on 7 of 16 cores it was five times and 421 ms.
+# More than LATE_LOOPS, or a longer one, is a FAIL, or, where the threads waited for a core as long as WAITED says, a run that decided nothing.
 LATE_LOOP = re.compile(r"pacer: sim slip: host stalled (\d+\.\d) ms \(dropped \d+ VBL period\(s\) of wall time\)")
+LATE_LOOPS, LATE_MS = 10, 1000
+
+
+def late_loops(run, late):
+    """Note how often a windowed run's loop came LATE, a list of milliseconds, and return the finding when that is more than is let pass."""
+    share = waited(run)
+    text = f"the loop came late for the wall clock {len(late)} time(s), by {max(late, default=0):.1f} ms at most; {cores_said(share)}"
+    run.note(f"windowed: {text}")
+    if len(late) <= LATE_LOOPS and max(late, default=0) <= LATE_MS:
+        return []
+    beyond = f"windowed: {text}: more than {LATE_LOOPS} times or {LATE_MS} ms"
+    return [vacuous(f"too-few-cores: {beyond}", "too-few-cores") if share is not None and share >= WAITED else fail(beyond)]
 
 
 # What openpete says of a mod that runs as it asked to: advice to its author, or a time by the wall clock. A run that was given mods may say it.
@@ -732,8 +849,8 @@ def check_complaints(run):
     The port's log and PsyCross's warnings and errors come out in one form; a line outside it that speaks of a failure is
     a complaint no one counted. Where the run stopped at a divergence, the one line that names it and the one that names
     the schedule's failure behind it are of that finding's kind, once each. A windowed run may say that its loop came
-    late (LATE_LOOP); how often and by how much is noted. A run that was given mods may give their authors advice
-    (MOD_ADVICE); which and how often is noted."""
+    late (LATE_LOOP), as often and by as much as late_loops() lets pass. A run that was given mods may give their authors
+    advice (MOD_ADVICE); which and how often is noted."""
     said = re.findall(r"log: said (\d+) error\(s\) and (\d+) warning\(s\)", run.log)
     lines = [(m[1], m[2]) for m in LEVELLED.finditer(run.log) if m[1].startswith(("err", "warn"))]
     shown = tuple(str(sum(level.startswith(word) for level, _ in lines)) for word in ("err", "warn"))
@@ -748,8 +865,7 @@ def check_complaints(run):
     if run.want["windowed"]:
         late = [x for x in lines if x[0] == "warn" and LATE_LOOP.fullmatch(x[1])]
         lines = [x for x in lines if x not in late]
-        worst = max((float(LATE_LOOP.fullmatch(text)[1]) for _, text in late), default=0)
-        run.note(f"windowed: the loop came late for the wall clock {len(late)} time(s), by {worst:.1f} ms at most, held up by the machine or by openpete")
+        out += late_loops(run, [float(LATE_LOOP.fullmatch(text)[1]) for _, text in late])
     if run.want["mods"]:
         lines = mod_advice(run, lines)
     allowed, seen = stop_lines(run), {}
@@ -776,6 +892,8 @@ def check_delivery(run):
 def check_staging(run):
     """The pad the game was shown was the one the log has for it, on every tick checked."""
     row = run.last(r"input-log: (slot-0 staging: \d+ check\(s\), \d+ mismatch\(es\), .*)")
+    if re.match(r"slot-0 staging: 0 check", row):
+        return [vacuous(row)]
     return [] if re.match(r"slot-0 staging: \d+ check\(s\), 0 mismatch", row) else [fail(row or "no line says how the pad was staged")]
 
 
@@ -806,6 +924,7 @@ def check_sums(run):
 ENGAGED = {
     "schedule": r"psxtrace: schedule: \d+ waited VSync rows and",
     "scan-watch": r"\[s3-scan\] watch: ",
+    "level-memory": r"psxtrace: schedule: memory: \d+ hashes",
     "gte": r"psxtrace: gte: records=",
     "tolerated": r"ratchet: key=.+ armed=1",
     "clock": r"clock: vblpos delivered=[1-9]",
@@ -846,6 +965,9 @@ CHECKS = (
     ("replay", lambda want, complete: True, check_replay),
     ("load-windows", lambda want, complete: want["load_windows"], check_load_windows),
     ("schedule", lambda want, complete: want["schedule"] and complete, check_schedule),
+    ("own-vsync", lambda want, complete: want["schedule"], check_own_vsync),
+    ("own-spu-clock", lambda want, complete: want["clock"], check_own_spu_clock),
+    ("level-memory", lambda want, complete: want["memory"], check_level_memory),
     ("regions", lambda want, complete: complete, check_regions),
     ("music", lambda want, complete: True, check_music),
     ("antipiracy", lambda want, complete: True, check_antipiracy),

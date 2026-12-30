@@ -482,6 +482,36 @@ static void capture_moby_shown(uint32_t m, const uint8_t* host, const void* src,
 #define CAPTURED_MOBYS_MAX 4096u
 static struct { uint32_t addr, key; } s_captured[CAPTURED_MOBYS_MAX] OP_GUARDED_BY(sim);
 static uint32_t s_captured_n OP_GUARDED_BY(sim);
+/* The list by address, open-addressed: entry + 1, 0 empty. Built where the
+ * list is staged (game_interp_stage_captured_mobys), ahead of the feeders that
+ * look keys up. */
+#define CAPTURED_IX_SLOTS (2u * CAPTURED_MOBYS_MAX)
+static uint16_t s_captured_ix[CAPTURED_IX_SLOTS] OP_GUARDED_BY(sim);
+
+/** @brief The index slot that holds an address, or the empty slot it would take.
+ *
+ * @param addr The record's PSX address.
+ * @return The slot. */
+static uint32_t captured_slot(uint32_t addr) OP_REQUIRES_SHARED(sim) {
+    uint32_t i = ((addr >> 2) * 2654435761u) >> 19;
+    while (s_captured_ix[i] && s_captured[s_captured_ix[i] - 1u].addr != addr)
+        i = (i + 1u) & (CAPTURED_IX_SLOTS - 1u);
+    return i;
+}
+
+/** @brief Build the index over the list. */
+static void captured_index(void) OP_REQUIRES(sim) {
+    memset(s_captured_ix, 0, sizeof s_captured_ix);
+    for (uint32_t i = 0; i < s_captured_n; i++)
+        s_captured_ix[captured_slot(s_captured[i].addr)] = (uint16_t)(i + 1u);
+}
+
+int game_interp_captured_key(uint32_t addr, uint32_t* key) OP_REQUIRES_SHARED(sim) {
+    const uint16_t e = s_captured_ix[captured_slot(addr)];
+    if (!e) return 0;
+    if (key) *key = s_captured[e - 1u].key;
+    return 1;
+}
 
 /** @brief Note one moby record the capture in progress took; a full list drops it.
  *
@@ -524,6 +554,7 @@ void game_interp_stage_captured_mobys(void) OP_REQUIRES(sim) {
     const uint32_t stride = game_layout.moby.array_stride;
     const op_time_t t0 = stash_census_on() ? op_now() : 0;   /* clock-guard: wall: the census line's span */
     uint32_t staged = 0;
+    captured_index();
     for (uint32_t i = 0; i < s_captured_n; i++) {
         const openpete_interp_obj_t* o = openpete_interp_objs_find(s_captured[i].key);
         uint8_t* gh = (uint8_t*)openpete_psx_to_host_span(s_captured[i].addr, stride);

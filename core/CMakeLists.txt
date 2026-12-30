@@ -105,6 +105,7 @@ add_library(openpete_core STATIC
     renderer/subtick_view.c
     renderer/screenshot.c
     runtime/run.c
+    runtime/state_hash.c
     runtime/host_state_ops.c
     runtime/state_op_queue.c
     runtime/runahead.c
@@ -281,6 +282,7 @@ add_library(openpete_core STATIC
     mods/mod_object.c
     mods/mod_unpack.c
     mods/mod_deps.c
+    mods/mod_files.c
     mods/mod_prepare_table.c
     mods/mod_twin.c
     mods/mod_form.c
@@ -334,6 +336,8 @@ add_library(openpete_core STATIC
     renderer/nr/nr_carry_match.c
     renderer/nr/nr_filter.c
     renderer/nr/nr_filter_plan.c
+    renderer/nr/nr_filter_form.c
+    renderer/nr/nr_front.c
     renderer/nr/nr_hd_cache.c
     renderer/nr/nr_hdfold.c
     renderer/nr/nr_launcher.c

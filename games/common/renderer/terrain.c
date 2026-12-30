@@ -98,12 +98,14 @@
 #include "game_layout.h"          /* game_layout: the engine RAM addresses this walk reads */
 #include "renderer/env_knob.h"
 #include "mod_vec.h"
+
+#define XXH_INLINE_ALL
+#include "xxhash.h"
 #if !defined(_WIN32)
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
 
-extern void     func_800258F0(CPUState* cpu);  /* the real world renderer */
 extern unsigned openpete_frame;
 
 /* ---- gamestate addresses (psx.map / recompiled C / r_environment.s) -------- */
@@ -3565,6 +3567,20 @@ static void tn_keycells_fold(tn_wctx* W, unsigned mask, const ngte_cvert* TL,
     tn_fold_corner(BR, W->emit_kn + 9);
 }
 
+/** @brief Decides whether a near quad is drawn in four by four cells rather than two by two.
+ *
+ * By the game's own second queue where the walk follows its queues, else by
+ * face_near_tier4.
+ * @param z The corners' m3 in the order i0, i1, i2, i3.
+ * @param w3 The face record's word 3.
+ * @param rec The face record's guest address.
+ * @param hq_idx The face's HQ record index.
+ * @return 1 for four by four, 0 for two by two. */
+static int face_quad4_routed(const double z[4], uint32_t w3, uint32_t rec, int hq_idx) {
+    if (s_nearq > 0 && s_defer_n > 0) return game_layout.terrain.hq_cells4 != 0 && is_deferred4(rec);
+    return face_near_tier4(z[0], z[1], z[2], z[3], w3, tface_cells_ok(hq_idx), tface_cells_pin(hq_idx));
+}
+
 /** @brief Emits one routed near quad face: the 4x4 cells for a tier-4 face, the 2x2 subdivide otherwise.
  *
  * The tier-4 verdict is face_near_tier4 over the corner depths, with
@@ -3585,11 +3601,8 @@ static void tn_keycells_fold(tn_wctx* W, unsigned mask, const ngte_cvert* TL,
  * @param BR The bottom-right corner. */
 static void terrain_near_emit_face(tn_wctx* W, CPUState* cpu, const tn_nearface* nf,
                                    ngte_cvert TL, ngte_cvert TR, ngte_cvert BL, ngte_cvert BR) {
-    int t4 = (s_nearq > 0 && s_defer_n > 0)
-           ? (game_layout.terrain.hq_cells4 != 0 && is_deferred4(nf->rec))
-           : face_near_tier4(TL.m3, TR.m3, BR.m3, BL.m3, nf->w3,
-                             tface_cells_ok(nf->texid), tface_cells_pin(nf->texid));
-    if (!t4) {
+    const double cz[4] = { TL.m3, TR.m3, BR.m3, BL.m3 };
+    if (!face_quad4_routed(cz, nf->w3, nf->rec, nf->texid)) {
         /* The drain inserts a tier-4 face as its 16 cells: the 2x2 keys
          * each fragment by the cell containing it. */
         tn_keycells K; K.n = 0;
@@ -7916,11 +7929,11 @@ static void tsc_vert_aabb(tscache_t* C) {
     C->vMaxX = mx[0]; C->vMaxY = mx[1]; C->vMaxZ = mx[2];
 }
 
-/** @brief Notes whether a sector holds see-through ground: a see-through HP face of a sector that is not water with waves.
+/** @brief Notes whether a sector holds see-through ground: a see-through HP face.
  * @param C The sector, its faces' materials and its animation marks current. */
 static void tsc_note_clear(tscache_t* C) {
     C->clearGround = 0;
-    for (int f = 0; f < C->nHpF && C->hpF && !C->waves; f++)
+    for (int f = 0; f < C->nHpF && C->hpF; f++)
         if (C->hpF[f].mat.blend) { C->clearGround = 1; return; }
 }
 /** @brief Derives a freshly decoded sector's animation and coverage state: poly-anim membership, env-anim colours, uncovered-LP tags and borrowed HP faces.
@@ -12361,7 +12374,8 @@ static double   s_rim_rowmax = 1.0;   /* max ||M row||/4096 - world->view scale 
 
 typedef struct {
     uint32_t s;                       /* sector vaddr chunks were built from (0 = none) */
-    uint32_t decodeGen, texGen, vertGen, colHash;
+    uint32_t decodeGen, texGen, vertGen;
+    uint64_t colHash;                 /* tgpu_col_hash of the baked colours */
     uint32_t scrollGen;               /* tscache_t.scrollGen at the bake */
     uint8_t  bakeScrollVar;           /* the bake took a scroll base out of a V the next
                                        * scroll step does not keep (tgpu_vbase), or folded
@@ -13607,8 +13621,9 @@ static uint32_t tgpu_pack_mat1(const tmat* m, const float* u, const float* v, in
 
 /** @brief Logs each texture tile of the level whose art the texel filter leaves alone, once a level and part.
  *
- * Runs after a terrain build, so a tile is named when a face that draws it
- * was first baked. The line names the resident overlay beside the level id,
+ * Information, no warning: the art is the game's own and nothing is wrong
+ * with the run. Runs after a terrain build, so a tile is named when a face
+ * that draws it was first baked. The line names the resident overlay beside the level id,
  * which keeps the last level's value in a scene without one (the title
  * screen after a demo).
  * @param cpu The guest state the level id is read from. */
@@ -13629,7 +13644,7 @@ static void terrain_odd_tiles_report(CPUState* cpu) OP_REQUIRES(sim) {
         s_told[t] |= (uint8_t)now;
         for (int p = 0; p < 4; p++)
             if (now >> p & 1u)
-                OPL_WARN_F("terrain", "level %d, overlay %s: texture tile %d (%s): its art does not fill a square of 32%s texels that "
+                OPL_INFO_F("terrain", "level %d, overlay %s: texture tile %d (%s): its art does not fill a square of 32%s texels that "
                            "starts on a multiple of its size - it draws unfiltered under --texture-filter",
                            level, overlay ? overlay : "none", t, k_part[p], p == 3 ? " or 16" : "");
     }
@@ -13968,30 +13983,35 @@ static int tgpu_emit_face_split(tgpu_buf* buf, int arena, int ab, int with_var, 
                                 const tgpu_corner_t base[3], int tri2, const int n[3],
                                 const tgpu_corner_t rc[4], uint32_t* rec);
 
-/** @brief Hashes a sector's live colour arrays with FNV-1a, the liveness test for its baked colours.
+/** @brief Hashes a sector's live colour arrays with XXH3-64, the liveness test for its baked colours.
  *
  * Covers the LP colours and the HP near and far colours, read through
- * openpete_subtick_host_span. A range with no single host mapping (a record
- * running past the end of main RAM or of an imported blob) is read word by
- * word through rd, the read the bake (tgpu_bake_lp_face, tgpu_hp_face_cols)
- * and the walk (terrain_color) make for it, so every sector is hashable.
+ * openpete_subtick_host_span; each array's hash seeds the next one's. A
+ * range with no single host mapping (a record running past the end of main
+ * RAM or of an imported blob) is read word by word through rd, the read the
+ * bake (tgpu_bake_lp_face, tgpu_hp_face_cols) and the walk (terrain_color)
+ * make for it, so every sector is hashable and equal words hash equal on
+ * either path.
  * @param cpu The guest CPU state, read for an unmapped range.
  * @param SC The decoded sector.
  * @return The hash. */
-static uint32_t tgpu_col_hash(CPUState* cpu, const tscache_t* SC) {
-    uint32_t h = 2166136261u;
-    struct { uint32_t base; int bytes; } r[3] = {
-        { SC->lpColBase, SC->nLpC * 4 },
-        { SC->nearBase,  SC->nHpC * 4 },
-        { SC->farBase,   SC->nHpC * 4 },
+static uint64_t tgpu_col_hash(CPUState* cpu, const tscache_t* SC) {
+    const struct { uint32_t base; int words; } r[3] = {
+        { SC->lpColBase, SC->nLpC },
+        { SC->nearBase,  SC->nHpC },
+        { SC->farBase,   SC->nHpC },
     };
+    uint64_t h = 0;
     for (int i = 0; i < 3; i++) {
-        if (r[i].bytes <= 0) continue;
-        const uint8_t* p = (const uint8_t*)tn_host_span(r[i].base, (uint32_t)r[i].bytes);
-        for (int j = 0; j < r[i].bytes; j++) {
-            const uint32_t b = p ? p[j] : (rd(cpu, r[i].base + (uint32_t)(j & ~3)) >> (8 * (j & 3))) & 0xFFu;
-            h = (h ^ b) * 16777619u;
+        const int n = r[i].words;                   /* a sector header's byte field */
+        if (n <= 0) continue;
+        uint32_t w[256];
+        const void* p = tn_host_span(r[i].base, (uint32_t)n * 4u);
+        if (!p) {
+            for (int j = 0; j < n && j < 256; j++) w[j] = rd(cpu, r[i].base + (uint32_t)j * 4u);
+            p = w;
         }
+        h = XXH3_64bits_withSeed(p, (size_t)n * 4u, h);
     }
     return h;
 }
@@ -20227,7 +20247,7 @@ static int tgpu_ensure(CPUState* cpu, const tscache_t* SC, uint32_t hqTable,
     if (!dirty && !tgpu_roll_free(T) && T->lastColFrame != openpete_frame) {
         /* Colour liveness once per VBL (colours can only change per tick);
          * a roll-free bake (tgpu_roll_free) reads them from its table. */
-        const uint32_t h = tgpu_col_hash(cpu, SC);
+        const uint64_t h = tgpu_col_hash(cpu, SC);
         T->lastColFrame = openpete_frame;
         if (h != T->colHash) { dirty = 1; T->colHash = h; }
     }
@@ -23103,7 +23123,6 @@ static tn_wctx  s_snap_W;              /* the capture's private run (serial 0) *
 static mod_fvec s_snap_wv;             /* its triangles (ttri) */
 static mod_fvec s_snap_out;            /* the capture's result (terrain_snap_tri) */
 static tn_snapgrid s_snap_grid;
-static int      s_snap_clear OP_GUARDED_BY(sim);   /* 1 while a capture takes the see-through triangles */
 
 /** @brief Keep a finished build's walk inputs as the snap capture's source.
  * @param G The build's walk inputs.
@@ -23204,7 +23223,7 @@ static void tn_snap_take_face(const ttri* t, int i, int k, const uint64_t set[2]
     int taken = 0;
     for (int j = i; j < k; j++) {
         const ttri* T = &t[j];
-        if (!T->blend != !s_snap_clear || T->fill) continue;
+        if (T->blend || T->fill) continue;
         float b[6] = { 1e30f, 1e30f, -1e30f, -1e30f, 1e30f, -1e30f };
         tn_snap_bounds(T, b);
         uint64_t hit[2];
@@ -23460,15 +23479,6 @@ int terrain_snap_capture_listed(const terrain_snap_box* b, int nb, const uint64_
     return n;
 }
 
-int terrain_snap_capture_clear(const terrain_snap_box* b, const terrain_snap_fkey* fk, int nfk,
-                               const terrain_snap_tri** out) OP_REQUIRES(sim) {
-    static const uint64_t none[2];
-    s_snap_clear = 1;
-    const int n = terrain_snap_capture_listed(b, 1, none, fk, nfk, out, NULL);
-    s_snap_clear = 0;
-    return n;
-}
-
 /* ---- face verdicts for the snap carry (terrain_snap_sectors, _faces,
  * _face_verdict) ---- */
 
@@ -23646,8 +23656,9 @@ static int tn_snap_vi(int sec) {
  * @param vi The sector's visible index.
  * @param pass The walk pass, 0-5.
  * @param face The face index within the pass.
+ * @param cells NULL, or receives for a drawn face the cells along a side (terrain_snap_face_cells).
  * @return TERRAIN_FACE_DROPPED, TERRAIN_FACE_FLAT or TERRAIN_FACE_NEAR. */
-static int tn_face_verdict_at(int vi, int pass, int face) {
+static int tn_face_verdict_at(int vi, int pass, int face, int* cells) {
     static lvert sv[256];
     const tn_wcfg* G = &s_snap_G;
     const tscache_t* SC = G->SC[vi];
@@ -23679,6 +23690,7 @@ static int tn_face_verdict_at(int vi, int pass, int face) {
     tn_facegate g;
     tn_face_classify(&fc, &g);
     const char* why = tn_face_gate(&fc, &g);
+    if (cells) *cells = !g.near || !F->quad ? 1 : face_quad4_routed(g.cz, F->w3, fc.rec, F->hq_idx) ? 4 : 2;
     s_hq_bank = 0;
     if (why || (!g.near && g.late_drop)) return TERRAIN_FACE_DROPPED;
     return g.near ? TERRAIN_FACE_NEAR : TERRAIN_FACE_FLAT;
@@ -23687,7 +23699,12 @@ static int tn_face_verdict_at(int vi, int pass, int face) {
 int terrain_snap_face_verdict(int sec, int pass, int face) OP_REQUIRES_SHARED(sim) {
     if (!terrain_snap_ready()) return TERRAIN_FACE_DROPPED;
     const int vi = tn_snap_vi(sec);
-    return vi < 0 ? TERRAIN_FACE_DROPPED : tn_face_verdict_at(vi, pass, face);
+    return vi < 0 ? TERRAIN_FACE_DROPPED : tn_face_verdict_at(vi, pass, face, NULL);
+}
+int terrain_snap_face_cells(int sec, int pass, int face) OP_REQUIRES_SHARED(sim) {
+    int cells = 0;
+    const int vi = terrain_snap_ready() ? tn_snap_vi(sec) : -1;
+    return vi >= 0 && tn_face_verdict_at(vi, pass, face, &cells) != TERRAIN_FACE_DROPPED ? cells : 0;
 }
 
 /** @brief The world box of a face's corners, full-world units, at the pass's vertex-animation phase.
@@ -23868,7 +23885,7 @@ static void tn_snap_face_add(int vi, int pass, int f, const float b[6], const ui
     if (!(fh[0] | fh[1]) || mod_fvec_reserve_noted(&s_snap_facev, s_snap_facev.count + 1) != 0) return;
     terrain_snap_face* o = (terrain_snap_face*)s_snap_facev.data + s_snap_facev.count++;
     o->sec = (int16_t)s_snap_G.visidx[vi]; o->pass = (uint8_t)pass; o->face = (uint16_t)f;
-    o->verd = (uint8_t)tn_face_verdict_at(vi, pass, f);
+    o->verd = (uint8_t)tn_face_verdict_at(vi, pass, f, NULL);
     o->hit[0] = fh[0]; o->hit[1] = fh[1];
 }
 
@@ -23924,6 +23941,61 @@ int terrain_snap_faces(const float (*wb)[6], int nb, const terrain_snap_face** o
     return (int)s_snap_facev.count;
 }
 
+/** @brief What a face is as ground.
+ * @param SC Its sector.
+ * @param F The face.
+ * @return TERRAIN_GROUND_*. */
+static int tn_ground_kind(const tscache_t* SC, const tsface_t* F) {
+    return !F->mat.blend ? TERRAIN_GROUND_OPAQUE : SC->waves ? TERRAIN_GROUND_WAVES : TERRAIN_GROUND_CLEAR;
+}
+
+/** @brief Whether two world boxes meet.
+ * @param a The first: x0, y0, z0, x1, y1, z1; one with x0 > x1 is empty and meets none.
+ * @param b The second.
+ * @return 1 when they do. */
+static int tn_boxes_meet(const float a[6], const float b[6]) {
+    return a[0] <= a[3] && a[0] <= b[3] && b[0] <= a[3] && a[1] <= b[4] && b[1] <= a[4] && a[2] <= b[5] && b[2] <= a[5];
+}
+
+/** @brief Append the faces of one pass of a sector whose corners' world box meets a box, by the pass's face boxes where they are cached (tn_fbox_get).
+ * @param v The list, of terrain_snap_ground_face.
+ * @param vi The sector's visible index.
+ * @param pass The pass.
+ * @param wb The box. */
+static void tn_snap_ground_pass(mod_fvec* v, int vi, int pass, const float wb[6]) OP_REQUIRES_SHARED(sim) {
+    const tscache_t* SC = s_snap_G.SC[vi];
+    tn_passsrc P;
+    if (!tn_pass_source(SC, pass, NULL, &P)) return;
+    const tn_fbox* E = tn_fbox_get(SC, pass, &P);
+    const float (*run)[6] = E ? (const float (*)[6])E->b + P.nf : NULL;
+    for (int f = 0; f < P.nf; f++) {
+        float own[6];
+        const float* b = own;
+        if (run && f % TN_FBOX_RUN == 0 && !tn_boxes_meet(run[f / TN_FBOX_RUN], wb)) { f += TN_FBOX_RUN - 1; continue; }
+        if (run) b = E->b[f];
+        else if (!tn_face_wbox(SC, &P, &P.F[f], own)) continue;
+        if (!tn_boxes_meet(b, wb) || mod_fvec_reserve_noted(v, v->count + 1) != 0) continue;
+        terrain_snap_ground_face* o = (terrain_snap_ground_face*)v->data + v->count++;
+        o->key = (terrain_snap_fkey){ .sec = (int16_t)s_snap_G.visidx[vi], .pass = (uint8_t)pass, .face = (uint16_t)f };
+        o->kind = (uint8_t)tn_ground_kind(SC, &P.F[f]);
+        memcpy(o->b, b, sizeof o->b);
+    }
+}
+
+int terrain_snap_ground_faces(const float wb[6], const terrain_snap_ground_face** out) OP_REQUIRES(sim) {
+    static mod_fvec v OP_GUARDED_BY(sim);   /* thread-roles: filled and read by the scene's feed, on sim */
+    static const int passes[4] = { 0, 1, 3, 4 };
+    const terrain_snap_sector* ss = NULL;
+    const int ns = terrain_snap_sectors((const float (*)[6])wb, 1, NULL, &ss);
+    if (!v.elem_size) mod_fvec_init(&v, sizeof(terrain_snap_ground_face), 64, "terrain.snap.ground", 64);
+    v.count = 0;
+    for (int j = 0; j < ns; j++) {
+        const int vi = tn_snap_vi(ss[j].sec);
+        for (int q = 0; vi >= 0 && q < 4; q++) tn_snap_ground_pass(&v, vi, passes[q], wb);
+    }
+    *out = (const terrain_snap_ground_face*)v.data;
+    return ns < 0 ? -1 : (int)v.count;
+}
 int terrain_snap_clear_near(const float wb[6]) OP_REQUIRES_SHARED(sim) {
     if (!terrain_snap_ready()) return 0;
     const int nv = s_snap_G.nvis < 1024 ? s_snap_G.nvis : 1024;
@@ -23949,7 +24021,7 @@ int terrain_snap_face_corners(const terrain_snap_face* f, double w[4][3], int* k
         tn_pass_xyz(&P, ci[q], &v[0], &v[1], &v[2]);
         w[q][0] = (SC->originX + v[0]) * 16.0; w[q][1] = (SC->originY + v[1]) * 16.0; w[q][2] = (SC->originZ + v[2]) * 16.0;
     }
-    *kind = !F->mat.blend ? TERRAIN_GROUND_OPAQUE : SC->waves ? TERRAIN_GROUND_WAVES : TERRAIN_GROUND_CLEAR;
+    *kind = tn_ground_kind(SC, F);
     return n;
 }
 

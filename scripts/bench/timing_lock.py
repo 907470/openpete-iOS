@@ -26,14 +26,27 @@ Launches hold the window shut. gate() (the library form; `gate --for-pid`
 for a shell; scripts/lib/timing_gate.sh) waits while the window is held or
 wanted and then takes LOCK_SH on the same file, held until the caller exits:
 a timing job's LOCK_EX cannot be granted between a launch's check and its
-start. A timing job first takes LOCK_EX on <bench>/timing.want (the want
-lock) and keeps it until it releases the window; while it is held, new
-launches wait, and a caller that already holds the window shut releases its
-hold at its next gate() and waits there. The want lock gives a waiting
-timing job precedence over new launches, and a long harness that gates each
-launch yields between launches. A process covered by a hold of its own
-process tree (its ancestors' direct holds or their holders) proceeds
-without waiting; a container launched under a hold receives
+start.
+
+A waiting timing job is in one of two states. It bars: it holds LOCK_EX on
+<bench>/timing.want (the want lock), new launches wait, and a caller that
+already holds the window shut releases its hold at its next gate() and waits
+there; short launches run out and the job has its window ahead of new ones.
+When the window has not opened after BAR_S it rests: it drops the want lock,
+so launches start again, and waits out the launches that held the window
+shut at that moment. It bars again when all of those have let go, though not
+before it has rested for BAR_S, so that new launches are barred for at most
+half of a long wait; at once when no launch holds the window shut; and after
+REST_S in any case, which reaches a harness that yields only at a gate().
+A job that takes the window keeps the want lock until it releases it. From
+its first wait to that release it also holds LOCK_EX on <bench>/timing.wish,
+whose record names it and, while it rests, the launches it waits out: timing
+jobs queue on that lock, so only one of them bars at a time.
+
+A process covered by a hold of its own process tree (its ancestors' direct
+holds or their holders) proceeds without waiting, also when it has a hold of
+its own or its ancestor took the hold after the wait began; a container
+launched under a hold receives
 OPENPETE_TIMING_COVERED=1 for the same purpose. A timing job that is itself
 under such a hold would wait on its own ancestor and refuses instead (exit
 69); its own in-process hold is dropped before it takes the window.
@@ -54,12 +67,15 @@ Commands:
         window that spans several separate shell commands.
   release --token T [--host H]
         stop the detached holder that owns token T.
-  status [--host H]      print the window's state; exit 0 free, 1 held. While
-        a timing job waits for launches that hold the window shut, each
-        launch is named (pid, label, age, stopped).
+  status [--host H]      print the window's state; exit 0 when a launch may
+        start (free, or a waiting timing job rests), 1 when it would wait
+        (held, or a waiting timing job bars new launches). The line says
+        which of the two a waiting job does and names each launch it waits
+        for (pid, label, age, stopped).
   wait [--host H] [--label L] [--timeout S]
-        block while another job holds or wants the window; exit 0 when free,
-        75 at the timeout. Never returns 0 while the window is held by
+        block while another job holds the window or bars new launches; exit
+        0 when free or under a hold of its own process tree, 75 at the
+        timeout. Never returns 0 while the window is held by
         someone else. It holds nothing: a launch after it can start beside
         a timing job that took the window in between; launch through
         `shared` or gate() instead.
@@ -92,6 +108,8 @@ INDICATOR = "TIMING-WINDOW"
 TAG = "lock-token="
 POLL_S = 2.0
 REPORT_EVERY_S = 60.0
+BAR_S = 120.0       # the longest a waiting timing job bars new launches at a stretch
+REST_S = 600.0      # the longest it then waits before it bars them again
 EXIT_TIMEOUT = 75
 EXIT_NESTED = 69
 COVERED_ENV = "OPENPETE_TIMING_COVERED"
@@ -125,9 +143,16 @@ def _local(host):
 
 
 def want_path(host=None):
-    """The want lock of `host`: LOCK_EX by a timing job from its first wait
-    until it releases the window."""
+    """The want lock of `host`: LOCK_EX by a timing job while it bars new
+    launches and while it holds the window."""
     name = "timing.want" if _local(host) else "timing-%s.want" % host
+    return os.path.join(bench_dir(), name)
+
+
+def wish_path(host=None):
+    """The wish lock of `host`: LOCK_EX by a timing job from its first wait
+    until it releases the window."""
+    name = "timing.wish" if _local(host) else "timing-%s.wish" % host
     return os.path.join(bench_dir(), name)
 
 
@@ -216,11 +241,24 @@ def describe_launches(rows):
         ", stopped" if r["stopped"] else "") for r in rows) or "none visible in /proc/locks"
 
 
+def _still_shut(pids, host=None):
+    """The records of launches() whose launch is one of `pids`."""
+    return [r for r in launches(host) if r["pid"] in pids]
+
+
+def _pids(waits_out, rows):
+    """Those of the launches `waits_out` that are still among `rows`."""
+    left = [r["pid"] for r in rows if r["pid"] in waits_out]
+    return "pid " + ", ".join(str(p) for p in left) if left else "none any more"
+
+
 def state(host=None):
     """The window's state: {"held", "lock" (holder record or None),
     "legacy" (a hand-written TIMING-WINDOW line or None), "mine", "wanted"
-    (the record of a timing job waiting for the window, or None), "launches"
-    (launches(), read only while the window is wanted)}.
+    (the record of a waiting timing job that bars new launches, or None),
+    "resting" (the record of a waiting timing job that lets them start, or
+    None; the window is then not "held"), "launches"
+    (launches(), read only while a timing job waits)}.
 
     "mine" is True when this process's OPENPETE_TIMING_TOKEN is the holder's.
     A tagged indicator whose lock is free is stale and removed here."""
@@ -237,14 +275,19 @@ def state(host=None):
                 legacy = line or "(empty marker)"
     mine = bool(held and info and info.get("token")
                 and os.environ.get(TOKEN_ENV) == info.get("token"))
-    wanted = None
+    wanted = resting = None
+    rows = []
     if not held:
         wheld, winfo = _probe(want_path(host))
         if wheld and (winfo or {}).get("pid") != os.getpid():
-            wanted = winfo or {}
+            wanted, rows = winfo or {}, launches(host)
+    if not held and wanted is None:
+        wheld, winfo = _probe(wish_path(host))
+        if wheld and "waits_out" in winfo and winfo.get("pid") != os.getpid():
+            resting, rows = winfo, launches(host)
     return {"held": held or legacy is not None or wanted is not None,
             "lock": info if held else None, "legacy": legacy, "mine": mine,
-            "wanted": wanted, "launches": launches(host) if wanted is not None else []}
+            "wanted": wanted, "resting": resting, "launches": rows}
 
 
 def _against_plan(info):
@@ -257,7 +300,7 @@ def _against_plan(info):
 
 def describe(st):
     """One line naming who holds the window, or `free`, with the launches that keep a timing job out all the same."""
-    if not st["held"]:
+    if not st["held"] and st.get("resting") is None:
         rows = st["launches"]
         return "free" + (" of timing jobs, held shut by %d launch(es): %s" % (len(rows), describe_launches(rows)) if rows else "")
     if st["lock"]:
@@ -270,11 +313,14 @@ def describe(st):
         return "held by a hand-written TIMING-WINDOW marker: %s" % st["legacy"]
     shut = "held shut by %d launch(es): %s" % (
         len(st["launches"]), describe_launches(st["launches"]))
-    w = st["wanted"]
+    w, does = st["wanted"], "bars new launches"
+    if w is None and st.get("resting") is not None:
+        w = st["resting"]
+        does = "lets new launches start and waits out %s" % _pids(w["waits_out"], st["launches"])
     if w is None:
         return "free of timing jobs, " + shut
-    return "wanted by %s (pid %s, since %s), %s" % (
-        w.get("purpose", "?"), w.get("pid", "?"), w.get("start", "?"), shut)
+    return "wanted by %s (pid %s, since %s), which %s, %s" % (
+        w.get("purpose", "?"), w.get("pid", "?"), w.get("start", "?"), does, shut)
 
 
 def _remove_indicator(token):
@@ -289,15 +335,16 @@ def _remove_indicator(token):
 
 
 class Holder:
-    """A held window: the open locked descriptor and the token."""
+    """A held window: the open locked descriptor and the token. `claims` are
+    the descriptors of the want lock and the wish lock."""
 
-    def __init__(self, fd, token, host, path, want_fd=None):
+    def __init__(self, fd, token, host, path, claims=()):
         self.fd, self.token, self.host, self.path = fd, token, host, path
-        self.want_fd = want_fd
+        self.claims = claims
 
     def release(self):
         """Remove the indicator (local lock), drop the lock, then the want
-        lock."""
+        lock and the wish lock."""
         if self.fd is None:
             return
         if self.host in (None, "", "local", "windows"):
@@ -305,27 +352,101 @@ class Holder:
         fcntl.flock(self.fd, fcntl.LOCK_UN)
         os.close(self.fd)
         self.fd = None
-        _close_want(self.want_fd)
-        self.want_fd = None
+        for fd in self.claims:
+            _unclaim(fd)
+        self.claims = ()
 
 
-def _close_want(fd):
+def _unclaim(fd):
     if fd is not None:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 
 
-def _take_want(purpose, host):
-    """LOCK_EX on the want lock without blocking, its record written; the
-    descriptor, or None when another timing job wants the window."""
-    fd = flock_hold.open_lock(want_path(host))
+def _write_claim(fd, purpose, start, **more):
+    """Write the record of the want or wish lock held on `fd`."""
+    text = json.dumps(dict({"pid": os.getpid(), "purpose": purpose, "start": start}, **more)) + "\n"
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, text.encode(), 0)
+
+
+def _claim(path, purpose, start):
+    """LOCK_EX on the want or wish lock at `path` without blocking, its
+    record written; the descriptor, or None when another timing job has it."""
+    fd = flock_hold.open_lock(path)
     if not flock_hold.try_lock(fd, flock_hold.EX):
         os.close(fd)
         return None
-    os.ftruncate(fd, 0)
-    os.pwrite(fd, (json.dumps({"pid": os.getpid(), "purpose": purpose,
-                               "start": _now()}) + "\n").encode(), 0)
+    _write_claim(fd, purpose, start)
     return fd
+
+
+class _Wish:
+    """A timing job's wait for the window: step() moves it between its two
+    states, barring (`want` held) and resting (`rested_at` set), and takes
+    the window when it is open."""
+
+    def __init__(self, purpose, host, ttl_s, owner):
+        self.purpose, self.host, self.ttl_s, self.owner = purpose, host, ttl_s, owner
+        self.start = _now()
+        self.wish = self.want = self.barred_at = self.rested_at = None
+        self.waits_out = []
+
+    def step(self):
+        """One attempt without blocking: the Holder, or None."""
+        if self.wish is None:
+            self.wish = _claim(wish_path(self.host), self.purpose, self.start)
+            if self.wish is None:
+                return None
+        if self.rested_at is not None:
+            if not self._rested():
+                return None
+            self.rested_at = None
+            _write_claim(self.wish, self.purpose, self.start)
+        if self.want is None:
+            self.want = _claim(want_path(self.host), self.purpose, self.start)
+            if self.want is None:
+                return None
+            self.barred_at = time.monotonic()
+        h = try_acquire(self.purpose, self.host, self.ttl_s, self.owner, _claims=(self.want, self.wish))
+        if h is not None:
+            self.want = self.wish = None            # the Holder owns them now
+        elif time.monotonic() - self.barred_at >= BAR_S:
+            self._rest()
+        return h
+
+    def _rest(self):
+        """Let new launches start, and name the ones to wait out."""
+        self.waits_out = [r["pid"] for r in launches(self.host)]
+        self.rested_at = time.monotonic()
+        _write_claim(self.wish, self.purpose, self.start, waits_out=self.waits_out)
+        _unclaim(self.want)
+        self.want = None
+
+    def _rested(self):
+        """Whether to bar new launches again."""
+        fd = flock_hold.open_lock(lock_path(self.host))
+        is_open = flock_hold.try_lock(fd, flock_hold.EX)
+        os.close(fd)
+        rested = time.monotonic() - self.rested_at
+        return is_open or rested >= REST_S or (
+            rested >= BAR_S and not _still_shut(self.waits_out, self.host))
+
+    def describe(self):
+        """The window as this job sees it, in one line."""
+        st = state(self.host)
+        if self.rested_at is not None:
+            st["resting"] = {"pid": os.getpid(), "purpose": self.purpose, "start": self.start,
+                             "waits_out": self.waits_out}
+        if not st["held"]:
+            st = dict(st, held=True, launches=launches(self.host))
+        return describe(st)
+
+    def drop(self):
+        """Give the wait up: release what it still holds."""
+        _unclaim(self.want)
+        _unclaim(self.wish)
+        self.want = self.wish = None
 
 
 def _upgrade(host):
@@ -345,19 +466,27 @@ def _upgrade(host):
             "a hold that keeps the window shut; run the timing job outside it" % COVERED_ENV)
 
 
-def try_acquire(purpose, host=None, ttl_s=None, owner=None, _want_fd=None):
+def try_acquire(purpose, host=None, ttl_s=None, owner=None, _claims=None):
     """Take the window without blocking: a Holder, or None when another job
     holds or wants it (by lock or by a hand-written marker) or a launch holds
     it shut. Raises TimingLockError when this process's own ancestor holds it
-    shut. `_want_fd` is the want lock acquire() already holds."""
+    shut. `_claims` are the want lock and the wish lock acquire() already
+    holds."""
     _upgrade(host)
-    want = _want_fd if _want_fd is not None else _take_want(purpose, host)
-    if want is None:
-        return None
+    claims = _claims
+    if claims is None:
+        start = _now()
+        wish = _claim(wish_path(host), purpose, start)
+        want = None if wish is None else _claim(want_path(host), purpose, start)
+        if want is None:
+            _unclaim(wish)
+            return None
+        claims = (want, wish)
 
     def fail():
-        if _want_fd is None:
-            _close_want(want)
+        if _claims is None:
+            for c in claims:
+                _unclaim(c)
         return None
     path = lock_path(host)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
@@ -386,7 +515,7 @@ def try_acquire(purpose, host=None, ttl_s=None, owner=None, _want_fd=None):
         fcntl.flock(fd, fcntl.LOCK_UN)           # a hand-written window opened
         os.close(fd)
         return fail()
-    return Holder(fd, token, host, path, want)
+    return Holder(fd, token, host, path, claims)
 
 
 def _publish_indicator(purpose, start, token):
@@ -415,58 +544,61 @@ def _publish_indicator(purpose, start, token):
         os.unlink(tmp)
 
 
-def _waiting(what, st, label, since, last):
+def _waiting(what, window, label, since, last):
+    """Say on stderr that `what` waits, `window` being the window's state in
+    words: at the first call and once every REPORT_EVERY_S (`last` keeps when)."""
     now = time.monotonic()
     if now - last[0] >= REPORT_EVERY_S or last[0] == 0:
         sys.stderr.write("timing-lock: %s%s waits (%.0f s): window %s\n" % (
-            label + " " if label else "", what, now - since, describe(st)))
+            label + " " if label else "", what, now - since, window))
         last[0] = now
 
 
 def acquire(purpose, host=None, timeout=None, ttl_s=None, owner=None):
     """Block until the window is taken; a Holder, or None at the timeout.
-    The want lock is taken first and held while waiting, so new launches
-    wait behind this job. Raises TimingLockError (see _upgrade)."""
+    While it waits it bars new launches for at most BAR_S at a stretch (see
+    the module's head). Raises TimingLockError (see _upgrade)."""
     since, last = time.monotonic(), [0.0]
     _upgrade(host)
-    want = None
+    w = _Wish(purpose, host, ttl_s, owner)
     try:
-        while want is None:
-            want = _take_want(purpose, host)
-            if want is None:
-                if timeout is not None and time.monotonic() - since >= timeout:
-                    return None
-                _waiting("acquire for " + purpose, state(host), None, since, last)
-                time.sleep(POLL_S)
         while True:
-            h = try_acquire(purpose, host, ttl_s, owner, _want_fd=want)
-            if h:
-                want = None                       # the Holder owns it now
+            resting = w.rested_at is not None
+            h = w.step()
+            if h is not None:
                 return h
             if timeout is not None and time.monotonic() - since >= timeout:
                 return None
-            st = state(host)
-            if not st["held"]:
-                st = dict(st, held=True, launches=launches(host))
-            _waiting("acquire for " + purpose, st, None, since, last)
+            if resting != (w.rested_at is not None):
+                last[0] = 0.0                      # a change of state is told at once
+            _waiting("acquire for " + purpose, w.describe(), None, since, last)
             time.sleep(POLL_S)
     finally:
-        _close_want(want)
+        w.drop()
 
 
-def wait_free(host=None, label=None, timeout=None):
-    """Block while another job holds the window. True when free (or held by
-    this job's token), False at the timeout."""
+def _covered(host, pid):
+    """Whether an ancestor of `pid` holds the window shut, or the container
+    it runs in was launched under such a hold."""
+    return bool(os.environ.get(COVERED_ENV)) or flock_hold.covered(
+        lock_path(host), flock_hold.lineage(pid)[1:], "READ") is not None
+
+
+def wait_free(host=None, label=None, timeout=None, pid=None):
+    """Block while another job holds the window or bars new launches. True
+    when free, held by this job's token, or held shut by an ancestor of `pid`
+    (default this process), which the other job waits for; False at the
+    timeout."""
     since, last = time.monotonic(), [0.0]
     while True:
         st = state(host)
-        if not st["held"] or st["mine"]:
+        if not st["held"] or st["mine"] or _covered(host, pid):
             return True
         if timeout is not None and time.monotonic() - since >= timeout:
             sys.stderr.write("timing-lock: %sgave up after %.0f s: window %s\n"
                              % (label + " " if label else "", timeout, describe(st)))
             return False
-        _waiting("launch", st, label, since, last)
+        _waiting("launch", describe(st), label, since, last)
         time.sleep(POLL_S)
 
 
@@ -483,10 +615,10 @@ def gate(host=None, label=None, timeout=None, for_pid=None):
 
     Returns at once when this process runs inside the window (its token is
     the holder's) or is covered by a hold of its own process tree (or
-    OPENPETE_TIMING_COVERED is set). A caller that already holds it shut
-    keeps its hold unless a timing job wants the window: then it releases,
-    waits, and holds again. The hold is in-process (released at exit), or
-    with `for_pid` a holder process serving that pid (a shell)."""
+    OPENPETE_TIMING_COVERED is set). Any other caller that already holds it
+    shut keeps its hold unless a timing job bars new launches: then it
+    releases, waits, and holds again. The hold is in-process (released at
+    exit), or with `for_pid` a holder process serving that pid (a shell)."""
     path = lock_path(host)
     since = time.monotonic()
     me = for_pid or os.getpid()
@@ -499,11 +631,10 @@ def gate(host=None, label=None, timeout=None, for_pid=None):
         holding = bool(own_holders) or own is not None
         if holding and not st["held"]:
             return True
-        if not holding:
-            if os.environ.get(COVERED_ENV):
-                return True
-            if flock_hold.covered(path, flock_hold.lineage(me)[1:], "READ") is not None:
-                return True
+        # Under an ancestor's hold a yield would open nothing, and the
+        # ancestor may wait for this process.
+        if _covered(host, me):
+            return True
         # Entry, or a yield to a timing job that wants the window.
         for p in own_holders:
             flock_hold.stop(p)
@@ -511,7 +642,7 @@ def gate(host=None, label=None, timeout=None, for_pid=None):
             own.release()
             _SHARED.pop(_key(host), None)
         left = None if timeout is None else max(0.0, timeout - (time.monotonic() - since))
-        if not wait_free(host, label, left):
+        if not wait_free(host, label, left, me):
             return False
         if for_pid:
             got = flock_hold.spawn(path, flock_hold.SH, for_pid, label or "")
@@ -743,17 +874,20 @@ def cmd_run(a):
     if not (a.question and a.minutes):
         sys.stderr.write("timing-lock: REMINDER: no --question or no --minutes. Which decision waits on this, which difference would\n"
                          "change it, and how long does the noise on record make it?\n")
-    h = acquire(a.purpose, a.host, a.timeout)
-    if h is None:
+    # A job started inside the window it asks for runs in that one: it would wait for its own parent for ever.
+    inner = state(a.host)["mine"]
+    h = None if inner else acquire(a.purpose, a.host, a.timeout)
+    if h is None and not inner:
         sys.stderr.write("timing-lock: no window within %s s\n" % a.timeout)
         return EXIT_TIMEOUT
-    sys.stderr.write("timing-lock: window held for %s (token %s)\n" % (a.purpose, h.token))
-    disp = hold_display(h.token) if a.hold_display else None
+    token = h.token if h else os.environ[TOKEN_ENV]
+    sys.stderr.write("timing-lock: %s for %s (token %s)\n" % ("window held" if h else "inside this job's window", a.purpose, token))
+    disp = hold_display(token) if a.hold_display else None
     if a.hold_display and disp is None:
         sys.stderr.write("timing-lock: display holder did not start\n")
-    env = dict(os.environ, **{TOKEN_ENV: h.token})
+    env = dict(os.environ, **{TOKEN_ENV: token})
     start, t0 = _now(), time.monotonic()
-    if a.minutes:
+    if h and a.minutes:
         _note_plan(h, a.minutes)
     child = subprocess.Popen(a.cmd, env=env)
 
@@ -771,9 +905,11 @@ def cmd_run(a):
                              % (a.purpose, due, a.minutes, a.question or "none given"))
             due += a.minutes / 2
     release_display(disp)
-    h.release()
+    if h:
+        h.release()
     _history(a, start, (time.monotonic() - t0) / 60, rc)
-    sys.stderr.write("timing-lock: window released (%s)\n" % a.purpose)
+    if h:
+        sys.stderr.write("timing-lock: window released (%s)\n" % a.purpose)
     return rc
 
 

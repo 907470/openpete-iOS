@@ -15,13 +15,35 @@ cmake_language(DEFER CALL openpete_label_directory_tests unit)
 add_executable(bk2_movie_test
     bk2_movie_test.c
     ${CMAKE_SOURCE_DIR}/core/record/bk2_movie.c
+    ${CMAKE_SOURCE_DIR}/core/record/bk2_record.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
     ${CMAKE_SOURCE_DIR}/core/diag/log.c
     ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c)
 target_include_directories(bk2_movie_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/third_party/SDL/include
     ${CMAKE_SOURCE_DIR}/third_party/miniz)
 set_target_properties(bk2_movie_test PROPERTIES C_STANDARD 99)
 add_test(NAME bk2_movie_test COMMAND bk2_movie_test)
+
+# reference_movie_test - the oracle's reference recorder (tools/reference/movie.hpp)
+# and openpete's reader answer every poll of a movie alike.
+add_executable(reference_movie_test
+    reference_movie_test.cpp
+    ${CMAKE_SOURCE_DIR}/core/record/bk2_movie.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c
+    ${CMAKE_SOURCE_DIR}/third_party/miniz/miniz.c)
+target_include_directories(reference_movie_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/third_party/miniz)
+set_target_properties(reference_movie_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME reference_movie_test COMMAND reference_movie_test
+    ${CMAKE_SOURCE_DIR}/games/spyro-2/bk2/s2-create-save.bk2
+    ${CMAKE_SOURCE_DIR}/games/spyro-2/bk2/s2-format-card.bk2
+    ${CMAKE_SOURCE_DIR}/games/spyro-2/bk2/s2-cutscene-intro.bk2
+    ${CMAKE_SOURCE_DIR}/games/spyro-3/bk2/s3-create-save.bk2
+    ${CMAKE_SOURCE_DIR}/games/spyro-3/bk2/s3-load-save.bk2)
 
 # bk2_movie_bounds_test - the .bk2 readers against crafted entries: a lone
 # '|' ending the Input Log at a guard page, group and LoadDelay counts past
@@ -47,6 +69,42 @@ target_include_directories(fnv1a64_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include)
 set_target_properties(fnv1a64_test PROPERTIES C_STANDARD 99)
 add_test(NAME fnv1a64_test COMMAND fnv1a64_test)
+
+# state_hash_test - the gameplay-state region hashes. Pins the FNV-1a-64 and
+# XXH3-64 values on a table of every region kind, then flips bytes of every
+# region of each game's table. The tables are generated here from the
+# manifests, so the test needs no game to be configured.
+set(_state_hash_tables)
+foreach(_g spyro-1 spyro-2 spyro-3)
+    set(_h ${CMAKE_CURRENT_BINARY_DIR}/state_hash/${_g}/gameplay_state_regions.gen.h)
+    set(_m ${CMAKE_SOURCE_DIR}/games/${_g}/manifest/gameplay_state_regions.toml)
+    add_custom_command(
+        OUTPUT  ${_h}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/state_hash/${_g}
+        COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/gen_state_regions.py --manifest ${_m} --out ${_h}
+        DEPENDS ${_m} ${CMAKE_SOURCE_DIR}/tools/gen_state_regions.py
+        COMMENT "Generating ${_g}'s region table for state_hash_test")
+    list(APPEND _state_hash_tables ${_h})
+endforeach()
+# A dependency scan of the test (the ratchets) reads the tables before any
+# target that compiles it is built.
+add_custom_target(state_hash_test_tables DEPENDS ${_state_hash_tables})
+add_dependencies(openpete_generated_headers state_hash_test_tables)
+add_executable(state_hash_test
+    state_hash_test.c
+    ${_state_hash_tables}
+    ${CMAKE_SOURCE_DIR}/core/runtime/state_hash.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(state_hash_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}/state_hash
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/third_party/xxhash)
+target_link_libraries(state_hash_test PRIVATE SDL3::SDL3-static)
+set_target_properties(state_hash_test PROPERTIES C_STANDARD 11)
+add_dependencies(state_hash_test state_hash_test_tables)
+add_test(NAME state_hash_test COMMAND state_hash_test)
 
 # op_appendf_test - header-only. op_appendf keeps its length at the bytes
 # the buffer holds when the text overflows it.
@@ -84,6 +142,15 @@ target_include_directories(present_grace_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include)
 set_target_properties(present_grace_test PROPERTIES C_STANDARD 99)
 add_test(NAME present_grace_test COMMAND present_grace_test)
+
+# rhi_loss_read_test - rhi_loss_read.c alone. The buffers and images a GPU
+# fault address is named by (inside, freed, a wrapped 32-bit offset, nearest),
+# and which marks and timestamps of a recording landed.
+add_executable(rhi_loss_read_test rhi_loss_read_test.c
+    ${CMAKE_SOURCE_DIR}/core/rhi/rhi_loss_read.c)
+target_include_directories(rhi_loss_read_test PRIVATE ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(rhi_loss_read_test PROPERTIES C_STANDARD 11)
+add_test(NAME rhi_loss_read_test COMMAND rhi_loss_read_test)
 
 # moby_snap_rule_test - header-only. The sunk-pickup snap's side term and
 # depth rule on synthetic floors and walls: a double-sided floor keeps the
@@ -411,6 +478,9 @@ target_include_directories(psxtrace_schedule_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
     ${CMAKE_SOURCE_DIR}/core/include/psxrt)
 set_target_properties(psxtrace_schedule_test PROPERTIES C_STANDARD 11)
+add_test(NAME psxtrace_schedule_card_abort COMMAND psxtrace_schedule_test card-abort)
+add_test(NAME psxtrace_schedule_card_abort_other COMMAND psxtrace_schedule_test card-abort-other)
+add_test(NAME psxtrace_schedule_card_abort_refused COMMAND psxtrace_schedule_test card-abort-refused)
 add_test(NAME psxtrace_schedule_past_end COMMAND psxtrace_schedule_test past-end)
 add_test(NAME psxtrace_schedule_beyond_inside COMMAND psxtrace_schedule_test inside)
 add_test(NAME psxtrace_schedule_bounds COMMAND psxtrace_schedule_test bounds)
@@ -420,6 +490,15 @@ add_test(NAME psxtrace_schedule_sync_sample_boot COMMAND psxtrace_schedule_test 
 add_test(NAME psxtrace_schedule_vblpos_anchor COMMAND psxtrace_schedule_test vblpos-anchor)
 add_test(NAME psxtrace_schedule_sync_spin COMMAND psxtrace_schedule_test sync-spin)
 add_test(NAME psxtrace_schedule_vblpos_covered COMMAND psxtrace_schedule_test vblpos-covered)
+add_test(NAME psxtrace_schedule_vblpos_store COMMAND psxtrace_schedule_test vblpos-store)
+add_test(NAME psxtrace_schedule_vblpos_store_old COMMAND psxtrace_schedule_test vblpos-store-old)
+# The digest of VBLANK 15 at the second store to 0x8006E484, called from 0x80001234; a version 2 file's replay prints none.
+set_tests_properties(psxtrace_schedule_vblpos_store PROPERTIES PASS_REGULAR_EXPRESSION
+    "at loads 0x0+, at stores 0x653ed3278439d83d.*vblpos-store: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
+set_tests_properties(psxtrace_schedule_vblpos_store_old PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL;digest of the deliveries")
+foreach(_case RANGE 8)
+    add_test(NAME psxtrace_schedule_vblpos_columns_${_case} COMMAND psxtrace_schedule_test vblpos-columns-${_case})
+endforeach()
 add_test(NAME psxtrace_schedule_vblpos_missed COMMAND psxtrace_schedule_test vblpos-missed)
 set_tests_properties(psxtrace_schedule_vblpos_missed PROPERTIES PASS_REGULAR_EXPRESSION
     "before the wait: 3 of 5.*vblpos-missed: PASS" FAIL_REGULAR_EXPRESSION "FAIL")
@@ -444,6 +523,8 @@ add_test(NAME psxtrace_schedule_spu_transfer COMMAND psxtrace_schedule_test spu-
 set_tests_properties(psxtrace_schedule_spu_transfer PROPERTIES PASS_REGULAR_EXPRESSION
     "SPU transfer polls answered otherwise by openpete: 2 of 13, digest 0x8dcdbf16ef208d0f.*spu-transfer: PASS" FAIL_REGULAR_EXPRESSION "FAIL:|: FAIL")
 add_test(NAME psxtrace_schedule_spu_transfer_outlasts COMMAND psxtrace_schedule_test spu-transfer-outlasts)
+add_test(NAME psxtrace_schedule_own_vsync COMMAND psxtrace_schedule_test own-vsync)
+set_tests_properties(psxtrace_schedule_own_vsync PROPERTIES TIMEOUT 30)
 add_test(NAME psxtrace_schedule_spu_transfer_run COMMAND psxtrace_schedule_test spu-transfer-run)
 add_test(NAME psxtrace_schedule_spu_transfer_run_none COMMAND psxtrace_schedule_test spu-transfer-run-none)
 add_test(NAME psxtrace_schedule_spu_transfer_run_wide COMMAND psxtrace_schedule_test spu-transfer-run-wide)
@@ -1722,7 +1803,9 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         # with no sidecar, wrong ones and its own.
         add_executable(mod_shader_prebuilt_test
             mod_shader_prebuilt_test.c
+            filter_mark_stub.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
+            ${CMAKE_SOURCE_DIR}/core/mods/mod_files.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
             ${CMAKE_SOURCE_DIR}/core/mods/mod_glsl.c
@@ -1940,6 +2023,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     if(TARGET mod_shader_prebuilt_test AND NOT WIN32 AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         get_target_property(_form_srcs mod_shader_prebuilt_test SOURCES)
         list(TRANSFORM _form_srcs REPLACE "^mod_shader_prebuilt_test.c$" "mod_form_test.c")
+        list(REMOVE_ITEM _form_srcs filter_mark_stub.c)   # its own takes notes
         list(APPEND _form_srcs ${MOD_FILTER_SOURCE_SOURCES})
         list(REMOVE_DUPLICATES _form_srcs)
         add_executable(mod_form_test ${_form_srcs})
@@ -1978,6 +2062,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_state.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_store.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_files.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_text.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_words.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_filter.c
@@ -2008,6 +2093,11 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         target_link_libraries(${_target} PRIVATE
             glslang glslang-default-resource-limits SDL3::SDL3-static Threads::Threads)
         set_target_properties(${_target} PROPERTIES C_STANDARD 11)
+        if(NOT WIN32 AND NOT APPLE)   # one case has the lists of the marks find no memory
+            set_target_properties(${_target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+            target_link_options(${_target} PRIVATE -Wl,--wrap=realloc)
+            target_compile_definitions(${_target} PRIVATE TEST_REALLOC_FAILS)
+        endif()
     endforeach()
     add_test(NAME mod_filter_state_test
              COMMAND mod_filter_state_test ${CMAKE_CURRENT_BINARY_DIR}/mod-filter-state)
@@ -2774,6 +2864,20 @@ target_link_libraries(xa_image_end_test PRIVATE SDL3::SDL3-static)
 set_target_properties(xa_image_end_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME xa_image_end_test COMMAND xa_image_end_test)
 
+# xa_speculation_test - a rolled-back speculation leaves the music where it
+# was, at a track's start and over gaps in its channel. The TU includes
+# PsyX_XA.cpp with the image reader stubbed and a CD input of the SPU's
+# semantics.
+add_executable(xa_speculation_test xa_speculation_test.cpp)
+target_include_directories(xa_speculation_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/include/psx
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src
+    ${CMAKE_SOURCE_DIR}/third_party/PsyCross/src/audio)
+target_link_libraries(xa_speculation_test PRIVATE SDL3::SDL3-static)
+set_target_properties(xa_speculation_test PROPERTIES CXX_STANDARD 20)
+add_test(NAME xa_speculation_test COMMAND xa_speculation_test)
+
 # sfx_name_parse_test - sound pack file names classify as hash, symbolic or
 # ignored, with case-insensitive ".wav" and "-flat". sfx_ident.c compiles
 # with PsyCross's include/psx on the path, as in openpete_core.
@@ -2798,6 +2902,18 @@ target_include_directories(nr_filter_plan_test PRIVATE
 set_target_properties(nr_filter_plan_test PROPERTIES C_STANDARD 11)
 add_test(NAME nr_filter_plan_test COMMAND nr_filter_plan_test)
 
+# nr_filter_form_test - nr_filter_form.c alone: when the presents of a material
+# and a mod's filter begin to count.
+add_executable(nr_filter_form_test nr_filter_form_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_form.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c)
+target_include_directories(nr_filter_form_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(nr_filter_form_test PROPERTIES C_STANDARD 11)
+add_test(NAME nr_filter_form_test COMMAND nr_filter_form_test)
+
 # rhi_pipe_forms_test - rhi_pipe_forms.c alone: which built object each form
 # of a pipeline names, and which forms need a build.
 add_executable(rhi_pipe_forms_test rhi_pipe_forms_test.c
@@ -2819,7 +2935,9 @@ add_test(NAME rhi_pipe_forms_test COMMAND rhi_pipe_forms_test)
 # pipelines created holding that lock.
 set(RHI_STRESS_SOURCES
     rhi_compile_stress.c
+    filter_mark_stub.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_files.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_stamp.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_shader_ihash.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
@@ -2877,16 +2995,35 @@ foreach(src IN LISTS RHI_FILTER_CONST_SOURCES)
         set_source_files_properties(${src} PROPERTIES GENERATED TRUE)
     endif()
 endforeach()
-add_executable(rhi_filter_const_test rhi_filter_const_test.c ${RHI_FILTER_CONST_SOURCES}
-    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
-    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
-    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
-target_include_directories(rhi_filter_const_test PRIVATE ${RHI_STRESS_INCLUDES})
-target_compile_definitions(rhi_filter_const_test PRIVATE VK_NO_PROTOTYPES)
-target_link_libraries(rhi_filter_const_test PRIVATE SDL3::SDL3-static ${CMAKE_DL_LIBS})
-add_dependencies(rhi_filter_const_test openpete_rhi)
-set_target_properties(rhi_filter_const_test PROPERTIES C_STANDARD 11)
-add_test(NAME rhi_filter_const_test COMMAND rhi_filter_const_test)
+# rhi_rebuild_test - a change of texture filters over pipelines that draw with a
+# module for each filter: what is shown when, and with which object. The driver
+# is a table of functions of the test, and the pool's worker is the test.
+foreach(_t rhi_filter_const_test rhi_rebuild_test nr_filter_twins_test)
+    add_executable(${_t} ${_t}.c ${RHI_FILTER_CONST_SOURCES}
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(${_t} PRIVATE ${RHI_STRESS_INCLUDES})
+    target_compile_definitions(${_t} PRIVATE VK_NO_PROTOTYPES)
+    target_link_libraries(${_t} PRIVATE SDL3::SDL3-static ${CMAKE_DL_LIBS})
+    add_dependencies(${_t} openpete_rhi)
+    set_target_properties(${_t} PROPERTIES C_STANDARD 11)
+    add_test(NAME ${_t} COMMAND ${_t} ${CMAKE_CURRENT_BINARY_DIR}/${_t}.mark)
+endforeach()
+# nr_filter_twins_test - a material drawn with a mod's filter over the same
+# driver, from the renderer's word on it to the mark file: when the line of the
+# two goes.
+target_sources(nr_filter_twins_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_form.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_plan.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_reflect.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c)
+target_include_directories(nr_filter_twins_test PRIVATE ${CMAKE_SOURCE_DIR}/core/renderer/nr)
 
 # The same harness with the RHI compiled in under ThreadSanitizer. Built on
 # request only (cmake --build --preset linux-release --target
@@ -3069,6 +3206,20 @@ set_target_properties(mod_modset_test PROPERTIES C_STANDARD 11)
 add_test(NAME mod_modset_test COMMAND mod_modset_test)
 set_tests_properties(mod_modset_test PROPERTIES LABELS "mods")
 
+# scene_front_test - nr_front.c alone: which of two overlapping scene triangles stands
+# nearer, inside, across, around, through and beside one another.
+add_executable(scene_front_test scene_front_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_front.c)
+target_include_directories(scene_front_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+if(NOT WIN32)
+    target_link_libraries(scene_front_test PRIVATE m)
+endif()
+set_target_properties(scene_front_test PROPERTIES C_STANDARD 11)
+add_test(NAME scene_front_test COMMAND scene_front_test)
+
 # shadow_ground_test - shadow_ground.c without the renderer. Which see-through faces
 # carry a player's shadow: ice, a shore, a ledge, a roof, a film and a wall.
 add_executable(shadow_ground_test shadow_ground_test.c
@@ -3120,3 +3271,33 @@ if(NOT WIN32)
 endif()
 set_target_properties(shadow_ellipse_test PROPERTIES C_STANDARD 11)
 add_test(NAME shadow_ellipse_test COMMAND shadow_ellipse_test)
+
+# mod_files_test - where a mod's files are looked for (core/mods/mod_files.c):
+# its folder before the files its prepare step made, for a path, for the asset
+# directories and for the notice of an overridden file.
+add_executable(mod_files_test
+    mod_files_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_files.c)
+target_include_directories(mod_files_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_files_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_files_test COMMAND mod_files_test)
+set_tests_properties(mod_files_test PROPERTIES LABELS unit)
+
+# mod_roots_test - the asset roots of mods (core/mods/mod_services.c): the order
+# of a mod's set, the file found among its roots, a mod switched off, and a set
+# that replaces a retired one while earlier paths stay readable.
+add_executable(mod_roots_test
+    mod_roots_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_services.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+target_include_directories(mod_roots_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/mods)
+set_target_properties(mod_roots_test PROPERTIES C_STANDARD 11)
+add_test(NAME mod_roots_test COMMAND mod_roots_test)
+set_tests_properties(mod_roots_test PROPERTIES LABELS unit)

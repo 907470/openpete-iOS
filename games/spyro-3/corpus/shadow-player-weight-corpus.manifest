@@ -2,3 +2,5 @@
 # grammar: <bk2> | <vbl>[,<vbl>...].
 # On the ice of Icy Peak and across its edge.
 icy-peak-reflective-mirror.bk2 | 2437,2443
+# In the air over the water of Spooky Swamp.
+spooky-swamp-area-1-respawn-clear.bk2 | 2401,2405

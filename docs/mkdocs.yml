@@ -168,6 +168,7 @@ nav:
           - Sounds: modding/sounds.md
           - Custom levels: modding/levels.md
       - Shaders: modding/shaders.md
+      - Texture filters: modding/texture-filters.md
       - Iteration and testing: modding/testing-and-iteration.md
       - Publishing: modding/publishing.md
       - Glossary: modding/glossary.md

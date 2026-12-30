@@ -17,6 +17,7 @@
 #include "openpete_pace_log.h"
 #include "openpete_psx.h"
 #include "openpete_state.h"
+#include "openpete_state_hash.h"
 
 #include <SDL3/SDL.h>
 
@@ -31,12 +32,6 @@
 
 /* The PsyCross CD command queue's pending reads (LIBCD.C). */
 extern int PsyX_CD_QueuePending(void);
-/* gameplay-state hash over the manifest regions (core/runtime/run.c). */
-extern uint64_t gameplay_hash_compute_ex(uint64_t* out_per_region);
-/* The --gameplay-hash-log CSV writers (core/runtime/run.c). */
-extern void gameplay_hash_log_emit_header(FILE* fp);
-extern void gameplay_hash_log_emit(FILE* fp, unsigned frame, int vbl, uint64_t total,
-                                   const uint64_t* per_region);
 
 /* Why a due anchor was not taken at a final yield. */
 enum {
@@ -358,7 +353,7 @@ uint64_t openpete_bugrec_hash_tick(unsigned frame, int vbl, const uint64_t** per
     row[0] = frame;
     row[1] = (uint64_t)(uint32_t)vbl;
     row[2] = openpete_feed_key_now();
-    row[3] = gameplay_hash_compute_ex(row + 4);
+    row[3] = gameplay_digest_compute(row + 4);
     const uint64_t dt = SDL_GetTicksNS() - t0;
     s_br.hash_ns_total += dt;
     if (dt > s_br.hash_ns_max) s_br.hash_ns_max = dt;
@@ -459,7 +454,7 @@ const uint64_t* openpete_bugrec_hash_rows(unsigned from_frame, size_t* count) {
 size_t openpete_bugrec_hash_stride(void) { return s_br.stride; }
 
 size_t openpete_bugrec_hash_csv_rows(FILE* fp, const uint64_t* rows, size_t n, size_t stride) {
-    gameplay_hash_log_emit_header(fp);
+    gameplay_hash_log_emit_header(fp, GAMEPLAY_HASH_XXH3);
     for (size_t i = 0; i < n; i++, rows += stride)
         gameplay_hash_log_emit(fp, (unsigned)rows[0], (int)(uint32_t)rows[1], rows[3], rows + 4);
     return n;

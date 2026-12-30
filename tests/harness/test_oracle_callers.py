@@ -15,11 +15,13 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,9 +49,11 @@ CALLERS = {
     "tests/harness/check_card_boot.sh": ({0}, "rc == '0' in every row"),
     "tests/harness/check_ubsan.sh": ({0}, "rc == 0"),
     "tests/harness/check_subtick_ram_guard.sh": ({0}, "verdict=$rc"),
+    "tests/harness/check_cd_head.sh": ({4}, "the replay ended with $rc, for any other"),
     "tests/harness/check_vbl_hold.sh": ({0, 2}, "0 for the dry leg, 2 for the held one"),
     "tests/harness/check_livepad.sh": ({0, 2}, "its own report; the gate's verdict file names what else is wrong"),
     "scripts/container.sh": ({0}, "fail on any other"),
+    "tests/harness/oracle_program_mutants.py": ({0, 2, 4}, "4 or 0 for the built program, 2 for each mutant"),
     "tests/harness/test_golden_identity.py": (set(), "a test of the gate"),
     "tests/harness/test_load_regions.py": (set(), "a test of the gate"),
     "tests/harness/test_level_memory.py": (set(), "a test of the gate"),
@@ -79,6 +83,23 @@ EVERY_SET = {"ALSOFT_DRIVERS=null", "OPENPETE_GTE_HASH=1", "OPENPETE_HEADLESS_NA
              "OPENPETE_THREAD_ROLE_FATAL=1", "OPENPETE_VIBRATION=0"}
 
 
+def alive(pid):
+    """Return whether the process PID runs; one that is dead and not yet cleared away does not."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in "ZX"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def code_of(run):
+    """Return the exit code of the process RUN, or words that no code equals when it had to be killed after 30 seconds."""
+    try:
+        return run.wait(30)
+    except subprocess.TimeoutExpired:
+        run.kill()
+        return "still there after 30 s"
+
+
 class Gate(identity.GoldenIdentity):
     """The gate itself on a run that is healthy or has one fault."""
 
@@ -105,12 +126,29 @@ class Gate(identity.GoldenIdentity):
                           + f'MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\nVBL_OFFSET=11\nREPLAY="{oracle_fake.replay_file()}"\n' + more)
         out = self.dir / "verdict.json"
         out.unlink(missing_ok=True)
-        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or re.match(r"OPENPETE_(SANDBOX|CARD_|BACKGROUND)", k)}
+        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or re.match(r"OPENPETE_(SANDBOX|CARD_|BACKGROUND|BIOS_SHA256)", k)}
         full.update({"OPENPETE_BIN": str(self.stub), "OPENPETE_BIOS": str(self.bios), "OPENPETE_ORACLE_RESULT": str(out), **(env or {})})
+        # A windowed row asks for a private display and a software renderer; the stub in place of openpete needs neither.
+        shims = self.dir / "shims"
+        shims.mkdir(exist_ok=True)
+        (shims / "xvfb-run").write_text('#!/bin/sh\nwhile :; do case "$1" in -a) shift ;; -s) shift 2 ;; *) break ;; esac; done\nexec "$@"\n')
+        (shims / "xvfb-run").chmod(0o755)
+        full.update({"PATH": f"{shims}:{full['PATH']}", "VK_ICD_FILENAMES": full.get("VK_ICD_FILENAMES", "/none/lvp_icd.x86_64.json")})
         short = [args[0]] if script != GATE else []
         run = subprocess.run([cwd / script, *short, "--game", game, "--recipe", recipe, *args[len(short):]], cwd=cwd, env=full, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return run.returncode, run.stdout, json.loads(out.read_text()) if out.exists() else None
+        result = json.loads(out.read_text()) if out.exists() else None
+        if result and result["owed"]:
+            result["with"].remove(self.image())   # every verdict names it
+        return run.returncode, self.without_image(run.stdout), result
+
+    def image(self):
+        """Return how a verdict names the console image of this test, which is not the goldens'."""
+        return f"OPENPETE_BIOS_SHA256={os.environ['OPENPETE_BIOS_SHA256']}"
+
+    def without_image(self, printed):
+        """Return PRINTED with that name taken out of the verdict line."""
+        return printed.replace(f"; with: {self.image()}\n", "\n").replace(f"{self.image()} ", "").replace(f" {self.image()}", "")
 
     def test_a_run_with_mods(self):
         """The gate tells the judge that a run was given mods, by a forwarded --mods-dir in either form, and only then."""
@@ -164,10 +202,38 @@ class Gate(identity.GoldenIdentity):
             self.assertEqual((got, len(tries.read_text().split()), "a second try, the first hung at its exit" in printed.splitlines()[-1]), (code, 2, True), printed)
             self.assertLess(time.monotonic() - began, 50)
             self.assertEqual("the run said its end and had not ended 1 s later" in [f["text"] for f in result["findings"]], code == 2, printed)
+        # Anything else that is wrong with the first run is the verdict, though a second one would be healthy.
+        spoiled = self.dir / "spoiled.log"
+        for name in ("verifier-failed", "one-passed-over", "short-count", "an-error"):
+            self.assertIn(name, STOCK)
+            tries.write_text("")
+            spoiled.write_text(oracle_fake.SPOILS[name][2](log))
+            self.stub.write_text(plain.replace(f'cat "{self.log}"', f'echo x >> "{tries}"\n[ "$(wc -l < "{tries}")" -gt 1 ] && cat "{self.log}" || cat "{spoiled}"').replace(
+                f'exit "$(cat "{self.code}")"', f'[ "$(wc -l < "{tries}")" -gt 1 ] || sleep 60\nexit 0'))
+            got, printed, _ = self.run_gate(log, more="EXIT_LIMIT=1\n")
+            self.assertEqual((got in (2, 3), len(tries.read_text().split()), "more than that is wrong with it" in printed), (True, 1, True), f"{name}: {printed}")
+        # The second try has an expectation of its own: where none can be written, the first one's does not stand in for it.
+        tries.write_text("")
+        self.stub.write_text(plain.replace(f'exit "$(cat "{self.code}")"', f'echo x >> "{tries}"\n[ "$(wc -l < "{tries}")" -gt 1 ] || sleep 60\nexit 134'))
+        shim = self.dir / "shims/python3"
+        shim.write_text(f'#!/bin/sh\nif [ "$2" = expect ] && [ "$(wc -l < "{tries}")" -gt 1 ]; then exit 137; fi\nexec "{sys.executable}" "$@"\n')
+        shim.chmod(0o755)
+        got, printed, _ = self.run_gate(log, more="EXIT_LIMIT=1\n")
+        shim.unlink()
+        self.assertEqual((got, len(tries.read_text().split()), "no expectation was written" in printed), (2, 2, True), printed)
         # A run that does not say its end is not stopped by the limit.
         tries.write_text("")
         self.stub.write_text(plain.replace(f'cat "{self.log}"', f'echo x >> "{tries}"; sleep 3; cat "{self.log}"'))
         self.assertEqual((self.run_gate(log, more="EXIT_LIMIT=1\n")[0], len(tries.read_text().split())), (0, 1))
+
+    def test_a_run_stopped_from_outside(self):
+        """A TERM to the launcher alone is a FAIL and no second try, though the program had said all of a healthy run and ends with 0 on it."""
+        tries = self.dir / "tries.txt"
+        self.stub.write_text(self.stub.read_text().replace(f'exit "$(cat "{self.code}")"',
+                                                           f'echo x >> "{tries}"\ntrap "exit 0" TERM\nkill -TERM "$PPID"\nsleep 20 & wait\nexit 0'))
+        code, printed, result = self.run_gate(self.healthy())
+        self.assertEqual((code, len(tries.read_text().split())), (2, 1), printed)
+        self.assertIn("143", " ".join(f["text"] for f in result["findings"]))
 
     def test_a_stop_takes_the_whole_group(self):
         """run_to_its_end.py hands on the program's code and leaves no child of a wrapper it stops."""
@@ -177,11 +243,144 @@ class Gate(identity.GoldenIdentity):
             run = subprocess.run([sys.executable, tool, log, "1", "sh", "-c", script], stdout=subprocess.PIPE, text=True, timeout=40)
             return run.returncode, run.stdout
         self.assertEqual(of("echo a; printf 'exit: reason=x\\r\\nb'; exit 3"), (3, "a\nexit: reason=x\nb"))
-        self.assertEqual(log.read_text(), "a\nexit: reason=x\nb")
+        self.assertRegex(log.read_text(), r"\Aa\nexit: reason=x\nb\n\[psx-oracle\] cores: nothing was seen of the run's threads, over \d s\n\Z")   # nobody looks in the first second
         self.assertEqual(of("kill -9 $$")[0], 137)
         code, said = of(f"sleep 60 & echo $! > '{self.dir}/child'; echo exit: reason=x; wait")
         self.assertEqual((code, said.splitlines()[-1]), (124, "[psx-oracle] stopped: the run said its end and had not ended 1 s later"))
-        self.assertFalse(Path(f"/proc/{(self.dir / 'child').read_text().strip()}").exists())
+        self.assertFalse(alive((self.dir / "child").read_text().strip()))
+
+    def test_a_signal_to_the_launcher_ends_the_group(self):
+        """A TERM, INT or HUP to run_to_its_end.py alone ends the program and what it started, by force where that is needed, and one ignored from the start does nothing."""
+        tool, log = ROOT / "tools/run_to_its_end.py", self.dir / "end.log"
+        wrapper = "sleep 60 & echo $!; wait"
+        # openpete's way: it takes the signal, ends in good order and says 0.
+        polite = "trap 'exit 0' TERM; " + wrapper
+        # A child that ignores TERM in a wrapper that does not, its output its own.
+        deaf = "(trap '' TERM; echo deaf >&3; exec sleep 60 3>&-) 3>&1 >/dev/null 2>&1 & echo $!; wait"
+        # A program that takes the signal again would end by it, were the launcher to pass on one it was started to ignore.
+        keep = f"""exec {sys.executable} -c 'import signal, sys, time
+for n in (signal.SIGHUP, signal.SIGINT): signal.signal(n, signal.SIG_DFL)
+print("0", flush=True); time.sleep(1); sys.exit(3)'"""
+        # What this test was started with ignored, a background job's HUP or INT, does not count: each case sets its own.
+        for number, script, code, before in ((signal.SIGTERM, wrapper, 143, signal.SIG_DFL), (signal.SIGINT, wrapper, 130, signal.default_int_handler),
+                                             (signal.SIGHUP, wrapper, 129, signal.SIG_DFL), (signal.SIGTERM, deaf, 143, signal.SIG_DFL),
+                                             (signal.SIGTERM, polite, 143, signal.SIG_DFL),
+                                             (signal.SIGHUP, keep, 3, signal.SIG_IGN), (signal.SIGINT, keep, 3, signal.SIG_IGN)):
+            held = signal.signal(number, before)
+            run = subprocess.Popen([sys.executable, tool, log, "1", "sh", "-c", script], stdout=subprocess.PIPE, text=True)
+            signal.signal(number, held)
+            said = [run.stdout.readline().strip() for _ in range(2 if script == deaf else 1)]
+            child = next(line for line in said if line.isdigit())
+            run.send_signal(number)
+            self.assertEqual(code_of(run), code, (number, script))
+            run.stdout.close()
+            self.assertFalse(child != "0" and alive(child), (number, script))
+            self.assertEqual(f"ended from outside: signal {number}," in log.read_text(), code > 128, (number, script))
+
+    def test_a_signal_before_the_launcher_is_ready(self):
+        """A signal the program sends as its first act, the loss of the launcher's output, and a log that takes no more leave no program behind."""
+        tool, log = ROOT / "tools/run_to_its_end.py", self.dir / "end.log"
+        # At the worst moment there is, whatever the machine's load: the program runs, and nobody passes a signal on yet.
+        code = ("import os, signal, sys; sys.path.insert(0, 'tools'); from run_to_its_end import Group\n"
+                "group = Group(['sleep', '20'], None); os.kill(os.getpid(), signal.SIGTERM); group.take_signals(); group.ended(); print(group.stopped)")
+        run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, stdout=subprocess.PIPE, text=True, timeout=40)
+        self.assertEqual((run.returncode, run.stdout), (0, "143\n"))
+        for _ in range(20):
+            run = subprocess.run([sys.executable, tool, log, "1", "sh", "-c", 'echo $$; kill -TERM "$PPID"; exec sleep 60'], stdout=subprocess.PIPE, text=True, timeout=40)
+            self.assertEqual(run.returncode, 143)   # first: a launcher that died too early has handed on no number
+            self.assertFalse(alive(run.stdout.strip()))
+        run = subprocess.Popen([sys.executable, tool, log, "1", "sh", "-c", "echo $$; for i in $(seq 400); do sleep 0.05; echo x; done"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        child = run.stdout.readline().strip()
+        run.stdout.close()
+        self.assertEqual((code_of(run), alive(child), run.stderr.read()), (143, False, ""))
+        run.stderr.close()
+        run = subprocess.run([sys.executable, tool, "/dev/full", "1", "sh", "-c", f"echo $$ > '{self.dir}/child'; echo x; exec sleep 60"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, timeout=40)
+        self.assertEqual((run.returncode, "No space left" in run.stderr, alive((self.dir / "child").read_text().strip())), (1, True, False), run.stderr)
+        # No stdout from the start, and one lost while the program is silent, noticed at the launcher's own last line.
+        run = subprocess.run(["sh", "-c", f"exec '{sys.executable}' '{tool}' '{log}' 1 sh -c 'echo $$ > \"{self.dir}/child\"; echo x; exec sleep 60' >&-"],
+                             stderr=subprocess.PIPE, text=True, timeout=40)
+        self.assertEqual((run.returncode, alive((self.dir / "child").read_text().strip())), (1, False), run.stderr)
+        run = subprocess.Popen([sys.executable, tool, log, "1", "sh", "-c", "echo $$; exec sleep 60"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        child = run.stdout.readline().strip()
+        run.stdout.close()
+        run.send_signal(signal.SIGTERM)
+        self.assertEqual((code_of(run), alive(child), run.stderr.read()), (143, False, ""))
+        run.stderr.close()
+
+    @unittest.skipUnless(os.path.exists("/proc/self/schedstat"), "the system does not say how long a thread waited for a core")
+    def test_the_launcher_says_who_waited_for_a_core(self):
+        """The log ends with the seconds the command's threads ran and waited for a core: every thread of every process it starts, to its end, and nobody else's."""
+        core, log = str(min(os.sched_getaffinity(0))), self.dir / "cores.log"
+        # Three threads beside an idle first one, in a process the command starts, each until it has had one second of the core they share.
+        work = ("import hashlib, threading, time\ndef one():\n    while time.thread_time() < 1.0: hashlib.sha256(bytes(1 << 20)).digest()\n"
+                "for t in [threading.Thread(target=one) for _ in range(3)]: t.start()")
+        other = subprocess.Popen(["taskset", "-c", core, "sh", "-c", "while :; do :; done"])
+        try:
+            run = subprocess.run([ROOT / "tools/run_to_its_end.py", log, "5", "taskset", "-c", core, "sh", "-c", '"$0" -c "$1" & wait', sys.executable, work], stdout=subprocess.PIPE)
+        finally:
+            other.kill()
+            other.wait()
+        said = re.search(rb"\n\[psx-oracle\] cores: the run's threads ran (\d+\.\d) s and waited (\d+\.\d) s for a core, over \d+ s\n\Z", log.read_bytes())
+        self.assertEqual((run.returncode, run.stdout), (0, b""))
+        self.assertIsNotNone(said, log.read_text())
+        ran, waited = float(said[1]), float(said[2])
+        self.assertTrue(1.8 <= ran <= 3.7, said[0])   # up to the last second is missing
+        self.assertGreater(waited, ran, "three threads and another's loop on one core wait longer than they run")
+
+    def test_what_the_launcher_sees(self):
+        """Every thread of the session's processes is noted; one without figures is left out alone; a run nobody saw anything of still gets the last line."""
+        import run_to_its_end as launcher
+        proc = self.dir / "proc"
+        for pid, session, threads in ((5, 5, {5: "2000000000 500000000 9", 6: None, 7: "1000000000 1000000000 9"}), (8, 5, {8: "0 1500000000 1"}), (9, 4, {9: "7000000000 0 1"}), (10, 5, {10: "x"})):
+            for thread, said in threads.items():
+                (proc / f"{pid}/task/{thread}").mkdir(parents=True)
+                if said is not None:
+                    (proc / f"{pid}/task/{thread}/schedstat").write_text(said)
+            (proc / f"{pid}/stat").write_text(f"{pid} (a) b) S 1 {pid} {session} 0")
+        (proc / "11").mkdir()
+        (proc / "uptime").write_text("")
+        for look, line in ((True, "cores: the run's threads ran 3.0 s and waited 3.0 s for a core, over 0 s"), (False, "cores: nothing was seen of the run's threads, over 0 s")):
+            with unittest.mock.patch.object(launcher.Waiting, "PROC", str(proc)):
+                waiting = launcher.Waiting(5)
+                if look:
+                    waiting.look()
+                    self.assertEqual(sorted(waiting.seen), [f"{proc}/5/task/5", f"{proc}/5/task/7", f"{proc}/8/task/8"])
+                waiting.start()
+                self.assertEqual(waiting.line().decode(), f"\n[psx-oracle] {line}\n")
+
+    def test_the_launcher_ends_whatever_holds_it(self):
+        """One second after the KILL a stopped launcher ends, though a child that left the group holds the pipe, or nobody reads what it writes."""
+        tool = ROOT / "tools/run_to_its_end.py"
+        away = f"{sys.executable} -c 'import os, time; os.setsid(); print(os.getpid(), flush=True); time.sleep(60)' & wait"
+        flood = "echo $$; head -c 1000000 /dev/zero | tr '\\0' x; sleep 60"
+        runs = []
+        for name, script in (("away", away), ("flood", flood)):
+            log = self.dir / f"{name}.log"
+            run = subprocess.Popen([sys.executable, tool, log, "1", "sh", "-c", script], stdout=subprocess.PIPE)
+            runs.append((name, log, run, int(run.stdout.readline())))
+        time.sleep(1)   # the flood has filled the pipe
+        began = time.monotonic()
+        for _, _, run, _ in runs:
+            run.send_signal(signal.SIGTERM)
+        try:
+            for name, log, run, child in runs:
+                self.assertEqual(code_of(run), 143, name)
+                self.assertIn(b"ended from outside: signal 15,", log.read_bytes()[-200:], name)
+                self.assertEqual(alive(child), name == "away", name)
+        finally:
+            for name, _, run, child in runs:
+                run.stdout.close()
+                if name == "away" and alive(child):
+                    os.kill(child, signal.SIGKILL)
+        self.assertLess(time.monotonic() - began, 20)
+
+    def test_a_stop_is_marked_before_it_is_sent(self):
+        """The program may end by the signal at once: the launcher knows by then that it was stopped."""
+        code = ("import sys; sys.path.insert(0, 'tools'); from run_to_its_end import Group\n"
+                "group = Group(['true'], None); seen = []; group.send = lambda number: seen.append(group.stopped)\n"
+                "group.stop(15); group.stop(1); print(seen, group.stopped)")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], cwd=ROOT, stdout=subprocess.PIPE, text=True, timeout=40).stdout, "[143, 143] 143\n")
 
     def kinds(self):
         """Yield (kind, game, environment, arguments, recipe lines, owed checks, words passed) of tests/harness/oracle_rows.tsv."""
@@ -213,15 +412,25 @@ class Gate(identity.GoldenIdentity):
 
     def clock_sidecars(self):
         """Give the golden the three sidecars a clock row needs, and its manifest with them."""
-        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100 - -"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
+        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
             self.side(side, "psxtrace-%s 1 build=%s\n%s\n# rows=1 records=40\n" % (side, self.id, row))
+        self.memory(True)
         self.manifest()
+
+    def memory(self, there):
+        """Give the golden the hashes of further RAM that the made-up clock rows compare, or take them away; its manifest is the caller's to write."""
+        side = Path(f"{self.golden}.mem")
+        side.unlink(missing_ok=True)
+        if there:
+            rows = "".join(f"{n} {n} {n + 1:016x}\n" for n in range(oracle_fake.RECORDS))
+            self.side("mem", f"psxtrace-mem 1 build={self.id} fold=fnv1a64-u32 80010000:80010060\n{rows}# rows={oracle_fake.RECORDS}\n")
 
     def test_each_kind_owes_its_checks(self):
         """Each kind of row owes exactly the checks written down for it, and is red without the evidence of any."""
         self.clock_sidecars()
         for kind, game, env, args, more, owed, passed in self.kinds():
             with self.subTest(kind=kind):
+                self.memory(kind in ("clock", "windows"))
                 self.golden_of(game)
                 log = self.healthy(kind if kind in oracle_fake.ROWS else "stock", 21 if kind == "short" else None)
                 code, printed, result = self.run_gate(log, *args, env=env, more=more, game=game)
@@ -260,12 +469,17 @@ class Gate(identity.GoldenIdentity):
         # With a manifest that agrees, the gate's own look at the files is what refuses.
         self.manifest(records=41)
         code, printed, _ = self.run_gate(self.healthy(), more="FRAMES=41\n")
+        self.manifest()
+        manifest = Path(f"{self.golden}.json")
+        whole = manifest.read_text()
         self.assertEqual((code, "holds 40 records, expected 41" in printed), (2, True), printed)
         for side, says in (("gte", "has no .gte sidecar"), ("vsync", f"are missing: {self.golden}.vsync")):
             path = Path(f"{self.golden}.{side}")
             text = path.read_text()
             path.unlink()
-            self.manifest()
+            held = json.loads(whole)
+            del held["files"][path.name]
+            manifest.write_text(json.dumps(held))
             code, printed, _ = self.run_gate(self.healthy())
             self.assertEqual((code, says in printed), (2, True), printed)
             path.write_text(text)
@@ -289,7 +503,7 @@ class Gate(identity.GoldenIdentity):
         self.stub.write_text(f'#!/bin/sh\nyes x | head -c 1000000\ncat "{self.dir}/other.txt" 1<> "$OPENPETE_ORACLE_LOG"\nexit 0\n')
         code, printed, _ = self.run_gate("", env={"OPENPETE_ORACLE_LOG": str(shared)})
         self.assertEqual(code, 2, printed)
-        self.assertEqual(set(shared.read_text().splitlines()), {"x"})
+        self.assertEqual({line for line in shared.read_text().splitlines() if line and "] cores: " not in line}, {"x"})
 
     def test_the_reference_card_is_not_overwritten(self):
         """OPENPETE_ORACLE_CARD_OUT naming the reference's card does not turn a difference into a match."""
@@ -379,7 +593,7 @@ class Gate(identity.GoldenIdentity):
         self.golden.write_bytes(identity.trace(self.id))
         self.side("vsync", "psxtrace-vsync 3 build=%s\n0 0 0 5 6 100 200 1\n# calls=1 records=40\n" % self.id)
         self.side("gte", "# psxtrace-gte 1 build=%s\n" % self.id + "".join("%d 0 0 0 0 1\n" % n for n in range(identity.RECORDS)))
-        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100 - -"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
+        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
             self.side(side, "psxtrace-%s 1 build=%s\n%s\n# rows=1 records=40\n" % (side, self.id, row))
         card, movie = self.dir / "card.mcd", self.dir / "movie.bk2"
         card.write_bytes(bytes(131072))
@@ -438,9 +652,9 @@ class Gate(identity.GoldenIdentity):
         code, printed, _ = self.run_gate(self.healthy(), env={"OPENPETE_ORACLE_CLOCK": "1"})
         self.assertEqual((code, f"no {self.golden}.vblpos" in printed), (2, True), printed)
         tree, more, _ = self.frozen()
-        table = re.search(r"declare -A _SC_OF=\((.*?)\)\n", (ROOT / GATE).read_text(), re.S)[1]
-        sides = dict(re.findall(r"\[(--[\w-]+)\]=(\w+)", table))
-        self.assertEqual(set(sides.values()), {k.split()[0] for k in __import__("sidecar_check").FORMS})
+        import sidecar_check
+        sides = sidecar_check.RECORDS
+        self.assertEqual(set(sides.values()), {k.split()[0] for k in sidecar_check.FORMS} - {"movie"})
         for flag, side in sides.items():
             if Path(f"{self.golden}.{side}").exists():
                 continue
@@ -465,11 +679,11 @@ class Gate(identity.GoldenIdentity):
             identity.RECIPE.format(reference="ares", golden=self.golden, disc=self.disc, args=" ".join(identity.ARGS), anchor="0x80010200")
             + f'MODE_RT_CLEARED_MIN=1\nREADS_RT_CLEAR_MAX=0\nREPLAY="{oracle_fake.replay_file()}"\n')
         self.log.write_text(log)
-        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_")}
+        full = {k: v for k, v in os.environ.items() if not k.startswith("OPENPETE_") or k == "OPENPETE_BIOS_SHA256"}
         full.update({"OPENPETE_BIOS": str(self.bios), **(env or {})})
         run = subprocess.run([ROOT / "scripts/lib/oracle_plain.sh", game, self.stub, self.golden, str(code), self.log], cwd=tree, env=full, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        return run.returncode, run.stdout
+        return run.returncode, self.without_image(run.stdout)
 
     def plain(self):
         """Return the log of a healthy run made without the gate's hooks."""
@@ -586,6 +800,7 @@ print("C:" + path.replace("/", chr(92)) if mode == "-w" else path[2:].replace(ch
                 was = path.read_bytes()
                 code, printed, _ = self.run_gate(self.healthy("card"), more=more, game="spyro-2", env={knob: str(path)})
                 self.assertEqual(code, 2, f"{knob} {path}")
+                self.assertTrue(path.exists(), f"{knob} {path} is gone")
                 self.assertEqual(path.read_bytes() if path != self.dir / "recipe.conf" else was, was, f"{knob} {path}")
                 self.assertRegex(printed, "is an input of the row|exists and is no verdict")
         # The same file under another name is the same file.

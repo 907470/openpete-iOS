@@ -116,7 +116,10 @@ ATOMICS = {
         "dev.pcache_fu_misses": ("outside", "pipeline-cache statistic"),
         "dev.pipes_by_cmp": ("outside", "pipeline registry statistic"),
         "j.done": ("outside", "compile job completion; the harness runs no compile worker"),
+        "s_tex_reach_held": ("outside", "widest reach among the objects drawn, written after a rebuild swap"),
+        "left": ("outside", "refusals left under OPENPETE_FORM_FAULT alone"),
         "s_tex_own": ("outside", "whose module draws each form; the display owner's, checked at each access"),
+        "s_tex_map": ("outside", "which surface draws with which form; the display owner's, checked at each access"),
         "re:tw?\\.refs": ("outside", "holders of a filtered twin's words, the store and the compile jobs; the harness runs "
                                     "no compile worker"),
         "dev.shot_pool.state": ("outside", "player screenshot buffer, handed between the display owner and the "

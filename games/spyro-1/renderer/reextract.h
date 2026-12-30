@@ -141,6 +141,14 @@ void tracer_reextract(struct CPUState* cpu) OP_REQUIRES(sim);
  * @param hold Nonzero on a held camera cut. */
 void transition_reextract(struct CPUState* cpu, int hold) OP_REQUIRES(sim);
 
+/** @brief Keep the draw camera as guest memory holds it at the end of the tick being captured.
+ *
+ * Called by the object capture, under --runahead at the led head: the epoch
+ * commit runs after the rollback and compares a led producer's camera with it.
+ * Keeps nothing without --runahead.
+ * Reads guest RAM only. */
+void spyro_native_note_tick_camera(void) OP_REQUIRES(sim);
+
 #ifdef __cplusplus
 }
 #endif

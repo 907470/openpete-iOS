@@ -21,6 +21,7 @@ ended schedule CdSync polls answered otherwise by = 320675 2135901 0x19f34fcf77b
 ended schedule SPU transfer polls answered otherwise = 482846 482862 0x549978f2707fd30f
 ended schedule SPU transfer polls answered from = 482862 0 102
 ended clock vblpos delivered covered late skipped = 7282 2663 9563 0 0 19508 40788 6 0 40788 0 279014731 88075 88075 134 1798556 23
+ended clock digest of the deliveries at = 0xbb781e25d616980f 0xd7b067d8c5f3a4fa 0x0000000000000000
 ended clock late rows whose target the = 0 9563
 ended loop quanta delivered no row due = 0 0 0 0 0 0
 ended cdrom controller commands from the game = 0 0 0 0 0 0 17352 93 0

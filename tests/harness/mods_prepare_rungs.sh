@@ -3,8 +3,9 @@
 #
 # Every game: a cold and a warm boot, each key input, a killed run, two cold
 # processes. Spyro 1 also: refused calls, disc identities, rebuild and repair,
-# cleaning beside a second process, failures and dependencies, the launcher's
-# skip and quit with a step that does not stop.
+# cleaning beside a second process, failures and dependencies, the files the
+# engine finds in a result and in the mod's folder before it, a bug report and
+# savestates with a result, the launcher's skip and quit with a step that does not stop.
 #
 # Every leg reads the engine's `prepare counts:` line, so one whose pass never
 # ran fails.
@@ -75,6 +76,7 @@ ps_wait() { local i; for ((i = 0; i < 1200; i++)); do compgen -G "$1" > /dev/nul
 
 say "prepare step: cold and warm boot on $PG_GAME"
 ps_mods cold
+mkdir -p "$PSP/assets/wad"; echo x > "$PSP/assets/wad/level10.data.bin"
 ps_boot; rc=$?
 [ "$rc" -eq 0 ] || bad "cold boot: exit $rc"
 ps_want "cold boot" runs=1 hits=0 records=1 refusals=0 active_max=1 abandoned=0
@@ -83,6 +85,8 @@ ps_says "disc_info tells a larger struct what it filled" 'grown=1$'
 ps_says "read_sectors reads the same for the step and the entry" "probe: the disc's sectors are the stored ones"
 if cmp -s "$(find "$(ps_store)" -name sectors.bin)" <(dd if="$(ps_image)" bs=2352 skip=1000 count=3 2> /dev/null); then ok "and they are the disc's"
 else bad "the stored sectors are not the disc's"; fi
+if [ "$PG_GAME" = spyro-1 ]; then ps_says "a level data file makes the mod mutative" 'sim_mutative = false does not hold'
+else ps_silent "a level data file is nothing to a game that reads none" 'sim_mutative = false does not hold'; fi
 first="$(sed -n 's/.*probe: entered, .*info //p' "$PSL")"
 ps_boot
 ps_want "warm boot" runs=0 hits=1 records=0 disc_hashes=0
@@ -523,6 +527,148 @@ if [ "$n" = 2 ]; then ok "it enters again"; else bad "a mod without a step enter
 n="$(sed '1,/plain: entered/d' "$PSL" | grep -c 'sim_neutral is obsolete')"
 if [ "$n" = 1 ]; then ok "a warning about its manifest comes once"; else bad "a warning about the manifest comes $n times in one reload"; fi
 
+say "prepare step: files the engine finds by itself"
+# ps_found: a boot of 6000 yields, in which Spyro charges, with a line for each file at its first use. The title draws the
+# replaced texture a few times only, and not before it is decoded beside the game: a run that never drew it is made again.
+ps_found() {
+    local try cfg; cfg="$(cat "$PSP/config.toml")"
+    PS_ARGS=(--renderer vk --screenshot-on-frame 5900 --screenshot-output "$PS/found-{n}.png")
+    for try in 1 2 3; do
+        rm -f "${PS:?}/served.tsv"
+        printf '%s\n' "$cfg" > "$PSP/config.toml"   # an Apply of the run before has changed it
+        PS_FRAMES=6000 ps_boot OPENPETE_SFXPACK_LOG=1 "OPENPETE_TEXPACK_SERVED_CENSUS=$PS/served.tsv" "$@"
+        grep -q '^title_ui' "$PS/served.tsv" 2> /dev/null && break
+        say "run $try drew no replaced title texture"
+    done
+    PS_ARGS=()
+}
+# ps_from <label> <directory> <image side>: the last boot took every kind of file from there.
+ps_from() {
+    local label="$1" dir="$2" side="$3" got
+    got="$(cut -f1,5 "$PS/served.tsv" 2> /dev/null | grep '^title_ui' | cut -f2 | sort -u)"
+    if [ "$got" = "$dir/textures" ]; then ok "$label: the game's texture"; else bad "$label: the game's texture is drawn from '${got:-nothing}'"; fi
+    got="$(sed -n 's/.*texture: id 0x0f21 \([0-9x]*\) .*/\1/p' "$PSL" | tail -1)"
+    if [ "$got" = "${side}x$side" ]; then ok "$label: a texture of its own"; else bad "$label: its own texture is ${got:-absent}, want ${side}x$side"; fi
+    ps_says "$label: the game's sound" "sfxpack: $dir/sfx/spyroCharge.wav replaces [0-9a-f]{16}\$"
+    ps_says "$label: the sound the entry plays" "sfx_play: $dir/sfx/own/probe.wav loaded\$"
+    ps_says "$label: a track" "wav override selected: track 20 -> $dir/music/track_20.wav\$"
+}
+# ps_put <directory> <image side>: the author's files of the same paths.
+ps_put() {
+    mkdir -p "$1/textures/own" "$1/sfx/own" "$1/music"
+    python3 - "$1" "$2" <<'PY'
+import struct, sys, wave, zlib
+root, side = sys.argv[1], int(sys.argv[2])
+def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', side, side, 8, 6, 0, 0, 0)) +
+       chunk(b'IDAT', zlib.compress((b'\0' + b'\xff\0\0\xff' * side) * side)) + chunk(b'IEND', b''))
+for name in ('textures/own/0f21.png', 'textures/title_ui.png'):
+    open(f'{root}/{name}', 'wb').write(png)
+for name in ('sfx/spyroCharge.wav', 'sfx/own/probe.wav', 'music/track_20.wav'):
+    w = wave.open(f'{root}/{name}', 'wb'); w.setparams((1, 2, 22050, 0, 'NONE', None)); w.writeframes(b'\0\x10' * 2000); w.close()
+PY
+}
+# ps_stamp <file>: whether the shader the entry registered was built from a file of that path.
+ps_stamp() { grep -qh "^[0-9a-f]\{64\} $1\$" "$PSP/.build/shaders/"*.hash; }
+ps_mods found
+printf '[gen]\nassets = 1\n' > "$PSP/config.toml"
+printf '\n[[material]]\nfrag    = "shaders/probe.frag"\nchannel = "moby"\n' >> "$PSP/mod.toml"
+cp -r "$MODS_SRC/mat-chain-b" "$PSM/"
+rm -rf "${PSM:?}/mat-chain-b/.build"
+echo mat-chain-b >> "$PSM/enabled.txt"
+ps_boot; ps_want "the step makes them" runs=1 records=1
+ps_found
+made="$(sed -n 's/.*prepare-probe: prepared files: //p' "$PSL")"
+ps_from "made" "$made/assets" 4
+ps_says "made: the shader the entry registers" 'probe: shader yes$'
+ps_says "made: the level the demo plays" "wad overlay: level 11 data served from prepare-probe \($made/assets/wad/level11.data.bin\)\$"
+ps_says "and the game runs on with it" 'openpete-exit: reason=frame-limit'
+if ps_stamp "$made/shaders/probe_part.glsl"; then ok "made: the shader's include"; else bad "made: no build names the made include"; fi
+ps_says "the made material can be composed" 'prepare-probe: shader shaders/probe.frag \[stock\]: composition ok$'
+ps_says "and is, with another mod's" 'combined module [0-9]+ built: 2 scene member shader'
+ps_silent "no file is reported as overridden" 'in place of the generated'
+# A bundle of a boot with the result: the mod's manifest and its key, and no file of the store.
+rm -rf "${PSR:?}/data/openpete/bugreports"
+PS_FRAMES=230 ps_boot OPENPETE_BUGREPORT_AT=200 OPENPETE_BUGREPORT_NOTE=0
+key="$(basename "$(dirname "$made")")"
+got="$(python3 - "$(compgen -G "$PSR/data/openpete/bugreports/bug-*.zip" | head -1)" "$made" "${key%%-*}" <<'PY' 2>&1
+import hashlib, os, re, sys, zipfile
+z, made, key = zipfile.ZipFile(sys.argv[1]), sys.argv[2], sys.argv[3]
+assert 'mods/prepare-probe/mod.toml' in z.namelist(), 'no manifest'
+line = next(l for l in z.read('mods.txt').decode().splitlines() if re.search(r'\bprepare-probe\b', l))
+assert re.search(rf' prepared={key}[0-9a-f]{{48}} files=[0-9a-f]{{64}} overridden=0$', line), f'the list says: {line}'
+store = {hashlib.sha256(open(os.path.join(d, f), 'rb').read()).digest(): f for d, _, fs in os.walk(os.path.dirname(made)) for f in fs}
+held = [n for n in z.namelist() if hashlib.sha256(z.read(n)).digest() in store]
+assert len(store) >= 8 and not held, f'of the store: {held}'
+print('ok')
+PY
+)"
+if [ "$got" = ok ]; then ok "a bug report names the result and holds none of its files"; else bad "bug report: $(tail -1 <<< "$got")"; fi
+# The author's files outrank the made ones, first in the flat form, then in the game's.
+ps_put "$PSP/assets" 8
+mkdir -p "$PSP/shaders"
+echo 'vec3 probe_part(vec3 c) { return c.bgr; }' > "$PSP/shaders/probe_part.glsl"
+ps_found; ps_want "with files of the author" runs=0 hits=1
+ps_from "flat" "$PSP/assets" 8
+if ps_stamp "<mod>/shaders/probe_part.glsl"; then ok "flat: the include"; else bad "flat: no build names the author's include"; fi
+for f in textures/own/0f21.png textures/title_ui.png sfx/spyroCharge.wav sfx/own/probe.wav music/track_20.wav; do
+    ps_says "a line names $f" "prepare-probe: assets/$f in the mod's folder is used in place of the generated assets/$f; delete it to use the generated one\$"
+done
+ps_says "and the include" "shaders/probe_part.glsl in the mod's folder is used in place of the generated"
+if [ "$(grep -c 'in place of the generated' "$PSL")" = 6 ]; then ok "and no other file"; else bad "$(grep -c 'in place of the generated' "$PSL") files reported, want 6"; fi
+ps_put "$PSP/assets/spyro-1" 16
+cp "$made/shaders/probe.frag" "$PSP/shaders/"
+ps_found
+ps_from "per game" "$PSP/assets/spyro-1" 16
+ps_says "per game: a line names the file that serves" "prepare-probe: assets/spyro-1/sfx/spyroCharge.wav in the mod's folder is used in place of the generated assets/sfx/spyroCharge.wav"
+if ps_stamp "<mod>/shaders/probe_part.glsl"; then ok "per game: the shader"; else bad "per game: no build of the author's shader"; fi
+# A shipped track list that names a made file.
+rm -rf "${PSP:?}/assets" "${PSP:?}/shaders"
+mkdir -p "$PSP/assets/music"; echo '20 named.wav' > "$PSP/assets/music/manifest.txt"
+PS_FRAMES=300 ps_boot
+ps_says "a track the mod's list names is the made file" "wav override selected: track 20 -> $made/assets/music/named.wav\$"
+rm -rf "${PSP:?}/assets"
+# Reloads that come to another result: what only the old one had is served no more, also when the entry of the reload that
+# chose the new one failed.
+printf '[gen]\nassets = 2\n' > "$PSP/config.toml"; ps_boot; ps_want "a second result" runs=1 records=1
+next="$(sed -n 's/.*prepare-probe: prepared files: //p' "$PSL")"
+printf '[gen]\nassets = 1\n' > "$PSP/config.toml"
+ps_found OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.refuse=1,40:prepare-probe:gen.assets=2,60:prepare-probe:gen.refuse=0
+if [ "$(grep -c 'prepare-probe: reload entry failed' "$PSL")" = 2 ]; then ok "two reloads fail at the entry"
+else bad "$(grep -c 'prepare-probe: reload entry failed' "$PSL") reloads failed at the entry, want 2"; fi
+ps_says "the third goes live" 'hot reload: prepare-probe live'
+ps_says "the reload takes it" "asset root registered: $next/assets \(prepare-probe\)"
+if [ "$(cut -f1,5 "$PS/served.tsv" | grep '^title_ui' | cut -f2 | sort -u | tail -1)" ] &&
+   ! cut -f1,5 "$PS/served.tsv" | grep -q "^title_ui.*$made/"; then ok "the texture comes from the new one"
+else bad "textures of the last boot: $(cut -f1,5 "$PS/served.tsv" | sort -u | tr '\n\t' '; ')"; fi
+ps_silent "a sound only the old one had is not served" 'spyroCharge.wav replaces'
+
+say "prepare step: savestates and the files of a result"
+ps_mods state
+sed -i 's/^sim_mutative = false/sim_mutative = true/' "$PSP/mod.toml"
+printf '[gen]\nassets = 3\n' > "$PSP/config.toml"
+mkdir -p "$PSP/assets/wad" "$PSP/assets/music"
+echo x > "$PSP/assets/wad/level11.data.bin"; echo '# no tracks' > "$PSP/assets/music/manifest.txt"
+PS_FRAMES=900 ps_boot; ps_want "the result" runs=1 records=1
+ps_says "the mod's own track list stands alone" 'wav override selected: track 20 -> .*/assets/music/track_20.wav$'
+PS_ARGS=(--state-save-on-frame 700 --state-save-output "$PSR/made.state"); PS_FRAMES=760 ps_boot
+[ -s "$PSR/made.state" ] || bad "no state was written"
+PS_ARGS=(--state-load-on-frame 700 --state-load-input "$PSR/made.state")
+sed -i 's/^version = 1 *$/version = 2/' "$PSP/mod.toml"
+PS_FRAMES=900 ps_boot; ps_want "other inputs" runs=1 records=1
+ps_says "with the same files the state loads" 'savestate: loaded'
+ps_silent "and is not refused" 'MODSET MISMATCH'
+rm "${PSP:?}/assets/wad/level11.data.bin"
+PS_FRAMES=900 ps_boot; ps_want "a level file of the mod's folder removed" runs=0 hits=1
+ps_says "the made one takes its place, and the state is refused" 'MODSET MISMATCH \(generated files differ\).*load refused'
+ps_silent "and not loaded" 'savestate: loaded'
+echo x > "$PSP/assets/wad/level11.data.bin"
+printf '[gen]\nassets = 3\nscale = 5\n' > "$PSP/config.toml"
+PS_FRAMES=900 ps_boot; ps_want "a setting that changes a file" runs=1 records=1
+ps_says "the state is refused, and why" 'MODSET MISMATCH \(generated files differ\).*load refused'
+ps_silent "nothing is loaded" 'savestate: loaded'
+PS_ARGS=()
+
 say "prepare step: a library of the mod"
 ps_mods library
 mkdir -p "$PSM/borrower/src" "$PSM/borrower/lib"
@@ -587,7 +733,7 @@ ps_boot; ps_says "a key that does not exist" 'mod\.toml: \[prepare\] has no key 
 ps_silent "disables the mod" 'probe: entered|probe: step runs'
 ps_mods uncovered
 sed -i 's|^files .*|files = ["data/*.txt"]|' "$PSP/mod.toml"
-ps_boot; ps_says "sources that no pattern covers" '`files` in \[prepare\] names no pattern for 2 compiled source\(s\) \(src/gen.c, src/main.c\)'
+ps_boot; ps_says "sources that no pattern covers" '`files` in \[prepare\] names no pattern for 3 compiled source\(s\) \(src/assets.c, src/gen.c, src/main.c\)'
 ps_want "is a warning" runs=1 records=1
 
 say "prepare step: the launcher"
@@ -693,11 +839,16 @@ ps_want "enabled without a result" runs=0 hits=0
 ps_says "it stays off and names the list it is not in" "prepare-probe: stays off: its files are prepared when the game starts; add it to $PSM/enabled.txt and restart the game\$"
 ps_silent "it does not enter, also through the mod that needs it" 'probe: entered'
 echo prepare-probe > "$PSM/enabled.txt"
+printf '[gen]\nassets = 2\n' > "$PSP/config.toml"
+printf '\n[[material]]\nfrag    = "shaders/probe.frag"\nchannel = "moby"\n' >> "$PSP/mod.toml"
 ps_boot; ps_want "the start with the mod on" runs=1 records=1
 echo bystander > "$PSM/enabled.txt"
-OPENPETE_MODS_TOGGLE=20:needs-probe:1 PS_FRAMES=200 ps_window none
+rm -r "${PSP:?}/.build/shaders"
+OPENPETE_MODS_TOGGLE=20:needs-probe:1 PS_FRAMES=600 ps_window none
 ps_want "enabled with a result, through the mod that needs it" runs=0
 ps_says "it enters with its files" 'probe: entered, dir /.* note=note-1'
+ps_says "and its shader" 'probe: shader yes$'
+ps_says "which the worker compiled" 'glslang runs after the first tick: 0 on the sim thread, [1-9][0-9]* on the prepare worker'
 # The user of a library is refused: the library enters as it does without a prepare step anywhere.
 mkdir -p "$PSM/orphan"
 printf '[mod]\nid = "orphan"\nversion = "1"\ndeps = ["prepare-probe", "not-there"]\n' > "$PSM/orphan/mod.toml"
@@ -707,16 +858,19 @@ ps_says "a mod whose library is missing is refused" '"orphan" requires "not-ther
 ps_says "its other library enters" 'probe: entered, dir /'
 rm -r "${PSM:?}/orphan"
 # The settings the entry reads are those of the files, also when config.toml changed since the start.
-printf '[gen]\nscale = 3\n' > "$PSP/config.toml"
+# The step has made level data, which the game reads: the enable does not wait for a compile beside the game.
+printf '[gen]\nscale = 3\nassets = 1\n' > "$PSP/config.toml"
 echo prepare-probe > "$PSM/enabled.txt"; ps_boot; echo bystander > "$PSM/enabled.txt"
 rm -f "${PSP:?}/config.toml"
 rm -f "${PSL:?}"
 ( until grep -q 'loaded prepare-probe .*entry deferred' "$PSL" 2> /dev/null; do sleep 0.1; done
-  printf '[gen]\nscale = 3\n' > "$PSP/config.toml" ) & watch2=$!
+  printf '[gen]\nscale = 3\nassets = 1\n' > "$PSP/config.toml" ) & watch2=$!
 OPENPETE_MODS_TOGGLE=300:prepare-probe:1 PS_FRAMES=900 ps_window none
 kill "$watch2" 2> /dev/null
 ps_says "a setting edited while the mod was off: its files" 'probe: entered, dir .* scale=3 '
 ps_says "and the same setting at entry" 'probe: scale at entry 3'
+ps_says "with a shader" 'probe: shader yes$'
+ps_silent "it enters on the tick of the enable" 'waits for its shader compile'
 sed -i 's/^\[prepare\]/[prepare]\nrequired = false/' "$PSP/mod.toml"
 printf '[gen]\nfail = 1\n' > "$PSP/config.toml"
 echo prepare-probe > "$PSM/enabled.txt"; ps_boot; echo bystander > "$PSM/enabled.txt"

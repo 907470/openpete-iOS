@@ -23,6 +23,9 @@
 #include "openpete.h" /* openpete_options_t */
 #include "openpete_thread_roles.h"   /* OP_REQUIRES */
 
+struct openpete_mod_files;      /* core/mods/mod_files.h */
+struct openpete_mod_asset_dirs; /* core/mods/mod_files.h */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -756,6 +759,13 @@ int openpete_mods_snap_bus_links(const openpete_mods_snap_t* s, const char* mod_
 int openpete_mods_snap_svc_links(const openpete_mods_snap_t* s, const char* mod_id,
                                  openpete_mods_svc_link_t* out, int cap);
 
+/** @brief Name the prepared files loaded mod @p i runs with.
+ * @param i Index below openpete_mods_count.
+ * @param key Receives the key of their inputs, "" for none.
+ * @param digest Receives the hash of the files, "" for none.
+ * @param overridden Receives how many of them the mod's own folder overrides. */
+void openpete_mods_prepared(int i, const char** key, const char** digest, int* overridden);
+
 /** @brief Return loaded mod i's directory and the compiled object it was loaded from, for a bug report's copy.
  *
  * @param i Index into the loaded mod table.
@@ -973,7 +983,8 @@ int openpete_mods_hc_set_by(const struct knob_desc* k, char* mod, size_t mcap, c
  *
  * Runs after everything a tick boundary changed, in the drain of a paused
  * game, and at the end of openpete_mods_init, ahead of the first pipelines.
- * Returns at once when nothing that a table depends on was touched. */
+ * Counts a tick for the marks (mod_filter_mark.h) unless the game is paused,
+ * and does no more when nothing that a table depends on was touched. */
 void openpete_mods_filters_boundary(void);
 /** @brief Run the exit pass: every mod's shutdown hook in reverse load order, then close the mod api.
  *
@@ -991,7 +1002,7 @@ void openpete_mods_filters_boundary(void);
  * @param progress Called after each mod; NULL for none. The host passes
  *        its teardown heartbeat, which bounds each hook by the pump's
  *        teardown grace. */
-void openpete_mods_shutdown(void (*progress)(void));
+void openpete_mods_shutdown(void (*progress)(void)) OP_REQUIRES(sim);
 /** @brief Report whether openpete_mods_shutdown has closed the mod api.
  *
  * Callable from any thread.
@@ -1288,7 +1299,12 @@ const char* openpete_mods_modset_order_tag(void);
 typedef struct {
     const char* id;
     const char* version;
+    int         level_data_only; /* 1: a member for its level data files alone, not for its code or its manifest */
+    const char* files;   /* the digest of the files its prepare step made, or NULL */
 } openpete_modset_member_t;
+
+/* Room for the ending openpete_modset_format_files writes. */
+#define OPENPETE_MODSET_FILES_CAP 18
 
 /** Kinds of override-order event. */
 typedef enum {
@@ -1342,6 +1358,15 @@ size_t openpete_modset_format_order(char* out, size_t cap,
                                     const openpete_modset_member_t* m, int n,
                                     uint64_t order_hash);
 
+/** @brief Format the ending an ordered tag takes when members run with made files: `~` and 16 hex digits over each such member's id and digest.
+ *
+ * It stands behind the order hash, outside the part that names the mods, so
+ * a card, which carries the set form, never depends on it.
+ * @param out Receives it, "" when no member has a digest.
+ * @param m The members.
+ * @param n Their count. */
+void openpete_modset_format_files(char out[OPENPETE_MODSET_FILES_CAP], const openpete_modset_member_t* m, int n);
+
 /** @brief Hash an order-event sequence with FNV-1a 64 over each event's kind, id length, chain, overlay and id.
  *
  * @param ev The events, in session order.
@@ -1355,14 +1380,16 @@ typedef enum {
     OPENPETE_MODSET_MATCH = 0,     /* ordered tag, equal */
     OPENPETE_MODSET_SET_MATCH,     /* set-form tag, equal to the running set */
     OPENPETE_MODSET_SET_DIFFERS,   /* the mods or versions differ */
-    OPENPETE_MODSET_ORDER_DIFFERS  /* ordered tag: same mods, another order */
+    OPENPETE_MODSET_ORDER_DIFFERS, /* ordered tag: same mods, another order */
+    OPENPETE_MODSET_FILES_DIFFER   /* ordered tag: same mods and order, other made files */
 } openpete_modset_verdict_t;
 
 /** @brief Judge a stored modset tag against the running modset's two tags.
  *
  * An ordered-form tag (OPENPETE_MODSET_ORDER_PREFIX) matches only an equal
  * running ordered tag; on a mismatch its set part, between the prefix and
- * the hash, decides whether the set or only the order differs. Any other tag, including
+ * the hash, decides whether the set differs, then the hash whether the order
+ * does; what is left is the ending of openpete_modset_format_files. Any other tag, including
  * the empty vanilla tag, is a set-form tag and is compared with the
  * running set tag.
  * @param saved The stored tag; NULL reads as "".
@@ -1372,6 +1399,33 @@ typedef enum {
 openpete_modset_verdict_t openpete_modset_compare(const char* saved,
                                                   const char* now_order,
                                                   const char* now_set);
+
+/** @brief Judge a stored modset tag against running members, leaving aside those a tag may lack.
+ *
+ * A tag may lack a member that is one for its level data files alone
+ * (level_data_only): the v0.5 versions wrote no such mod into a tag, and a
+ * savestate of theirs loads. The tag is compared with the members it names
+ * and those it may not lack; the order events of the others are left out of
+ * the order hash too. A tag that names such a member is compared with it,
+ * so a state made with the mod does not load without it.
+ * @param saved The stored tag; NULL reads as "".
+ * @param m The running members, in load order.
+ * @param n Their count.
+ * @param ev Their order events, in session order.
+ * @param ne The events' count.
+ * @param left_out Receives the ids of the members left aside, joined by ", "
+ *        and truncated to @p cap; "" for none.
+ * @param cap Size of @p left_out, at least 1.
+ * @return The verdict; OPENPETE_MODSET_SET_DIFFERS when memory runs out. */
+openpete_modset_verdict_t openpete_modset_judge(const char* saved, const openpete_modset_member_t* m, int n,
+                                                const openpete_modset_event_t* ev, int ne, char* left_out, size_t cap);
+
+/** @brief Judge a stored modset tag against the running modset through openpete_modset_judge.
+ * @param saved The stored tag; NULL reads as "".
+ * @param left_out Receives the ids of the running mods the tag lacks and may lack, "" for none.
+ * @param cap Size of @p left_out, at least 1.
+ * @return The verdict. */
+openpete_modset_verdict_t openpete_mods_modset_judge(const char* saved, char* left_out, size_t cap);
 
 /* ── Draw service (core/mods/mod_draw.c) ───────────────────────────── */
 
@@ -1531,6 +1585,10 @@ typedef struct {
     /* Read a level's raw Data WAD entry host-side from the user's disc.
      * buf=NULL probes length. Returns byte length or -1. */
     int (*read_level_data)(int level_id, void* buf, uint32_t cap);
+    /* Name the i-th file below a mod's asset directory that is served as
+     * level data, `/` between names; a mod with such a file changes what
+     * guest RAM holds. 0 ok, -1 past the last. NULL: the game reads none. */
+    int (*level_file)(int i, char* out, size_t cap);
     /* Show `name` as level_id's in-game title (guest name table:
      * inventory, entry title card, portal name arc). NULL restores the
      * stock name. 0 ok. */
@@ -1871,6 +1929,10 @@ const char* openpete_mods_id_of(openpete_mod_t* self);
  * @param self The mod handle; NULL returns NULL.
  * @return The directory, owned by the loader. */
 const char* openpete_mods_dir_of(openpete_mod_t* self);
+/** @brief Return a mod's directories, for the lookup of its files (core/mods/mod_files.h).
+ * @param self The mod, or NULL, which gives no directory.
+ * @param out Receives the directories; the texts are the mod's and stay until its next reload. */
+void openpete_mods_files_of(openpete_mod_t* self, struct openpete_mod_files* out);
 /** @brief Return the staged SDK directory, <exe>/sdk.
  *
  * @return The directory; empty until openpete_mods_init discovers a mod. */
@@ -1906,11 +1968,11 @@ int openpete_mods_shader_register(openpete_mod_t* self, const char* path);
  * second glslang run. A source that does not read (a prebuilt) is left to
  * the entry.
  * @param id The owning mod's id, for log lines.
- * @param mod_dir The mod's directory.
+ * @param at The mod's directories.
  * @param path Shader source path relative to the mod directory.
  * @param pin The owning mod's api pin (openpete_mods_api_pin_of).
  * @return 0, or -1 when a module failed to build or the path is refused. */
-int openpete_mods_shader_prepare(const char* id, const char* mod_dir, const char* path, int pin);
+int openpete_mods_shader_prepare(const char* id, const struct openpete_mod_files* at, const char* path, int pin);
 /** @brief Drop the prepare worker's remembered compile failures and unused parked shaders under a mod directory, after the entry they served.
  *
  * @param mod_dir The mod's directory. */
@@ -2200,12 +2262,15 @@ typedef struct openpete_mod_cdata {
 #define OPENPETE_MOD_FORM_BUILDING  1
 #define OPENPETE_MOD_FORM_READY     2
 #define OPENPETE_MOD_FORM_NO_MEMORY 3   /* memory ran out: it can be claimed again */
+#define OPENPETE_MOD_FORM_HELD      4   /* the material and the filter stopped an earlier run together: without modules until the player lets
+                                         * the filter's mod draw what is held of it, and then it can be claimed again */
 /* What became of one profile. */
 enum {
     OPENPETE_FORM_WAITS = 0,        /* not built                                                   */
     OPENPETE_FORM_MADE,             /* there is a module                                           */
     OPENPETE_FORM_PLAIN,            /* there is nothing to make: the profile has no module, or none with this filter */
     OPENPETE_FORM_FILTER_REFUSED,   /* a stage of the engine fails with the filter in it: no face can have it */
+    OPENPETE_FORM_HELD,             /* the two are held apart for now (OPENPETE_MOD_FORM_HELD)     */
     OPENPETE_FORM_PAIR_REFUSED,     /* this material fails with this filter; either draws without the other */
     OPENPETE_FORM_NO_MEMORY         /* says nothing about either                                   */
 };
@@ -2231,7 +2296,7 @@ struct openpete_mod_twin* openpete_mods_stage_twin(const char* frag_spv);
 /** @brief Return a record's build state; NULL (a stage without forms) is ready.
  *
  * @param f The record, or NULL.
- * @return OPENPETE_MOD_FORM_NONE, _BUILDING, _READY or _NO_MEMORY. */
+ * @return OPENPETE_MOD_FORM_*; _NONE for one that was held and is let go. */
 int  openpete_mods_form_state(const struct openpete_mod_form* f);
 /** @brief Claim a record's build: true for the one caller that is to run or queue openpete_mods_form_build.
  *
@@ -2245,6 +2310,15 @@ int  openpete_mods_form_claim(struct openpete_mod_form* f);
  * Any thread.
  * @param f The record. */
 void openpete_mods_form_build(struct openpete_mod_form* f);
+/** @brief Tell that the driver has answered every pipeline with a record's modules that was out, made or refused, so that the mark against a filter and a material that stop the game together counts its presents and ticks; the display owner, or whoever frees the record.
+ *
+ * @param f The record, or NULL. */
+void openpete_mods_form_shown(struct openpete_mod_form* f);
+/** @brief Tell that the graphics driver refused a pipeline with a module of a record, which is logged once with both mods' names; display owner only.
+ *
+ * @param f The record, or NULL.
+ * @param profile OPENPETE_MOD_TWIN_*. */
+void openpete_mods_form_refused(struct openpete_mod_form* f, int profile);
 /** @brief Return what became of one profile of a record, and so whose failure one is.
  *
  * @param f The record, or NULL.
@@ -2781,6 +2855,7 @@ typedef struct {
     uint64_t        frag_hash;   /* FNV-1a 64 of its bytes (rhi_pc_bytes_hash), 0 = not known */
     void**          pipeline_slot; /* cached rhi_pipeline* for this variant */
     openpete_mod_cdata_t frag_cdata; /* the terrain module's moved tables     */
+    struct openpete_mod_twin* twin;  /* the head of the module's forms (openpete_mods_twin_form), or NULL for one without */
     const char*     owner;
     int             uniform_slot;  /* material-UBO block (0 = no params)    */
     unsigned        generation;    /* the material's slot generation        */
@@ -3258,7 +3333,7 @@ unsigned openpete_mods_texture_generation(void);
  * the texture with the same PSX-reserved mode-3 Tiledef encoding as
  * openpete_mods_texture_register(). Generators derive the pixels from the
  * user's disc into this directory, so no game-derived data ships. Called by
- * openpete_mods_register_asset_root() when a root registers.
+ * openpete_mods_register_asset_roots() when a root registers.
  * @param dir Asset root directory (a mod's assets/).
  * @param owner Owning mod id; stored by pointer, so it must live for the
  *              process (the loader's id).
@@ -3267,37 +3342,56 @@ int openpete_mods_texture_scan_root(const char* dir, const char* owner);
 
 /* ── Engine services (core/mods/mod_services.c) ────────────────────── */
 
-/** @brief Append a mod's assets directory to the asset-overlay root table.
+/** @brief Append a mod's asset directories to the asset-overlay root table, the one that wins last.
  *
- * The loader registers one root per entered mod with an assets/ dir, in
- * enabled order, which is priority order: a later root wins. Consumers
- * (texture pack, music override) layer the roots over their base
- * directories. The table is append-only and never filtered by live-toggle
- * state, so indices stay stable; each consumer skips a root while
- * openpete_mods_is_enabled(owner) is false. Registration also scans the
- * root's textures/own/ with openpete_mods_texture_scan_root.
- * @param dir Root directory, copied.
+ * The loader registers each entered mod's set (openpete_mod_files_asset_dirs)
+ * in enabled order, which is priority order: a later root wins, between mods
+ * and inside one. The consumers (texture pack, sound pack, music, the level
+ * segments) layer the roots over their base directories. The table is
+ * append-only, so indices stay stable; a consumer serves nothing from a root
+ * for which openpete_mods_asset_root_serves is 0. Registration also scans
+ * each root's textures/own/ with openpete_mods_texture_scan_root.
+ * @param dirs The directories, copied.
  * @param owner Owning mod id, stored by pointer; it must live for the
  *        process (the loader's id).
- * @return 0, or -1 when @p dir is NULL or empty or the table allocation
- *         fails. */
-int         openpete_mods_register_asset_root(const char* dir,
-                                              const char* owner);
-/** @brief Return the number of registered asset roots.
+ * @return 0, or -1 when the table cannot grow. */
+int         openpete_mods_register_asset_roots(const struct openpete_mod_asset_dirs* dirs, const char* owner);
+/** @brief Retire a mod's roots below an index: each keeps its index and serves nothing from here on.
+ *
+ * The caller appends the roots that take their place first, and steps the
+ * toggle epoch afterwards, which drops what a consumer remembered of the
+ * retired ones.
+ * @param owner The mod's id.
+ * @param before The first index left alone. */
+void        openpete_mods_retire_asset_roots(const char* owner, int before);
+/** @brief Return the number of asset roots, retired ones included.
  *
  * The count only grows, so a consumer detects a late-registered root by
- * comparing it with the count it last scanned.
+ * comparing it with the count it last scanned. Any thread: each root below
+ * the count is whole.
  * @return The root count. */
 int         openpete_mods_asset_root_count(void);
+/** @brief Report whether an asset root serves now: it is not retired and its mod is enabled.
+ *
+ * Every consumer asks this at the moment it serves. Any thread.
+ * @param i Root index.
+ * @return 1 when it does, else 0. */
+int         openpete_mods_asset_root_serves(int i);
+/** @brief Find the file an asset path names among the roots of one mod, its own folder's before a made one.
+ * @param root Any root of the mod.
+ * @param rel The path below a root.
+ * @param out Receives the file's path when there is one.
+ * @param cap Size of @p out.
+ * @return The index of the root that has it, or -1. */
+int         openpete_mods_asset_find(int root, const char* rel, char* out, size_t cap);
 /** @brief Return the directory of asset root @p i and its owner.
  *
- * Indices run in registration order, lowest priority first. The returned
- * path stays valid until the next root registers, which may move the
- * table, so a caller copies it before then.
+ * Indices run in registration order, lowest priority first.
  * @param i Root index.
  * @param owner Receives the owning mod id, a string that lives for the
  *        process; may be NULL.
- * @return The directory, or NULL when @p i is out of range. */
+ * @return The directory, valid for the process, or NULL when @p i is out of
+ *         range or the root is retired. */
 const char* openpete_mods_asset_root(int i, const char** owner);
 
 /** @brief Return the compile-on-boot build key of a loaded mod.

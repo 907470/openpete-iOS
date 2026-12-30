@@ -10,6 +10,7 @@
 #ifndef OPENPETE_MOD_FILTER_STATE_H
 #define OPENPETE_MOD_FILTER_STATE_H
 
+#include "mod_files.h"
 #include "mod_filter_pick.h"
 
 #ifdef __cplusplus
@@ -50,8 +51,8 @@ void openpete_mods_filters_read(openpete_mod_filter_own_t* own, const struct tom
  * met the same files before.
  * @param own The mod's part.
  * @param id The mod's id.
- * @param dir The mod's folder. */
-void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, const char* dir);
+ * @param at The mod's directories. */
+void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, const openpete_mod_files_t* at);
 
 /** @brief Take a mod out of the choices with its registrations: its table goes, and what its C code set.
  *
@@ -107,6 +108,7 @@ typedef struct {
     const char*                 id;
     int                         enabled;
     openpete_mod_filter_own_t*  own;
+    const char*                 dir;
 } openpete_mod_filter_mod_t;
 
 /* What the sync asks the loader. */

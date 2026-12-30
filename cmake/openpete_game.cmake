@@ -133,7 +133,8 @@ function(openpete_game_common_settings TGT)
     target_include_directories(${TGT} PRIVATE
         ${CMAKE_SOURCE_DIR}/games/common
         ${CMAKE_SOURCE_DIR}/games
-        ${CMAKE_BINARY_DIR}/games)
+        ${CMAKE_BINARY_DIR}/games
+        ${CMAKE_SOURCE_DIR}/third_party/xxhash)
     target_link_libraries(${TGT} PRIVATE openpete_core)
     target_compile_options(${TGT} PRIVATE -fno-strict-aliasing)
     set_target_properties(${TGT} PROPERTIES

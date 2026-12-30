@@ -101,22 +101,20 @@ static int manifest_line(const char* line, int* idx, char* rel, size_t cap)
     return sscanf(line, "%d %1023s", idx, rel) == 2;
 }
 
-/** @brief Read `<dir>/music/manifest.txt` and report whether any line maps `track`.
+/** @brief Read a mod's track list and report whether any line maps `track`.
  *
  * The file is read on every call, not cached, because the set of mod roots
  * changes with the enabled mods; probe_mod_roots calls it once per enabled
  * mod root on every track start that reaches it. Each line parses into a local
  * buffer that is copied to `rel` only when its index is `track`, so the
  * last matching line wins and `rel` is untouched on a miss.
- * @param dir Mod asset root, without the `music/` suffix.
+ * @param path The list.
  * @param track Music table index.
  * @param rel Receives the relative path of the last line mapping `track`.
  * @param cap Capacity of `rel`; below 1024 no line parses.
  * @return 1 when a line maps `track`, else 0 (also when the file is absent). */
-static int manifest_lookup(const char* dir, int track, char* rel, size_t cap)
+static int manifest_lookup(const char* path, int track, char* rel, size_t cap)
 {
-    char path[1100];
-    snprintf(path, sizeof path, "%s/music/manifest.txt", dir);
     FILE* f = fopen(path, "r");
     if (!f) return 0;
     char line[1100];
@@ -207,8 +205,11 @@ void music_override_init(void)
 /** @brief Probe the enabled mods' asset roots for a track's file, the later-enabled mod first.
  *
  * Each root is probed by its music/manifest.txt entry, then by
- * music/track_NN.wav, so a mod can ship either. A disabled mod's root is
- * skipped, so a toggle lands at the next track start.
+ * music/track_NN.wav, so a mod can ship either. Of one mod's roots only the
+ * first with a list is asked for entries, since the list is one file as any
+ * other. The entry's file may lie in another root of the same mod, as when a
+ * shipped manifest names a file the mod's prepare step made. A root that does not serve is skipped, so a toggle
+ * lands at the next track start.
  * @param track Music table index.
  * @param path Receives the file path of the first hit.
  * @param cap Capacity of @p path.
@@ -216,15 +217,13 @@ void music_override_init(void)
 static int probe_mod_roots(int track, char* path, size_t cap)
 {
     for (int r = openpete_mods_asset_root_count() - 1; r >= 0; r--) {
-        const char* owner = NULL;
-        const char* root = openpete_mods_asset_root(r, &owner);
-        if (!root) continue;
-        if (owner && *owner && !openpete_mods_is_enabled(owner)) continue;
-        char rel[1024];
-        if (manifest_lookup(root, track, rel, sizeof rel)) {
-            snprintf(path, cap, "%s/music/%s", root, rel);
-            FILE* mf = fopen(path, "rb");
-            if (mf) { fclose(mf); return 1; }
+        const char* root = openpete_mods_asset_root(r, NULL);
+        if (!root || !openpete_mods_asset_root_serves(r)) continue;
+        char rel[1024], named[sizeof rel + sizeof "music/"], list[OPENPETE_PATH_MAX];
+        if (openpete_mods_asset_find(r, "music/manifest.txt", list, sizeof list) == r &&
+            manifest_lookup(list, track, rel, sizeof rel)) {
+            snprintf(named, sizeof named, "music/%s", rel);
+            if (openpete_mods_asset_find(r, named, path, cap) >= 0) return 1;
         }
         snprintf(path, cap, "%s/music/track_%02d.wav", root, track);
         FILE* mf = fopen(path, "rb");
@@ -485,7 +484,7 @@ int music_override_try_start(int track_index, int start_sector, double at_sec)
     if (track_index < 0 || track_index >= MO_MAX_TRACKS) return 0;
 
     const Uint64 t0 = SDL_GetTicksNS();
-    char path[sizeof(s.dir[0]) + 1040];
+    char path[OPENPETE_PATH_MAX + 1040];
     if (!resolve_track(track_index, path, sizeof path)) return 0;
     OPL_INFO_F("music", "wav override selected: track %02d -> %s", track_index, path);
 

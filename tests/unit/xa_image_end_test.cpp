@@ -96,6 +96,10 @@ int PsyX_SPUAL_CDInputPush(const short* pcm, int frames, int channels) {
  *
  * @return The frames pushed since the last clear. */
 int PsyX_SPUAL_CDInputPending(void) { return (int)s_pending; }
+/** @brief CD input stub: room for any push.
+ *
+ * @return A size no push reaches. */
+int PsyX_SPUAL_CDInputSpace(void) { return 1 << 16; }
 /** @brief CD input stub: drops the pending frames. */
 void PsyX_SPUAL_CDInputClear(void) { s_pending = 0; }
 /** @brief CD input stub.

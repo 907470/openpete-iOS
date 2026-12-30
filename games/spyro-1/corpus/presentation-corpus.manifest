@@ -136,6 +136,17 @@ portal-cyclorama-cull                    | 1700  | 100  |        | 2000,2156
 portal-ground-disocclusion               | 1700  | 100  |        | 2440,2444
 roll-animation                           | 1700  | 100  |        | 1674
 rotation                                 | 1700  | 100  |        | 2140
+# @raqueue: --runahead 3 while the camera turns, which stays on the committed
+# tick. The intermediate leg drew the committed tick's mobys: Sparx is gone at
+# 1609, his glow alone is left. 1627 holds the mobys at the left and right edge
+# that the led tick's cull has dropped and the shown camera still sees. Blessed
+# pre-fix.
+rotation@raqueue                         | 1609  | 500  |        | 1609,1627 | --aspect 4:3 --runahead 3
+# @rawide: the same at 16:9, where the reveal walk draws what the queue lacks.
+# Sparx is gone at 1609. 1627 holds the mobys inside the 4:3 part that the led
+# tick's cull has dropped, which the reveal walk owes. Blessed pre-fix, where
+# 1609 is wrong and 1627 right.
+rotation@rawide                          | 1609  | 500  |        | 1609,1627 | --aspect 16:9 --runahead 3
 specular-flame                           | 1700  | 100  |        | 2620
 spyro-dragon-pedastal-depth              | 1700  | 100  |        | 3635
 spyro-shadow-wall-disocclusion           | 1700  | 100  |        | 2700,3450
@@ -275,3 +286,7 @@ gnastys-loot-liquid-shadow|1759|2||1759,1760|--skip-to-level gnastys_loot --play
 # water averages with what lies behind it. The reference draws the flame over the
 # water. 1551 is a tick, 1500 and 1552 are intermediate legs.
 crystal-flight-flame|1499|200||1500,1551,1552
+# @high: the row under --shadow-quality high. peace-keepers-terrain-culling: the
+# player's ellipse down a hill whose drawn ground lies below the ground the game
+# finds under him.
+peace-keepers-terrain-culling@high|2561|200||2561|--shadow-quality high

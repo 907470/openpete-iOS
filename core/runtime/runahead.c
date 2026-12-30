@@ -22,6 +22,7 @@
 #include "game_extras.h"
 #include "../rhi/rhi_gpu_audit.h"
 #include "openpete_fnv1a64.h"
+#include "openpete_state_hash.h"
 #include "openpete_discontinuity.h"
 #include "openpete_game_runtime.h"
 #include "openpete_host_trace.h"
@@ -44,6 +45,9 @@
  * any public include path. A speculation runs the SPU speculatively; its
  * frames are committed on adoption or dropped on rollback. */
 extern void PsyX_SPUAL_Speculate(int on, int commit);
+/* Declared in PsyCross's private src/audio/PsyX_XA.h: the music decoder's
+ * half of the same bracket, closed after the SPU's. */
+extern void PsyX_XA_Speculate(int on, int commit);
 
 int ra_pc_on(void) {
     static int v = -1;
@@ -237,9 +241,6 @@ static int ra_wait_moved(const openpete_park_site_t* site) OP_REQUIRES(sim) {
     return openpete_yield_final && !openpete_park_site_matches(site) &&
            (s_ra_wait.repeat || !s_ra_wait.known);
 }
-
-/* Implemented in core/runtime/run.c. */
-extern uint64_t gameplay_hash_compute_ex(uint64_t* out_per_region);
 
 /* The gameplay hash rows of the states a speculation ran from, kept until
  * it ends: a speculation that stays the timeline (adopted, or its rollback
@@ -645,6 +646,7 @@ static int ra_speculate(int* left) OP_REQUIRES(sim)
     unsigned ra_prims = openpete_primitives_drawn;
     const host_input_ovr_t ra_ovr = host_input_ovr_save();
     PsyX_SPUAL_Speculate(1, 0);
+    PsyX_XA_Speculate(1, 0);
     ra_rows_reset();
     const ra_wait_t ra_wait = s_ra_wait;
     openpete_speculative = 1;
@@ -666,6 +668,7 @@ static int ra_speculate(int* left) OP_REQUIRES(sim)
      * are fed. A rolled-back one is rendered again by the
      * committed ticks. */
     PsyX_SPUAL_Speculate(0, ra_adopted);
+    PsyX_XA_Speculate(0, ra_adopted);
     if (!ra_adopted) {
         openpete_present_pending  = ra_pp;
         openpete_primitives_drawn = ra_prims;

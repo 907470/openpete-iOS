@@ -102,7 +102,8 @@ listed later in `enabled.txt` wins. Each collision is logged as
 
 Sources are rescanned at every level load: edit, then re-enter the level.
 `OPENPETE_SFXPACK_LOG=1` logs every sample keyed that no file covers
-(hash, address, base pitch, size). `--sfxpack-dir DIR` points the base
+(hash, address, base pitch, size), and each file the first time it plays
+in place of a sample. `--sfxpack-dir DIR` points the base
 pack at a directory outside any mod; mod roots always join it.
 
 The `[sfxpack]` line at exit counts `keyed`, `resolved`, `replaced`, and

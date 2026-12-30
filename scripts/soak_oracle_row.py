@@ -46,7 +46,7 @@ divergence at or past the cut is reported and does not fail the session.
 Verdict (the pass criterion): PASS when the booted card's level byte is the
 session's level, at least --min-resident records below the cut and the
 first hard divergence are resident in the level (the level word equal to
-the level and the load stage resident), no hard divergence and no GTE hash
+the level and the load stage resident; ACROSS_LEVELS below), no hard divergence and no GTE hash
 mismatch falls below the cut, the card openpete left equals the
 reference's, the verify run consumed every record or stopped at a hard
 divergence past the cut, and the capture's final pass mispredicted no lead.
@@ -55,6 +55,12 @@ records, VBLANKs delivered, libspu calls, SPU register accesses, consume
 groups closed, off-centre stick rows). FAIL otherwise. A run stopped by a
 hard divergence below the cut reports the resident records it compared and
 is not held to the minimum.
+
+The sessions of ACROSS_LEVELS leave their level for good and enter functions
+no other session enters. For them alone the minimum counts the records
+resident in any level; the session's own level must have as many of them as
+the table says, and the row names each level with its records (levels=LEVEL:RECORDS,...). Every
+other demand holds for them as for any session.
 
 KNOWN in place of PASS when the session has a list of its own in
 games/<game>/manifest/tolerated/soak/: the gate has then found the run to
@@ -212,6 +218,43 @@ def level_rows(text, consumed, log):
     return rows, None if whole else f"level.rows holds {len(lines)} rows that are not one for each of {consumed} records in order"
 
 
+# The sessions whose minimum counts every level they pass through, each with the
+# records it must still have in its own: what its recording holds before it
+# leaves, rounded down to fifty.
+ACROSS_LEVELS = {
+    ("spyro-2", "dragon_shores", 3): 650, ("spyro-2", "metro_speedway", 1): 650, ("spyro-2", "ocean_speedway", 0): 800,
+    ("spyro-3", "bamboo_terrace", 2): 550, ("spyro-3", "desert_ruins", 1): 250, ("spyro-3", "desert_ruins", 2): 900,
+}
+
+
+def residence(rows, end, level):
+    """What the level rows below record `end` say: a dict of the records resident in each level, in the
+    order entered, and of the session's own level those live, those with its word, and the first resident."""
+    levels, live, on_level, first = {}, 0, 0, None
+    for record, _, word, is_live, is_resident in rows:
+        if record >= end:
+            continue
+        if is_resident == 1:
+            levels[word] = levels.get(word, 0) + 1
+        if word == level:
+            on_level += 1
+            if is_resident == 1:
+                live += is_live == 1
+                first = record if first is None else first
+    return levels, live, on_level, first
+
+
+def too_few(levels, level, least, own_least):
+    """Why the resident records do not suffice, or None; OWN_LEAST is the session's in ACROSS_LEVELS, None for any other."""
+    own = levels.get(level, 0)
+    if own_least is None:
+        return None if own >= least else f"{own} resident records below the cut, fewer than {least}"
+    if own < own_least:
+        return f"{own} resident records of level {level}, the session's own, fewer than {own_least}"
+    total = sum(levels.values())
+    return None if total >= least else f"{total} resident records in all levels below the cut, fewer than {least}"
+
+
 def main():
     """Parses the arguments, derives the row and exits with the verdict's code."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -277,19 +320,15 @@ def main():
         why.append(f"card image: {card}")
     card_short = "identical" if card.startswith("identical") else card.split(" from ")[0]
 
-    resident, live, on_level, resident_from = 0, 0, 0, None
     end = min(limit, first_hard[0] if first_hard else limit)
     rows, wrong = level_rows(read(os.path.join(d, "check", "level.rows")), consumed, log)
     why += [wrong] if wrong else []
-    for record, _, word, is_live, is_resident in rows:
-        if record < end and word == a.level:
-            on_level += 1
-            if is_resident == 1:
-                resident += 1
-                live += is_live == 1
-                resident_from = record if resident_from is None else resident_from
-    if resident < a.min_resident and not (first_hard and first_hard[0] < limit):
-        why.append(f"{resident} resident records below the cut, fewer than {a.min_resident}")
+    across = ACROSS_LEVELS.get((a.game, a.level_name, int(a.seed)))
+    levels, live, on_level, resident_from = residence(rows, end, a.level)
+    resident = levels.get(a.level, 0)
+    short = too_few(levels, a.level, a.min_resident, across)
+    if short and not (first_hard and first_hard[0] < limit):
+        why.append(short)
 
     lead_misses = int(last(r"lead_misses=(\d+)", bk2, default="-1"))
     passes = last(r"passes=(\d+)", bk2, default="?")
@@ -322,7 +361,8 @@ def main():
           f"resident_from={resident_from if resident_from is not None else '-'} first_hard={fh} card={card_short} "
           f"lead_misses={lead_misses} passes={passes} "
           f"groups={closed}/{groups} vblpos={vblpos} spuq={spuq} spureg={spureg} gte_mism={gte_mism} "
-          f"off_centre={off} new_funcs={nf if nf is not None else '?'}")
+          f"off_centre={off} new_funcs={nf if nf is not None else '?'}"
+          + (f" levels={','.join(f'{n}:{c}' for n, c in levels.items())}" if across is not None else ""))
     for v in vac:
         print(f"[soak-oracle]   vacuous: {v if v.startswith('gate: ') else 'zero ' + v}")
     for w in why:

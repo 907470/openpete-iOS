@@ -93,15 +93,13 @@ def _dev_key(path):
     return "%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
 
 
-def lockers(path, mode=None):
-    """Pids holding a granted flock on `path` (/proc/locks; waiters `->` are
-    skipped); `mode` "READ" or "WRITE" filters."""
-    try:
-        key = _dev_key(path)
-        with open("/proc/locks") as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return []
+CONFIRM_S = 0.005       # between two readings of /proc/locks
+
+
+def _locks_now(key, mode):
+    """The pids of the granted flocks on the file of `key`, as /proc/locks lists them now."""
+    with open("/proc/locks") as f:
+        lines = f.read().splitlines()
     out = []
     for line in lines:
         w = line.split()
@@ -113,6 +111,26 @@ def lockers(path, mode=None):
             out.append(int(w[4]))
         except ValueError:
             pass
+    return out
+
+
+def lockers(path, mode=None):
+    """Pids holding a granted flock on `path` (/proc/locks; waiters `->` are
+    skipped); `mode` "READ" or "WRITE" filters.
+
+    A process that only asks whether the lock is free takes it for an instant,
+    and is no holder: a pid counts when three readings in a row have it."""
+    try:
+        key = _dev_key(path)
+        out = _locks_now(key, mode)
+        for _ in range(2):
+            if not out:
+                break
+            time.sleep(CONFIRM_S)
+            again = _locks_now(key, mode)
+            out = [p for p in out if p in again]
+    except OSError:
+        return []
     return out
 
 

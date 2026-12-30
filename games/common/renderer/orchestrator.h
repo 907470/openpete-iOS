@@ -172,16 +172,17 @@ int      spyro_native_canon_mobyreg_fresh(void);
 int      spyro_native_canon_shaded_fresh(void);
 
 extern int openpete_speculative;   /* openpete_fiber.h - runahead lookahead */
-/** @brief Whether a canonical latch may be written at the producer hook running now.
+/** @brief Whether the producer hook running now runs in a committed tick's render.
  *
  * Runahead speculates 2N VBLs past the committed tick and rolls the guest
  * state back afterwards, and the producer hooks fire during those VBLs as
- * well. A capture taken then holds a speculative tick's render scratch,
- * addressed off that tick's primitive-buffer end, and stamps the epoch the
- * next canonical present latches; the replay would stage one tick's bytes
- * over another tick's address and decode them as geometry. The committed
- * tick's fire is the canonical capture, so every speculative fire is
- * skipped.
+ * well. The present that follows shows the last speculated render, so a
+ * producer captures on every render and each capture replaces the epoch's
+ * earlier one. Exempt is a capture whose replay takes an address from guest
+ * memory at the present, such as the primitive buffer's end: the rollback has
+ * returned that address to the committed tick's, and a speculated tick's bytes
+ * staged there would decode as geometry. Such a producer captures only while
+ * this returns 1.
  * @return 1 outside a runahead lookahead, 0 during one. */
 static inline int spyro_native_canon_capture_open(void) {
     return !openpete_speculative;

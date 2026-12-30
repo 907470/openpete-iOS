@@ -70,7 +70,7 @@ static uint32_t s_q_behind = 0;       /* query rows of the record behind the pos
 static uint64_t s_wait_tick = 0;      /* exact return clock of the waited row last consumed */
 static uint64_t s_query_tick = 0;     /* exact clock of the query row last answered from */
 static void clock_open(const char* trace);
-static void clock_skip_to(uint32_t rec);
+static void clock_skip_to(uint32_t rec) OP_REQUIRES(sim);
 static uint32_t vblpos_spin_end(uint32_t issue_vbl, uint32_t done_vbl, uint32_t cap);
 
 int openpete_sched_active(void) { return s_active; }
@@ -364,6 +364,19 @@ static int      s_in_load = 0, s_in_load_known = 0;
 static uint32_t s_records_skipped = 0, s_windows_seen = 0, s_load_waits = 0;
 extern int psyq_game_load_window_active(uint32_t value) __attribute__((weak));
 
+/* The kernel's word of the slots' status bytes (_card_status), and the status of a transfer no card answered. */
+#define CARD_STATUS_ADDR "addr=0x80007568"
+#define CARD_STATUS_TIMEOUT 0x11u
+
+/** @brief Report whether a `.watch` sidecar follows the card driver's status word.
+ * @param buf The sidecar's text.
+ * @return 1 when its first line names that word. */
+static int watches_card_status(const char* buf) {
+    const char* end = strchr(buf, '\n');
+    const char* at = strstr(buf, CARD_STATUS_ADDR);
+    return at && end && at < end;
+}
+
 /** @brief Load the `.watch` sidecar into s_win, the record ranges during which the loader was active.
  *
  * Each row is a store to the watched word. The store's new value is
@@ -377,7 +390,7 @@ extern int psyq_game_load_window_active(uint32_t value) __attribute__((weak));
 static int load_watch(const char* trace) {
     char* buf = read_sidecar(trace, ".watch", "psxtrace-watch");
     if (!buf) return 0;
-    if (!psyq_game_load_window_active) { free(buf); return 0; }
+    if (!psyq_game_load_window_active || watches_card_status(buf)) { free(buf); return 0; }
     uint32_t cap = 0;
     s_win = openpete_rows_reserve(NULL, &cap, 1u, sizeof(*s_win), 64u);
     if (!s_win) return sidecar_oom(buf, NULL, ".watch", 0);
@@ -419,6 +432,11 @@ typedef struct { uint8_t* bits; uint32_t n, first, served, skipped; } vbl_set_t;
  * about 312 hours at 59.826 Hz and an 8 MiB bitmap. */
 #define SCHED_VBL_MAX (1u << 26)
 static vbl_set_t s_sio0, s_padcmd;
+/* The vblanks the card driver gave a transfer up on, where the recording
+ * watched its status word, the vblank after the last store it saw, and how
+ * many there are. */
+typedef struct { vbl_set_t at; uint32_t end, n; } card_aborts_t;
+static card_aborts_t s_aborts OP_GUARDED_BY(sim) = {{NULL, 0, 0, 0, 0}, 0, 0};
 
 /** @brief Add reference VBLANK vbl to the bitmap set, growing it by doubling from 4096 bits.
  *
@@ -517,6 +535,30 @@ static int load_sio0(const char* trace) {
     free(buf);
     if (max + 1u < s_sio0.n) s_sio0.n = max + 1u;
     return s_sio0.n != 0;
+}
+
+/** @brief Load the vblanks the card driver gave a transfer up on from a `.watch` sidecar of its status word.
+ *
+ * Each row is a store of a slot's status; the one of a transfer no card
+ * answered is the driver's abort.
+ * @param trace Path of the golden trace.
+ * @param a Receives them; empty when the sidecar follows another word or is refused. */
+static void load_card_aborts(const char* trace, card_aborts_t* a) {
+    char* buf = read_sidecar(trace, ".watch", "psxtrace-watch");
+    if (!buf) return;
+    int whole = watches_card_status(buf);
+    for (char* line = whole ? strtok(buf, "\n") : NULL; whole && line; line = strtok(NULL, "\n")) {
+        unsigned vbl, status;
+        if (sscanf(line, "%*u %*u %u %*x %*x %x", &vbl, &status) != 2) continue;
+        const int gave_up = status == CARD_STATUS_TIMEOUT;
+        whole = vbl < SCHED_VBL_MAX && (!gave_up || vbl_set_add(&a->at, vbl));
+        a->n += (uint32_t)gave_up;
+        a->end = vbl + 1u;
+        if (!whole) OPL_ERROR_F("psxtrace", "schedule: .watch: vblank %u is past %u or found no memory; the file is refused", vbl, SCHED_VBL_MAX - 1u);
+    }
+    free(buf);
+    if (!whole) { vbl_set_drop(&a->at); a->n = a->end = 0; }
+    if (a->end) OPL_INFO_F("psxtrace", "schedule: %u card transfers given up, known up to vblank %u", a->n, a->end - 1u);
 }
 
 /* The reference's polls of one library function: one row per run of calls
@@ -746,6 +788,18 @@ const uint32_t* openpete_sched_card_steps(uint32_t vbl, uint32_t* n_out) {
 }
 
 int openpete_sched_sio0_served(uint32_t vbl, int* known) { return vbl_set_has(&s_sio0, vbl, known); }
+int openpete_sched_card_abort(uint32_t vbl, int* known) OP_REQUIRES(sim) {
+    vbl_set_t* at = &s_aborts.at;
+    *known = s_active && vbl < s_aborts.end;
+    if (!*known || !at->bits || vbl >= at->n || !((at->bits[vbl / 8u] >> (vbl % 8u)) & 1)) return 0;
+    at->served++;
+    return 1;
+}
+/** @brief Write the line that says how many of the recorded aborts openpete's card driver made, where they are recorded.
+ * @param a The aborts. */
+static void card_aborts_line(const card_aborts_t* a) {
+    if (a->end) OPL_INFO_F("psxtrace", "schedule: card transfers given up: %u of the reference's %u", a->at.served, a->n);
+}
 /* Before the first recorded command the game had not started polling the
  * controller, so the sidecar says nothing about those vblanks. */
 int openpete_sched_padcmd_at(uint32_t vbl, int* known) { return vbl_set_has(&s_padcmd, vbl, known); }
@@ -758,6 +812,7 @@ int openpete_sched_open(const char* trace_path) {
     int wt = load_watch(trace_path);
     int pc = load_padcmd(trace_path);
     int so = load_sio0(trace_path);
+    load_card_aborts(trace_path, &s_aborts);
     polls_load(&s_cs, trace_path);
     polls_load(&s_xfer, trace_path);
     int cd = load_card(trace_path);
@@ -908,8 +963,135 @@ static uint32_t sched_cur_rec(void) {
     return r < 0 ? 0u : (uint32_t)r;
 }
 
+/* What openpete's own VSync would have done where the recording answered, for
+ * waits, for the counter a wait returns and for the counter a query reads:
+ * what is owed a comparison, what was compared, and what differed, with its
+ * first record. Owed is counted here, with the answer the recording gives, and
+ * compared where the game gets it (psyq_thunks.cpp): a wait's length with each
+ * row consumed (s_vsync_consumed), a counter with each answer (own_owe). */
+typedef struct { uint32_t owed, compared, differ, first_rec; } sched_own_t;
+typedef struct {
+    sched_own_t wait, count[2]; /* a wait's return, a query */
+    uint32_t    crossed;        /* waits recorded over one VBLANK more than they lasted */
+    uint32_t    seen;           /* s_vsync_consumed at the last compared wait */
+    int32_t     distance;       /* the first compared answer's */
+    uint32_t    charging;       /* a bit per answer whose VBLANKs are being charged, the innermost lowest; 1 when it is owed and has any */
+} sched_own_vsync_t;
+static sched_own_vsync_t s_own OP_GUARDED_BY(sim) = {{0, 0, 0, 0}, {{0, 0, 0, 0}, {0, 0, 0, 0}}, 0, 0, 0, 0};
+
+/* What the waits leave for the distance of openpete's own SPU samples to the
+ * recorded clock (openpete_sched_spu_own): the waits compared, those that lasted
+ * over no VBLANK and say nothing, the span all since the start or the last load
+ * window have in common, and the least width of the spans before. */
+typedef struct {
+    uint32_t compared, none;
+    int64_t  low, high, width;
+    uint64_t entry;   /* the entry clock of the wait answered last */
+    int      over;    /* whether a VBLANK was taken between its entry and its return */
+} sched_own_spu_t;
+#define OWN_SPU_FAR (INT64_MAX / 4)
+static sched_own_spu_t s_own_spu OP_GUARDED_BY(sim) = {0, 0, -OWN_SPU_FAR, OWN_SPU_FAR, OWN_SPU_FAR, 0, 0};
+
+/* A VBLANK of the reference, and how long after one a VSync(0) entered just
+ * before it returns at most. The recorded ones, 620 in 286 recordings of two
+ * references, returned 27,346 to 28,963 cycles after it; no other VSync(0) is
+ * recorded over two VBLANKs. */
+#define SCHED_VBL_CYCLES   566107u
+#define SCHED_ENTRY_CYCLES 30000u
+/* The CPU cycles of one SPU sample. */
+#define SPU_SAMPLE_CYCLES  768u
+
+/** @brief Note one comparison.
+ * @param own The count it belongs to.
+ * @param same Whether openpete's own value was the recorded one. */
+static void own_note(sched_own_t* own, int same) {
+    own->compared++;
+    if (same) return;
+    if (own->differ++ == 0) own->first_rec = sched_cur_rec();
+}
+
+void openpete_sched_wait_own(int vbls) OP_REQUIRES(sim) {
+    if (s_vsync_consumed == s_own.seen) return;   /* no row answered this wait */
+    s_own.seen = s_vsync_consumed;
+    const sched_vsync_t* r = &s_vs[s_vs_next - 1u];
+    uint32_t recorded = r->ret_vbl - r->entry_vbl;
+    /* A VSync(0) entered just before a VBLANK takes that one's count as its
+     * start and returns at the next: two by the stamps, one by the clock. */
+    if (r->mode == 0 && recorded == 2u && r->ret_tick - r->entry_tick < SCHED_VBL_CYCLES + SCHED_ENTRY_CYCLES) {
+        recorded = 1u;
+        s_own.crossed++;
+    }
+    own_note(&s_own.wait, (uint32_t)vbls == recorded);
+}
+
+/** @brief Count the comparison an answer of the recording is owed, from record 1 on, and note whether VBLANKs are charged before the game gets it.
+ *
+ * Charging yields to the host, which may end the run there: that answer is in
+ * flight, and own_landed takes it back when its charge is over.
+ * @param query 1 for a query, 0 for a wait's return.
+ * @param answered Whether the recording answered.
+ * @param target The VBLANK charged to. */
+static void own_owe(int query, int answered, uint32_t target) OP_REQUIRES(sim) {
+    const int owed = answered && sched_cur_rec() != 0;
+    s_own.count[query].owed += (uint32_t)owed;
+    s_own.charging = s_own.charging << 1 | (uint32_t)(owed && target > s_pos);
+}
+
+/** @brief Note that the charge of the last answer given is over: the caller asks for that answer's tick. */
+static void own_landed(void) OP_REQUIRES(sim) { s_own.charging >>= 1; }
+
+int openpete_sched_wait_answer(int mode, uint32_t* target_out) OP_REQUIRES(sim) {
+    const uint32_t before = s_vsync_consumed;
+    const int answered = openpete_sched_next_vsync(mode, target_out);
+    s_own_spu.over = 0;
+    if (s_vsync_consumed != before) {   /* by a row, and not up to a stamp alone */
+        const sched_vsync_t* r = &s_vs[s_vs_next - 1u];
+        s_own_spu.entry = r->entry_tick;
+        s_own_spu.over = r->ret_vbl > r->entry_vbl;
+    }
+    if (answered) own_owe(0, s_counter_k_set, *target_out);
+    return answered;
+}
+
+void openpete_sched_counter_own(int query, int32_t recorded, int32_t own) OP_REQUIRES(sim) {
+    if (recorded < 0 || sched_cur_rec() == 0) return;
+    if (s_own.count[0].compared + s_own.count[1].compared == 0) s_own.distance = own - recorded;
+    own_note(&s_own.count[query != 0], own - recorded == s_own.distance);
+}
+
+void openpete_sched_spu_own(uint64_t samples) OP_REQUIRES(sim) {
+    if (!openpete_sched_clock_replay() || s_wait_tick == 0u || !s_counter_k_set || sched_cur_rec() == 0) return;
+    sched_own_spu_t* o = &s_own_spu;
+    if (!o->over) { o->none++; return; }
+    o->compared++;
+    const int64_t low = (int64_t)samples - (int64_t)(s_wait_tick / SPU_SAMPLE_CYCLES);
+    const int64_t high = (int64_t)samples - (int64_t)(o->entry / SPU_SAMPLE_CYCLES);
+    if (low > o->low) o->low = low;
+    if (high < o->high) o->high = high;
+}
+
+/** @brief The least width of a span the compared waits had in common; negative when some waits have none.
+ * @return The width in samples, 0 without a compared wait. */
+static int64_t own_spu_width(void) OP_REQUIRES(sim) {
+    const int64_t width = s_own_spu.high - s_own_spu.low;
+    const int64_t least = width < s_own_spu.width ? width : s_own_spu.width;
+    return s_own_spu.compared ? least : 0;
+}
+
+void openpete_sched_own_line(char* out, size_t size) {
+    const sched_own_vsync_t* o = &s_own;
+    const sched_own_t *ret = &o->count[0], *query = &o->count[1];
+    const uint32_t first = !ret->differ ? query->first_rec : !query->differ || ret->first_rec < query->first_rec ? ret->first_rec : query->first_rec;
+    snprintf(out, size,
+             "schedule: own VSync: %u of %u waits compared, %u of another length (first in record %u), %u entered just before a VBLANK, "
+             "%u of %u returns and %u of %u queries compared, %u off the first one's distance (first in record %u), %d in flight at the end",
+             o->wait.compared, s_vsync_consumed, o->wait.differ, o->wait.first_rec, o->crossed,
+             ret->compared, ret->owed, query->compared, query->owed, ret->differ + query->differ, first,
+             __builtin_popcount(o->charging));
+}
+
 /* Leaving a window re-aligns the record index with the reference's window end. */
-int openpete_sched_anchor_window(uint32_t record, uint32_t value, uint32_t* skip_to_rec) {
+int openpete_sched_anchor_window(uint32_t record, uint32_t value, uint32_t* skip_to_rec) OP_REQUIRES(sim) {
     if (!s_active || s_failed) return 0;
     int a = (s_win && psyq_game_load_window_active) ? psyq_game_load_window_active(value) : 0;
     int was = s_in_load_known ? s_in_load : 0;
@@ -1075,6 +1257,12 @@ int32_t openpete_sched_query(uint32_t ra, uint32_t* target_out) {
         s_q_extra++;
     }
     if (s_log) query_log(replay ? "extra" : "pos", counter, *target_out);
+    return counter;
+}
+
+int32_t openpete_sched_query_answer(uint32_t ra, uint32_t* target_out) OP_REQUIRES(sim) {
+    const int32_t counter = openpete_sched_query(ra, target_out);
+    own_owe(1, counter >= 0, *target_out);
     return counter;
 }
 
@@ -1322,19 +1510,24 @@ int openpete_sched_next_srand(uint32_t* seed_out) {
  * every VBLANK interrupt the reference took outside a waited VSync, with
  * the first game-code function entered after its handler (t), that entry's
  * ordinal since the record's anchor (k) and the record it fell in (t_rec),
- * and, when the game loaded a word its VSync callback stored before
- * reaching t, that word (rt) and the load's ordinal among the record's
- * loads of the word (rk): the row is due at whichever comes first;
+ * and, when the game loaded or stored a word its VSync callback stored
+ * before reaching t, that word (rt), the access's ordinal among the
+ * record's loads or stores of the word (rk) and which of the two it is
+ * (access): the row is due at whichever comes first;
  * `.spuq` holds every libspu call that reads or moves envelope state with
  * the exact clock. Gate hits are counted per target, so a guest call a
  * presentation flag adds or removes elsewhere does not move a delivery. */
-typedef struct { uint32_t rec, vbl, t, t_rec, k, insns, rt, rk; uint64_t tick, t_tick; uint8_t has_rt, before_wait, missed; } sched_vblpos_t;
+typedef struct { uint32_t rec, vbl, t, t_rec, k, insns, rt, rk; uint64_t tick, t_tick; uint8_t access, before_wait, missed; } sched_vblpos_t;
 typedef struct { uint32_t rec, ra, a0, a1, idx, reg_first, reg_n; uint64_t tick; uint8_t kind, used; } sched_spuq_t;
 /* A `.spureg` row: one SPU register access inside the libspu call of `.spuq`
  * row `spuq`; unit is the KON half (0 low, 1 high) for a key-on store and
  * the voice for a sample-rate store or an envelope-level load. */
 typedef struct { uint32_t spuq; uint64_t tick; uint8_t kind, unit, used; } sched_spureg_t;
 #define VBLPOS_TARGETS 32u
+/* How the game reaches a row's place: by a function's entry, or by loading or
+ * storing a RAM word. A counted target is a word-aligned address with this in
+ * its low two bits. */
+enum { VP_ENTRY = 0, VP_LOAD = 1, VP_STORE = 2 };
 
 static int      s_clock = 0;           /* the knob was set and both sidecars loaded */
 static int      s_clock_reseed = 1;    /* the SPU clock seeds from the next charged clock */
@@ -1357,11 +1550,25 @@ static int vblpos_all_follow(uint32_t from, uint32_t to, uint64_t tick) {
 static uint32_t s_vp_delivered = 0, s_vp_covered = 0, s_vp_late = 0, s_vp_skipped = 0;
 static uint32_t s_vp_rec = 0xFFFFFFFFu;              /* record the target counters belong to */
 static uint32_t s_vp_tgt[VBLPOS_TARGETS], s_vp_cnt[VBLPOS_TARGETS], s_vp_ntgt = 0;
-static uint8_t  s_vp_tread[VBLPOS_TARGETS];          /* the target is a RAM word (a row's rt) */
-/* Every RAM word a row's rt names, one bit per word: the read gate's
- * filter. */
-static uint8_t  s_vp_read_bits[0x200000u >> 5];
-static uint32_t s_vp_read_rows = 0, s_vp_read_counted = 0, s_vp_read_delivered = 0;
+/* By kind of place. Of a load and a store: every RAM word the rows name, one
+ * bit per word, which is the word gate's filter; the rows' count; the accesses
+ * to those words counted; the rows delivered at one. Of all three: a digest of
+ * the deliveries, each its VBLANK, its place, the place's ordinal and the return
+ * address the guest holds there: the ordinal is the row's own at every delivery,
+ * and the address tells an access of the same number that another caller made. */
+typedef struct { uint8_t bits[0x200000u >> 5]; uint32_t rows, counted, delivered; uint64_t digest; } sched_vp_words_t;
+/* The `.vblpos` file's version and what is held by kind of place. */
+typedef struct { uint32_t version; sched_vp_words_t kind[3]; } sched_vp_places_t;
+static sched_vp_places_t s_vp_places OP_GUARDED_BY(sim);
+
+/** @brief Return what is held about the places the rows name: filled at the open, before the game runs, and touched by the sim thread alone from then on.
+ * @return It. */
+static sched_vp_places_t* vblpos_places(void) { return &s_vp_places; }
+
+/** @brief Return what is held about one kind of place.
+ * @param kind VP_ENTRY, VP_LOAD or VP_STORE.
+ * @return It. */
+static sched_vp_words_t* vblpos_words(uint8_t kind) { return &vblpos_places()->kind[kind]; }
 static sched_spuq_t* s_sq = NULL;    static uint32_t s_sq_n = 0, s_sq_next = 0;
 static uint32_t s_sq_charged = 0, s_sq_unmatched = 0, s_sq_unmade = 0;
 static uint32_t s_sq_last = 0xFFFFFFFFu;  /* s_sq index of the last matched call, or none */
@@ -1369,56 +1576,91 @@ static sched_spureg_t* s_sr = NULL;  static uint32_t s_sr_n = 0;
 static uint32_t s_sr_charged = 0, s_sr_unlinked = 0;
 
 int openpete_sched_clock_replay(void) { return s_clock; }
-uint64_t openpete_sched_wait_tick(void) { return s_wait_tick; }
-uint64_t openpete_sched_query_tick(void) { return s_query_tick; }
+uint64_t openpete_sched_wait_tick(void) OP_REQUIRES(sim) { own_landed(); return s_wait_tick; }
+uint64_t openpete_sched_query_tick(void) OP_REQUIRES(sim) { own_landed(); return s_query_tick; }
 int openpete_sched_clock_reseed_take(void) { int r = s_clock_reseed; s_clock_reseed = 0; return r; }
 void openpete_sched_clock_seeded(uint64_t tick) { if (!s_clock_seed_tick) s_clock_seed_tick = tick; }
 
-/** @brief Load the `.vblpos` sidecar into s_vp, one row per VBLANK interrupt taken outside a waited VSync.
+/** @brief Read one line of a `.vblpos` sidecar.
  *
  * A row whose target column is `-` (the reference reached no game-code
  * entry before the trace ended) keeps target 0, which no gate hit
- * matches, so it is consumed late. A row with rt and rk columns
- * (recorder version 2) also targets that load; the word's bit is set in
- * s_vp_read_bits. A version 1 sidecar has neither column.
+ * matches, so it is consumed late. The version says which columns there
+ * are: 1 ends at the interrupt's clock or before it; 2 adds the RAM word whose
+ * load comes first and the load's ordinal, and the target's clock on most
+ * recordings; 3 has all of these and whether the word is loaded or stored.
+ * @param line The line.
+ * @param version The sidecar's version.
+ * @param r Receives the row.
+ * @return 1 when the line is a row of that version, else 0. */
+static int vblpos_row(const char* line, unsigned version, sched_vblpos_t* r) {
+    static const struct { int fewest, most; } columns[] = { { 10, 11 }, { 13, 14 }, { 15, 15 } };
+    unsigned idx;
+    char via[16], epc[16], entry[16], insns[16], t[16], t_rec[16], k[16], tick[24] = "0", rt[16] = "-", rk[16] = "-", t_tick[24] = "-", access[8] = "-", more[2];
+    const int n = sscanf(line, "%u %u %u %15s %15s %15s %15s %15s %15s %15s %23s %15s %15s %23s %7s %1s", &idx, &r->rec, &r->vbl, via, epc,
+                         entry, insns, t, t_rec, k, tick, rt, rk, t_tick, access, more);
+    if (n < columns[version - 1u].fewest || n > columns[version - 1u].most) return 0;
+    r->t = (uint32_t)strtoul(t, NULL, 16);
+    r->t_rec = (t_rec[0] == '-') ? r->rec : (uint32_t)strtoul(t_rec, NULL, 10);
+    r->k = (uint32_t)strtoul(k, NULL, 10);
+    r->insns = (uint32_t)strtoul(insns, NULL, 10);
+    r->tick = strtoull(tick, NULL, 10);
+    r->t_tick = strtoull(t_tick, NULL, 10);  /* 0 for `-` or no such column */
+    r->before_wait = r->missed = 0;
+    r->access = (uint8_t)(rt[0] == '-' ? VP_ENTRY : strcmp(access, "store") == 0 ? VP_STORE : VP_LOAD);
+    r->rt = r->access ? (uint32_t)strtoul(rt, NULL, 16) & 0x1FFFFCu : 0u;  /* offset in main RAM */
+    r->rk = r->access ? (uint32_t)strtoul(rk, NULL, 10) : 0u;
+    if ((r->access != VP_ENTRY) != (r->rk != 0u)) return 0;
+    return version < 3u || strcmp(access, r->access == VP_ENTRY ? "-" : r->access == VP_STORE ? "store" : "load") == 0;
+}
+
+/** @brief Drop the `.vblpos` rows read so far, which leaves the sidecar as not loaded. */
+static void vblpos_drop(void) {
+    free(s_vp);
+    s_vp = NULL;
+    s_vp_n = 0;
+    memset(vblpos_places(), 0, sizeof(sched_vp_places_t));
+}
+
+/** @brief Load the `.vblpos` sidecar into s_vp, one row per VBLANK interrupt taken outside a waited VSync, and set the bit of every word a row names (vblpos_words).
+ *
+ * A sidecar of an unknown version, or with a line that is no row of its
+ * version, is not loaded.
  * @param trace Path of the golden trace.
  * @return 1 when at least one row loaded, else 0. */
 static int load_vblpos(const char* trace) {
     char* buf = read_sidecar(trace, ".vblpos", "psxtrace-vblpos");
     if (!buf) return 0;
+    unsigned version = 0;
+    if (sscanf(buf, "psxtrace-vblpos %u", &version) != 1 || version < 1u || version > 3u) {
+        OPL_ERROR_F("psxtrace", "schedule: .vblpos is of version %u, which openpete does not read", version);
+        free(buf);
+        return 0;
+    }
+    vblpos_places()->version = version;
     uint32_t cap = 0;
     s_vp = openpete_rows_reserve(NULL, &cap, 1u, sizeof(*s_vp), 4096u);
     if (!s_vp) return sidecar_oom(buf, NULL, ".vblpos", 0);
     for (char* line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
         if (line[0] == '#' || line[0] == 'p') continue;
-        unsigned idx, rec, vbl;
-        char via[16], epc[16], entry[16], insns[16], t[16], t_rec[16], k[16], tick[24] = "0", rt[16] = "-", rk[16] = "-", t_tick[24] = "-";
-        if (sscanf(line, "%u %u %u %15s %15s %15s %15s %15s %15s %15s %23s %15s %15s %23s", &idx, &rec, &vbl, via, epc,
-                   entry, insns, t, t_rec, k, tick, rt, rk, t_tick) < 10)
-            continue;
         sched_vblpos_t* grown = openpete_rows_reserve(s_vp, &cap, s_vp_n + 1ull, sizeof(*s_vp), 4096u);
         if (!grown) {
-            sidecar_oom(buf, s_vp, ".vblpos", s_vp_n);
-            s_vp = NULL; s_vp_n = 0; s_vp_read_rows = 0; memset(s_vp_read_bits, 0, sizeof(s_vp_read_bits));
+            sidecar_oom(buf, NULL, ".vblpos", s_vp_n);
+            vblpos_drop();
             return 0;
         }
         s_vp = grown;
         sched_vblpos_t* r = &s_vp[s_vp_n++];
-        r->rec = rec; r->vbl = vbl;
-        r->t = (uint32_t)strtoul(t, NULL, 16);
-        r->t_rec = (t_rec[0] == '-') ? rec : (uint32_t)strtoul(t_rec, NULL, 10);
-        r->k = (uint32_t)strtoul(k, NULL, 10);
-        r->insns = (uint32_t)strtoul(insns, NULL, 10);
-        r->tick = strtoull(tick, NULL, 10);
-        r->t_tick = strtoull(t_tick, NULL, 10);  /* 0 for `-` or no such column */
-        r->before_wait = r->missed = 0;
-        r->has_rt = (uint8_t)(rt[0] == '0');
-        r->rt = r->has_rt ? (uint32_t)strtoul(rt, NULL, 16) & 0x1FFFFCu : 0u;  /* offset in main RAM */
-        r->rk = r->has_rt ? (uint32_t)strtoul(rk, NULL, 10) : 0u;
-        if (r->has_rt) {
+        if (!vblpos_row(line, version, r)) {
+            OPL_ERROR_F("psxtrace", "schedule: .vblpos holds a line that is no row of its version %u: %s", version, line);
+            free(buf);
+            vblpos_drop();
+            return 0;
+        }
+        if (r->access) {
             const uint32_t w = r->rt >> 2;
-            s_vp_read_bits[w >> 3] |= (uint8_t)(1u << (w & 7u));
-            s_vp_read_rows++;
+            vblpos_words(r->access)->bits[w >> 3] |= (uint8_t)(1u << (w & 7u));
+            vblpos_words(r->access)->rows++;
         }
     }
     free(buf);
@@ -1558,25 +1800,29 @@ static void clock_open(const char* trace) {
     if (!load_spureg(trace))
         OPL_WARN_F("psxtrace", "clock replay: no .spureg rows; the SPU clock charges at libspu entries only");
     OPL_INFO_F("psxtrace", "clock replay: %u in-work VBLANK rows (%u at a load), %u libspu rows, %u SPU register rows (%u unlinked)",
-               s_vp_n, s_vp_read_rows, s_sq_n, s_sr_n, s_sr_unlinked);
+               s_vp_n, vblpos_words(VP_LOAD)->rows, s_sq_n, s_sr_n, s_sr_unlinked);
 }
 
-/** @brief Skip the rows of the records a load window's end jumps over and re-seed the SPU clock.
+/** @brief Skip the rows of the records a load window's end jumps over, re-seed the SPU clock and compare openpete's own from there anew.
  * @param rec The reference record the window ended at. */
-static void clock_skip_to(uint32_t rec) {
+static void clock_skip_to(uint32_t rec) OP_REQUIRES(sim) {
+    s_own_spu.width = own_spu_width();   /* the VBLs the window's end skips are no part of either sum */
+    if (!s_own_spu.compared) s_own_spu.width = OWN_SPU_FAR;
+    s_own_spu.low = -OWN_SPU_FAR;
+    s_own_spu.high = OWN_SPU_FAR;
     s_clock_reseed = 1;
     while (s_vp && s_vp_next < s_vp_n && s_vp[s_vp_next].t_rec <= rec) { s_vp_next++; s_vp_skipped++; }
     while (s_sq && s_sq_next < s_sq_n && s_sq[s_sq_next].rec <= rec) s_sq_next++;
 }
 
-/** @brief Add target t (an entry, or a load when read is set) to the record's counted targets at 0, unless present or the table is full.
+/** @brief Add target t to the record's counted targets at 0, unless present or the table is full.
  * @param t The function's entry address, or the word's offset in main RAM.
- * @param read 1 for a load, 0 for an entry. */
-static void vblpos_add_target(uint32_t t, uint8_t read) {
+ * @param kind VP_ENTRY, VP_LOAD or VP_STORE. */
+static void vblpos_add_target(uint32_t t, uint8_t kind) {
     uint32_t j = 0;
-    while (j < s_vp_ntgt && (s_vp_tgt[j] != t || s_vp_tread[j] != read)) j++;
+    while (j < s_vp_ntgt && s_vp_tgt[j] != (t | kind)) j++;
     if (j < s_vp_ntgt || s_vp_ntgt == VBLPOS_TARGETS) return;
-    s_vp_tgt[j] = t; s_vp_tread[j] = read; s_vp_cnt[j] = 0; s_vp_ntgt++;
+    s_vp_tgt[j] = t | kind; s_vp_cnt[j] = 0; s_vp_ntgt++;
 }
 
 /** @brief Start counting the entries of rec's `.vblpos` targets: the distinct targets of its pending rows, each at 0.
@@ -1589,19 +1835,19 @@ static void vblpos_begin_record(uint32_t rec) {
     s_vp_ntgt = 0;
     while (s_vp_next < s_vp_n && s_vp[s_vp_next].t_rec < rec) { s_vp_next++; s_vp_skipped++; }
     for (uint32_t i = s_vp_next; i < s_vp_n && s_vp[i].t_rec == rec; i++) {
-        vblpos_add_target(s_vp[i].t, 0);
-        if (s_vp[i].has_rt) vblpos_add_target(s_vp[i].rt, 1);
+        vblpos_add_target(s_vp[i].t, VP_ENTRY);
+        if (s_vp[i].access) vblpos_add_target(s_vp[i].rt, s_vp[i].access);
     }
 }
 
-/** @brief Return 1 when `.vblpos` row r is due at the k-th hit of target t (an entry, or a load when read is set).
+/** @brief Return 1 when `.vblpos` row r is due at the k-th hit of target t.
  * @param r The row.
  * @param t The function's entry address, or the word's offset in main RAM.
- * @param read 1 for a load, 0 for an entry.
+ * @param kind VP_ENTRY, VP_LOAD or VP_STORE.
  * @param k The hit's ordinal in the record.
  * @return 1 when the row names that hit, else 0. */
-static int vblpos_row_at(const sched_vblpos_t* r, uint32_t t, uint8_t read, uint32_t k) {
-    return read ? (r->has_rt && r->rt == t && r->rk == k) : (r->t == t && r->k == k);
+static int vblpos_row_at(const sched_vblpos_t* r, uint32_t t, uint8_t kind, uint32_t k) {
+    return kind ? (r->access == kind && r->rt == t && r->rk == k) : (r->t == t && r->k == k);
 }
 
 /** @brief Return the index of the first `.vblpos` row at or after VBLANK vbl (rows are in interrupt order).
@@ -1652,20 +1898,21 @@ static uint32_t vblpos_spin_end(uint32_t issue_vbl, uint32_t done_vbl, uint32_t 
     return cap;
 }
 
-/** @brief Count one hit of target t (a function entry, or a load of a RAM word when read is set) and return the in-work VBLANK due at it.
+/** @brief Count one hit of target t (a function entry, or a load or a store of a RAM word) and return the in-work VBLANK due at it.
  * @param t The function's entry address, or the word's offset in main RAM.
- * @param read 1 for a load, 0 for an entry.
+ * @param kind VP_ENTRY, VP_LOAD or VP_STORE.
+ * @param ra The guest's return address there.
  * @param target_out The reference VBLANK to charge to.
  * @return 1 with target_out set when a VBLANK is due here, else 0. */
-static int vblpos_hit(uint32_t t, uint8_t read, uint32_t* target_out) {
+static int vblpos_hit(uint32_t t, uint8_t kind, uint32_t ra, uint32_t* target_out) {
     if (!s_clock || s_failed || s_in_load) return 0;
     const uint32_t rec = sched_cur_rec();
     if (rec != s_vp_rec) vblpos_begin_record(rec);
     uint32_t j = 0;
-    while (j < s_vp_ntgt && (s_vp_tgt[j] != t || s_vp_tread[j] != read)) j++;
+    while (j < s_vp_ntgt && s_vp_tgt[j] != (t | kind)) j++;
     if (j == s_vp_ntgt) return 0;
     const uint32_t k = ++s_vp_cnt[j];
-    s_vp_read_counted += read;
+    if (kind) vblpos_words(kind)->counted++;
     /* Rows the position already passed (a read's charge ran over a spin
      * whose entries openpete never made) are covered, and do not hold the
      * cursor from the rows after them. */
@@ -1674,35 +1921,38 @@ static int vblpos_hit(uint32_t t, uint8_t read, uint32_t* target_out) {
         s_vp_covered++;
     }
     uint32_t target = 0, n = 0;
-    while (s_vp_next < s_vp_n && s_vp[s_vp_next].t_rec == rec && vblpos_row_at(&s_vp[s_vp_next], t, read, k)) {
+    while (s_vp_next < s_vp_n && s_vp[s_vp_next].t_rec == rec && vblpos_row_at(&s_vp[s_vp_next], t, kind, k)) {
         target = s_vp[s_vp_next++].vbl;
         n++;
     }
     if (!n) return 0;
-    if (s_log) fprintf(s_log, "vblpos rec=%u t=0x%08X%s k=%u vbl=%u pos=%u rows=%u\n", rec, t, read ? " read" : "", k,
+    if (s_log) fprintf(s_log, "vblpos rec=%u t=0x%08X%s k=%u vbl=%u pos=%u rows=%u\n", rec, t, kind == VP_LOAD ? " read" : kind == VP_STORE ? " store" : "", k,
                        target, s_pos, n);
     if (target <= s_pos) { s_vp_covered += n; return 0; }
     s_vp_delivered += n;
-    if (read) s_vp_read_delivered += n;
+    sched_vp_words_t* const at = vblpos_words(kind);
+    at->delivered += n;
+    at->digest = ((((at->digest ^ target) * SCHED_FNV_PRIME ^ t) * SCHED_FNV_PRIME ^ k) * SCHED_FNV_PRIME ^ ra) * SCHED_FNV_PRIME;
     if (rec == s_lq_rec) s_lq_after += n;
     *target_out = target;
     return 1;
 }
 
-int openpete_sched_vblpos_gate(uint32_t addr, uint32_t* target_out) {
-    return vblpos_hit(addr, 0, target_out);
+int openpete_sched_vblpos_gate(uint32_t addr, uint32_t ra, uint32_t* target_out) {
+    return vblpos_hit(addr, VP_ENTRY, ra, target_out);
 }
 
-int openpete_sched_vblpos_read_words(void) {
-    return s_clock && s_vp_read_rows != 0;
+int openpete_sched_vblpos_words(int store) {
+    return s_clock && vblpos_words(store ? VP_STORE : VP_LOAD)->rows != 0;
 }
 
-int openpete_sched_vblpos_read_gate(uint32_t addr, uint32_t* target_out) {
+int openpete_sched_vblpos_word_gate(int store, uint32_t addr, uint32_t ra, uint32_t* target_out) {
     const uint32_t m = addr & 0x1FFFFFFFu;
     if (m >= 0x800000u) return 0;
     const uint32_t w = (m & 0x1FFFFFu) >> 2;
-    if (!(s_vp_read_bits[w >> 3] & (1u << (w & 7u)))) return 0;
-    return vblpos_hit(w << 2, 1, target_out);
+    const uint8_t kind = store ? VP_STORE : VP_LOAD;
+    if (!(vblpos_words(kind)->bits[w >> 3] & (1u << (w & 7u)))) return 0;
+    return vblpos_hit(w << 2, kind, ra, target_out);
 }
 
 /** @brief Report whether `.vblpos` row r is due at the anchor hit that opens record rec.
@@ -1856,8 +2106,10 @@ int openpete_sched_spureg(int kind, int unit, uint64_t* tick_out) {
 }
 
 /** @brief Log the clock replay's engagement counters, and the `.spuq` key-on rows before the SPU clock's seed. */
-static void clock_summary(void) {
+static void clock_summary(void) OP_REQUIRES(sim) {
     if (!s_clock) return;
+    OPL_INFO_F("psxtrace", "schedule: own SPU clock: %u waits compared and %u that lasted over no VBLANK; the distance to the recorded clock has %lld samples of room",
+               s_own_spu.compared, s_own_spu.none, (long long)own_spu_width());
     uint32_t keyons_before = 0;
     for (uint32_t i = 0; i < s_sq_n && s_sq[i].tick < s_clock_seed_tick; i++)
         keyons_before += (s_sq[i].kind == 0 && s_sq[i].a0 == 1u);
@@ -1866,7 +2118,15 @@ static void clock_summary(void) {
                "spureg charged=%u of %u; vblpos read rows=%u loads counted=%u delivered=%u",
                s_vp_delivered, s_vp_covered, s_vp_late, s_vp_skipped, s_vp_n - s_vp_next, s_vp_n,
                s_sq_charged, s_sq_unmatched, s_sq_unmade, s_sq_n, keyons_before, (unsigned long long)s_clock_seed_tick,
-               s_sr_charged, s_sr_n, s_vp_read_rows, s_vp_read_counted, s_vp_read_delivered);
+               s_sr_charged, s_sr_n, vblpos_words(VP_LOAD)->rows, vblpos_words(VP_LOAD)->counted, vblpos_words(VP_LOAD)->delivered);
+    /* The stored numbers of the recordings of the versions before have no such line. */
+    if (vblpos_places()->version >= 3u)
+        OPL_INFO_F("psxtrace", "clock: digest of the deliveries at entries 0x%016llx, at loads 0x%016llx, at stores 0x%016llx",
+                   (unsigned long long)vblpos_words(VP_ENTRY)->digest, (unsigned long long)vblpos_words(VP_LOAD)->digest,
+                   (unsigned long long)vblpos_words(VP_STORE)->digest);
+    const sched_vp_words_t* stores = vblpos_words(VP_STORE);
+    if (stores->rows)
+        OPL_INFO_F("psxtrace", "clock: vblpos store rows=%u stores counted=%u delivered=%u", stores->rows, stores->counted, stores->delivered);
     uint32_t clocked = 0, missed = 0;
     for (uint32_t i = 0; i < s_vp_n; i++) {
         clocked += s_vp[i].t_tick != 0u;
@@ -1899,11 +2159,14 @@ static void polls_total_summary(const sched_polls_t* p) {
                    p->what, p->answered, p->unmade, p->charged);
 }
 
-void openpete_sched_summary(void) {
+void openpete_sched_summary(void) OP_REQUIRES(sim) {
     if (!s_active) return;
     /* What the run left of the rows was not made either. */
     polls_end(&s_cs);
     polls_end(&s_xfer);
+    char own[400];
+    openpete_sched_own_line(own, sizeof(own));
+    OPL_INFO_F("psxtrace", "%s", own);
     OPL_INFO_F("psxtrace", "schedule: consumed %u/%u waited VSync rows, %u/%u reads (%u sync, %u async), %u/%u seeds, "
                "%u VSync call(s) and %u read(s) past the trace end, "
                "queries: %llu/%llu answered from the reference's rows, %llu past the record's rows, %llu of the reference's unmade, "
@@ -1924,6 +2187,7 @@ void openpete_sched_summary(void) {
                s_sio0.served, s_sio0.skipped, s_padcmd.served, s_padcmd.skipped,
                s_cs.answered, s_cs.unmade, s_cs.charged,
                s_failed ? "; FAILED: " : "", s_failed ? s_fail_reason : "");
+    card_aborts_line(&s_aborts);
     if (s_rc2)
         OPL_INFO_F("psxtrace", "schedule: root counter 2: %u/%u game reads answered from the reference, "
                    "%u read(s) with no row in their record, %u row(s) passed unread",

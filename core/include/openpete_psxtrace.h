@@ -278,7 +278,7 @@ int openpete_psxtrace_advance(openpete_psxtrace_t* t);
  * "ratchet-stale"), the first hard failure, and the `verifier end:` line with the absorbed-transient,
  * gameplay-burst (per region) and neutral-burst counts.
  * @param t Trace opened by openpete_psxtrace_open(). */
-void openpete_psxtrace_finalize(openpete_psxtrace_t* t);
+void openpete_psxtrace_finalize(openpete_psxtrace_t* t) OP_REQUIRES(sim);
 
 /** @brief Log the run's comparison summary, then settle the trace compare.
  *
@@ -289,7 +289,7 @@ void openpete_psxtrace_finalize(openpete_psxtrace_t* t);
  * histograms with the schedule's charges; then runs
  * openpete_psxtrace_finalize, which logs the `verifier end:` line.
  * @param t Trace opened by openpete_psxtrace_open(). */
-void openpete_psxtrace_exit_report(openpete_psxtrace_t* t);
+void openpete_psxtrace_exit_report(openpete_psxtrace_t* t) OP_REQUIRES(sim);
 
 /** @brief Close the trace file and free the RAM payload buffer and the VBL stamp array.
  *
@@ -447,6 +447,12 @@ int      openpete_sched_pos_known(void);
  *         is unknown, or the sidecar carries no counter. */
 int32_t  openpete_sched_query(uint32_t ra, uint32_t* target_out);
 
+/** @brief Answer a VSync(-1) query (openpete_sched_query) and count the comparison its answer is owed from record 1 on.
+ * @param ra Call site of the query.
+ * @param target_out Receives the reference VBLANK to charge the position to.
+ * @return The counter, or -1. */
+int32_t  openpete_sched_query_answer(uint32_t ra, uint32_t* target_out) OP_REQUIRES(sim);
+
 /** @brief Return the game-visible counter at the position.
  *
  * The counter is the reference VBLANK count minus the capture's constant
@@ -505,6 +511,56 @@ int openpete_sched_rcnt2_read(uint16_t* value_out);
  *         past the trace end), no row or stamp answers, or the position
  *         is unknown inside a window or the boot. */
 int  openpete_sched_next_vsync(int mode, uint32_t* target_out);
+
+/** @brief Answer a waited VSync call (openpete_sched_next_vsync) and count the comparison the counter at its return is owed from record 1 on.
+ * @param mode The VSync mode openpete called with.
+ * @param target_out Receives the reference VBLANK to charge the position to.
+ * @return 1 with target_out set, else 0. */
+int  openpete_sched_wait_answer(int mode, uint32_t* target_out) OP_REQUIRES(sim);
+
+/** @brief Compare the VBLANKs openpete's own wait would have lasted with the row openpete_sched_next_vsync just consumed.
+ *
+ * The recorded length is the row's return VBLANK minus its entry VBLANK. A
+ * VSync(0) recorded over two, whose return lies less than one VBLANK and
+ * 30,000 cycles after its entry, lasted one: it was entered just before a
+ * VBLANK. Does nothing when no row answered the wait.
+ * @param vbls openpete's own length. */
+void openpete_sched_wait_own(int vbls) OP_REQUIRES(sim);
+
+/** @brief Hold the SPU samples play hands over up to a wait's return to the recorded clock at that wait.
+ *
+ * Called at each return the recording answered, under the clock replay, which
+ * runs the SPU on the recorded clock and so hides what play hands over. The
+ * VBLANK a wait returned in was taken between the wait's entry and its return,
+ * so the samples less that VBLANK's time lie between the samples less the one
+ * and less the other. Every wait gives such a span, and as the distance is one
+ * constant, all of them hold it.
+ * @param samples The sum of what play hands over since the start. */
+void openpete_sched_spu_own(uint64_t samples) OP_REQUIRES(sim);
+
+/** @brief Compare openpete's own VBL counter with the recorded answer that replaces it.
+ *
+ * The recorded side is the schedule's position as the game's counter, for a
+ * wait's return too: the value a `.vsync` row stores for a return is the
+ * library's HBLANK count. The two count from other starts, so what is compared is their distance,
+ * which stays that of the first answer from record 1 on. Before it openpete
+ * can hold VBLANKs the reference did not, which the first stamp reconciles.
+ * @param query 1 for a query, whose answer openpete_sched_query gave, 0 for
+ *        a wait's return, openpete_sched_counter's.
+ * @param recorded The answer the game gets, or a negative value for none.
+ * @param own The counter openpete would have returned. */
+void openpete_sched_counter_own(int query, int32_t recorded, int32_t own) OP_REQUIRES(sim);
+
+/** @brief Write the line that says what of openpete's own VSync was owed a comparison, compared, and different.
+ *
+ * Owed is every wait, wait return and query the recording answered, the
+ * counter's from record 1 on, counted with the answer and apart from what is
+ * compared. In flight are the owed answers whose VBLANKs were still being
+ * charged: charging yields to the host, which may end the run there, and the
+ * game never gets that answer.
+ * @param out Receives the line.
+ * @param size Its size; 400 bytes hold every line. */
+void openpete_sched_own_line(char* out, size_t size);
 /** @brief Return the reference's VBLANK stamp at anchor hit record and check the position against it.
  *
  * At record 0 the boot, which ran under openpete's own count, ends: the
@@ -580,7 +636,7 @@ int  openpete_sched_next_srand(uint32_t* seed_out);
  * @param value The watched word's value at the hit.
  * @param skip_to_rec Receives the reference record where its window ended.
  * @return 1 when a re-alignment is due, else 0. */
-int  openpete_sched_anchor_window(uint32_t record, uint32_t value, uint32_t* skip_to_rec);
+int  openpete_sched_anchor_window(uint32_t record, uint32_t value, uint32_t* skip_to_rec) OP_REQUIRES(sim);
 /** @brief Report whether openpete is inside a reference load window.
  *
  * The value is the one openpete_sched_anchor_window() last computed from
@@ -607,6 +663,15 @@ int  openpete_sched_next_read_issue(uint32_t* vbl_out);
  *        NULL.
  * @return 1 when the handler ran or vbl is not covered, else 0. */
 int  openpete_sched_sio0_served(uint32_t vbl, int* known);
+/** @brief Return whether the kernel's card driver gave a transfer up on reference VBLANK vbl.
+ *
+ * Read from a `.watch` sidecar of the driver's status word. The abort returns
+ * before the pad poll the `.sio0` sidecar tells a run of the handler by, so
+ * that one shows the same for an abort and for a vblank the driver never saw.
+ * @param vbl Reference VBLANK count.
+ * @param known Receives 1 when such a sidecar covers vbl, else 0.
+ * @return 1 when the driver gave up on it, else 0. */
+int  openpete_sched_card_abort(uint32_t vbl, int* known) OP_REQUIRES(sim);
 /** @brief Return whether the controller accepted a command on reference VBLANK vbl.
  *
  * Read from the `.padcmd` sidecar, the vsyncs libpad's command sequence
@@ -759,7 +824,7 @@ int  openpete_sched_failed(const char** reason);
  * trace end, queries, registrations, long frames, boot waits, load
  * windows, controller handler vblanks and CdSync polls.
  * Does nothing when the schedule is inactive. */
-void openpete_sched_summary(void);
+void openpete_sched_summary(void) OP_REQUIRES(sim);
 
 /* Clock replay. Under OPENPETE_PSXTRACE_CLOCK_REPLAY=1 with `<trace>.vblpos`
  * and `<trace>.spuq` beside the golden, the reference's in-work VBLANKs are
@@ -779,24 +844,30 @@ int  openpete_sched_clock_replay(void);
  * next row's target, every row sharing that point is consumed; a row whose
  * VBLANK the position has already reached is counted as covered.
  * @param addr Guest address of the function entered.
+ * @param ra The guest's return address there, for the digest of the deliveries.
  * @param target_out The reference VBLANK to charge to.
  * @return 1 with target_out set when a VBLANK is due here, else 0. */
-int  openpete_sched_vblpos_gate(uint32_t addr, uint32_t* target_out);
-/** @brief Report whether the clock replay holds `.vblpos` rows that end at a game load of a RAM word.
+int  openpete_sched_vblpos_gate(uint32_t addr, uint32_t ra, uint32_t* target_out);
+/** @brief Report whether the clock replay holds `.vblpos` rows that end at a game load, or a game store, of a RAM word.
  *
- * Latched at openpete_sched_open(); the read gate is installed only then.
+ * Latched at openpete_sched_open(); the word gate is installed over the
+ * loads or the stores only then. A golden recorded before stores were named
+ * has none of the second.
+ * @param store 1 to ask for stores, 0 for loads.
  * @return 1 when the replay is on and has such rows, else 0. */
-int  openpete_sched_vblpos_read_words(void);
-/** @brief Count one guest load at addr and return the in-work VBLANK due before it.
+int  openpete_sched_vblpos_words(int store);
+/** @brief Count one guest load or store at addr and return the in-work VBLANK due before it.
  *
- * A load of a RAM word no `read` row of the golden names returns 0 at
- * once. Otherwise the loads of the word since the record's anchor are
- * counted, and at the k-th load the current record's next `read` row for
- * that word is due; rows sharing the point are consumed together.
- * @param addr Guest address of the load.
+ * An access to a RAM word no such row of the golden names returns 0 at
+ * once. Otherwise the loads, or the stores, of the word since the record's
+ * anchor are counted, and at the k-th the current record's next row for
+ * that word and kind is due; rows sharing the point are consumed together.
+ * @param store 1 for a store, 0 for a load.
+ * @param addr Guest address of the access.
+ * @param ra The guest's return address there, for the digest of the deliveries.
  * @param target_out The reference VBLANK to charge to.
  * @return 1 with target_out set when a VBLANK is due here, else 0. */
-int  openpete_sched_vblpos_read_gate(uint32_t addr, uint32_t* target_out);
+int  openpete_sched_vblpos_word_gate(int store, uint32_t addr, uint32_t ra, uint32_t* target_out);
 /** @brief Consume the `.vblpos` rows whose entry openpete did not reach before an anchor or a wait.
  *
  * At an anchor (bound 0) the rows of every record before the current one
@@ -830,11 +901,15 @@ int  openpete_sched_spuq(int kind, uint32_t ra, uint32_t a0, uint32_t a1, uint64
  * @return 1 with tick_out set when an access matched, else 0. */
 int  openpete_sched_spureg(int kind, int unit, uint64_t* tick_out);
 /** @brief Return the exact return clock of the waited `.vsync` row the last openpete_sched_next_vsync consumed.
+ *
+ * Asked once for every answer of openpete_sched_wait_answer, when the VBLANKs up to it have been charged.
  * @return The row's return tick, 0 when the last call consumed no row. */
-uint64_t openpete_sched_wait_tick(void);
+uint64_t openpete_sched_wait_tick(void) OP_REQUIRES(sim);
 /** @brief Return the exact clock of the query row the last openpete_sched_query answered from.
+ *
+ * Asked once for every call of openpete_sched_query_answer, when the VBLANKs up to its answer have been charged.
  * @return The row's tick, 0 when the last call answered from no row. */
-uint64_t openpete_sched_query_tick(void);
+uint64_t openpete_sched_query_tick(void) OP_REQUIRES(sim);
 /** @brief Report and clear the request to re-seed the SPU clock that the schedule raises at open and at every load-window skip.
  * @return 1 when a re-seed was pending, else 0. */
 int  openpete_sched_clock_reseed_take(void);
@@ -853,6 +928,10 @@ void openpete_psxtrace_gate_host_leave(void);
 /** @brief Whether a host-initiated guest call (openpete_psxtrace_gate_host_enter) is running.
  * @return 1 inside one, else 0. */
 int openpete_psxtrace_gate_host_active(void);
+
+/* The recompiled module as the runtime is handed it (openpete_recomp_module_get):
+ * the process entry attaches it before openpete_run, which seals it. */
+OP_SEAL_DECLARE(recomp);
 
 /* GTE hash row. Under OPENPETE_GTE_HASH=1 with a `<trace>.gte` sidecar
  * beside the golden, every gte_execute call is folded into one hash per

@@ -937,7 +937,8 @@ int mod_mat_outranks(int a, int b) {
  *
  * True when the material is live, user-enabled and owned by an enabled
  * mod, has the scene shading contract (retained terrain is a scene-contract
- * site), is on channel -1 or OP_CHAN_TERRAIN, and has no level key or one
+ * site), is on OP_CHAN_TERRAIN or on channel -1 without a moby class or an
+ * identity, which name no terrain face, and has no level key or one
  * equal to @p level; a negative @p level matches every level key. The
  * level test mirrors the draw-time resolve's, so a level-scoped selector
  * takes part in a face's class only in its level. */
@@ -946,6 +947,7 @@ static int terrain_sel_usable(const mod_material_t* m, int level) {
         return 0;
     if (m->contract != OPENPETE_MATERIAL_CONTRACT_SCENE) return 0;
     if (m->sel.channel != -1 && m->sel.channel != OP_CHAN_TERRAIN) return 0;
+    if (m->sel.channel == -1 && (m->sel.moby_class != -1 || m->sel.ident != -1)) return 0;
     if (m->sel.level != -1 && level >= 0 && m->sel.level != level) return 0;
     return 1;
 }
@@ -2185,6 +2187,22 @@ static int part_sel_void(const mod_material_t* m, const material_key_t* k) {
            m->sel.ident != -1 && (m->sel.ident & 0xFF) != 0;
 }
 
+/** @brief Test the keys that name what a tag draws: channel, identity and moby class.
+ *
+ * Identity is meaningful for every channel except terrain, whose [15:0] is
+ * sector|texid: an identity beside the terrain channel is ignored, and one
+ * with no channel matches no terrain face. A class with no channel matches
+ * mobys only; beside another channel's name it is ignored.
+ * @param m The material.
+ * @param k The decoded tag key. */
+static int material_names_match(const mod_material_t* m, const material_key_t* k) {
+    const int any = m->sel.channel == -1;
+    if (!any && m->sel.channel != k->chan) return 0;
+    if (m->sel.ident != -1 && (k->path == 1 ? any : m->sel.ident != k->ident)) return 0;
+    if (part_sel_void(m, k)) return 0;
+    return m->sel.moby_class == -1 || (k->path == 0 ? m->sel.moby_class == k->cls : !any);
+}
+
 /** @brief Test whether a material's selector accepts a decoded tag key.
  *
  * Each selector field narrows only when set: channel, level (inert while
@@ -2195,17 +2213,8 @@ static int part_sel_void(const mod_material_t* m, const material_key_t* k) {
  * @return 1 when accepted, else 0. */
 static int material_selector_matches(const mod_material_t* m,
                                      const material_key_t* k) {
-    if (m->sel.channel != -1 && m->sel.channel != k->chan) return 0;
+    if (!material_names_match(m, k)) return 0;
     if (m->sel.level != -1 && k->level >= 0 && m->sel.level != k->level)
-        return 0;
-    /* Identity is meaningful for every channel except terrain, whose
-     * [15:0] is sector|texid rather than a channel-local id and which
-     * has its own keys below. */
-    if (m->sel.ident != -1 && k->path != 1 && m->sel.ident != k->ident)
-        return 0;
-    if (part_sel_void(m, k)) return 0;
-    if (k->path == 0 && m->sel.moby_class != -1 &&
-        m->sel.moby_class != k->cls)
         return 0;
     /* Texture key: terrain textured faces only. */
     if (m->sel.texture != -1 && (k->tex < 0 || m->sel.texture != k->tex))

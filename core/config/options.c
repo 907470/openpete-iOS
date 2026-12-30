@@ -1053,6 +1053,7 @@ void openpete_options_init(openpete_options_t* opts) {
     opts->psycross_native_raster = 0;  /* reference renders on the window-derived square-pixel grid */
     opts->texture_mapping = OPENPETE_TEXTURE_MAPPING_PERSPECTIVE;  /* --texture-mapping affine for the PSX texture swim */
     opts->texture_filter  = OPENPETE_TEXTURE_FILTER_NEAREST;  /* --texture-filter bilinear blends the four texels around a fragment */
+    opts->shadow_quality  = OPENPETE_SHADOW_QUALITY_CLASSIC;  /* --shadow-quality high draws a smooth ellipse under the player */
     /* Retained-terrain GPU cache (default on) and the resident disc image
      * (default auto); -1 = unset until resolve_env_spellings applies the env
      * spelling (OPENPETE_TERRAIN_CACHE, OPENPETE_DISC_CACHE) or the default. */
@@ -1480,6 +1481,15 @@ static int parse_one_flag(openpete_options_t* opts, int argc, char** argv,
         }
         opts->texture_filter_mod = openpete_texture_filter_mod_of(v) ? v : NULL;
         opts->texture_filter = strcmp(v, "bilinear") == 0 ? OPENPETE_TEXTURE_FILTER_BILINEAR : OPENPETE_TEXTURE_FILTER_NEAREST;
+        i++;
+    } else if (strcmp(a, "--shadow-quality") == 0) {
+        if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;
+        const int quality = cfg_schema_vocab_index("shadow_quality", v);   /* the vocabulary is in openpete_shadow_quality_t's order */
+        if (quality < 0) {
+            fprintf(stderr, "openpete: --shadow-quality expects classic|high, got: %s\n", v);
+            return OPENPETE_EXIT_SETUP_ERROR;
+        }
+        opts->shadow_quality = (openpete_shadow_quality_t)quality;
         i++;
     } else if (strcmp(a, "--lod") == 0) {
         if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;

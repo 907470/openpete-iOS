@@ -56,7 +56,6 @@
 #include <stdatomic.h>
 #include "openpete_thread_roles.h"  /* sim: every static below is the sim role's */
 
-extern void     func_8004EBA8(CPUState* cpu);  /* the real dome renderer */
 extern unsigned openpete_frame;
 
 

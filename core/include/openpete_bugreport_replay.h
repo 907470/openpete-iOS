@@ -89,10 +89,12 @@ void openpete_bugreport_replay_step(const CPUState* cpu) OP_REQUIRES(sim);
 
 /** @brief Compare one tick's region-hash row with the bundle's row of the same frame.
  *
+ * A bundle whose rows are FNV-1a-64 is compared with the FNV-1a-64 hashes
+ * of the state in RAM instead of @p total and @p per.
  * @param frame openpete_frame after the tick.
  * @param vbl openpete_vbl after the tick.
- * @param total The total hash.
- * @param per The per-region hashes (openpete_state_region_count entries). */
+ * @param total The recorder's total hash (XXH3-64).
+ * @param per The recorder's per-region hashes (openpete_state_region_count entries). */
 void openpete_bugreport_replay_tick(unsigned frame, int vbl, uint64_t total, const uint64_t* per)
     OP_REQUIRES(sim);
 

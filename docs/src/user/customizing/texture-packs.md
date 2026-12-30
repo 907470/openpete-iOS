@@ -68,7 +68,9 @@ original texture, so the way to start is to dump the originals:
    (default unset: nothing is dumped) to an empty folder, launch, and play
    through the areas to cover. Every texture drawn is written there once,
    under its name, and `index.tsv` in the folder lists each file.
-2. Edit or upscale the PNGs at any resolution. Keep each file name.
+2. Edit or upscale the PNGs at any resolution. Keep each file name. A file
+   you changed in the dump folder stays as you left it when you dump into
+   the folder again; delete it to get the original back.
 3. Copy the edited files into `assets/textures/<game>/`. Leave `index.tsv`
    out; it is not a texture.
 

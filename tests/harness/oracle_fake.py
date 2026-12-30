@@ -24,13 +24,14 @@ CLOCK = (CLOCK_LOADED + "psxtrace: clock: vblpos delivered=11 covered=2 late=1 s
          " spuq charged=22 unmatched=1 unmade=0 of 22; key-on rows before the SPU clock's seed=0 (seed tick 1);"
          " spureg charged=33 of 33; vblpos read rows=0 loads counted=0 delivered=0\n"
          "psxtrace: clock: late rows whose target the reference had entered before the wait: 0 of 1\n"
+         "psxtrace: schedule: own SPU clock: 7 waits compared and 1 that lasted over no VBLANK; the distance to the recorded clock has -1 samples of room\n"
          "psxtrace: schedule: memory: @n@ records compared, 0 differ (first 0, last 0)\n")
 GUARD = "subtick-view: RAM guard: armed_presents=37 armed_windows=37 hits=0\n"
 FILLED = "sector-filled: windows=4 engaged=2 walks=90 notree=30 ticks=60 computes=5\n"
 ROWS = {
     "stock": ({}, ""),
-    "clock": ({"clock": True}, CLOCK),
-    "windows": ({"clock": True, "load_windows": True},
+    "clock": ({"clock": True, "memory": True}, CLOCK),
+    "windows": ({"clock": True, "memory": True, "load_windows": True},
                 "psxtrace: load windows: 3 closed; regions differed up to 22 of 32 VBLs past a read's end (record 7)\n" + CLOCK),
     "psycross": ({"native_feed": False}, ""),
     "windowed": ({"windowed": True, "ram_guard": True},
@@ -71,6 +72,7 @@ thunks: CdRead sectors=1 buf=0x8006D264 mode=0x80 ra=0x80050758 hit=1 vbl=6
 psxtrace: zero-change regions justified (constant_ok): crt0_heap
 psxtrace: zero-change regions unjustified: none
 psxtrace: schedule: consumed 9/9 waited VSync rows, 3/3 reads (3 sync, 0 async), 1/1 seeds; CdSync polls: 8 answered from the reference, 6 of the reference's unmade
+psxtrace: schedule: own VSync: 9 of 9 waits compared, 0 of another length (first in record 0), 1 entered just before a VBLANK, 8 of 8 returns and 13 of 13 queries compared, 0 off the first one's distance (first in record 0), 0 in flight at the end
 cdrom: controller streams: 6 CdlReadS compared with the sector of the reference's CdlSetloc, 0 with none recorded
 cdrom: controller stream the recording ends before: sector 164468, filter 1 7, as its last two commands say
 psxtrace: schedule: CdSync polls answered otherwise by openpete: 3 of 8, digest 0x00000000000000ab
@@ -120,7 +122,7 @@ def healthy(row="stock", records=RECORDS, reached=None, golden="golden.bin", bui
     want = {"schema": 5, "game": "spyro-2", "golden": golden, "opened": golden, "golden_build": build, "reference": "ares",
             "reference_id": build, "binary": "b" * 64, "module": "c" * 64, "module_ran": "c" * 64, "disc": "d" * 64, "records": records,
             "truncate": 0 if reached is None else 100, "reach": reached or 0, "exit_code": 0, "gte": True, "tolerated": "strict", "clock": False,
-            "load_windows": False, "schedule": True, "windowed": False, "mods": False, "ram_guard": False,
+            "load_windows": False, "schedule": True, "boot_waits": 1, "memory": False, "windowed": False, "mods": False, "ram_guard": False,
             "reextract": False, "native_feed": True, "terrain_cache": False, "sector_filled": "-", "runahead": 0, "scan_watch": False,
             "ident_audit": False, "card_left": "-", "card_reference": "-", "music_rt_cleared_min": 1, "music_rt_clear_max": 0,
             "constant_regions": {}, "constant_reason": "-", "allowed": [], "with": []}
@@ -197,7 +199,9 @@ SPOILS = {
     "clean-but-failed": ("stock", "verifier", sub(r"clean \(hard_failed=0", "clean (hard_failed=1")),
     "no-gte-line": ("stock", "gte", drop("gte: records")),
     "gte-not-hashed": ("stock", "gte", sub("records=39 mismatches=0 (.*)ops_hashed=900", r"records=0 mismatches=0 \1ops_hashed=0")),
+    "gte-fewer-hashed": ("stock", "gte", sub("ops_hashed=900", "ops_hashed=1")),
     "gte-reference-empty": ("stock", "gte", sub("ref_ops=900", "ref_ops=0")),
+    "gte-reference-empty-and-all-differ": ("stock", "gte", sub("mismatches=0 (ops_hashed=900) ref_ops=900(.*)", r"mismatches=39 \1 ref_ops=0\2" + r"\npsxtrace: gte row: 1" * 39)),
     "gte-one-skipped": ("stock", "gte", sub("records=39 (.*)skipped=0", r"records=38 \1skipped=1")),
     "gte-rows-missing": ("stock", "gte", sub("records=39 (.*)skipped=0", r"records=30 \1skipped=9")),
     "gte-rows-lost": ("stock", "gte", sub("gte: records=39", "gte: records=30")),
@@ -219,11 +223,13 @@ SPOILS = {
     "clock-one-more-late": ("clock", "replay", sub("delivered=11 covered=2 late=1", "delivered=10 covered=2 late=2")),
     "clock-one-more-unmatched": ("clock", "replay", sub("unmatched=1", "unmatched=2")),
     "late-row-missed": ("clock", "replay", sub("before the wait: 0 of 1", "before the wait: 1 of 1")),
-    "memory-differs": ("clock", "records", sub("40 records compared, 0 differ", "40 records compared, 1 differ")),
-    "memory-one-not-compared": ("clock", "records", sub("40 records compared, 0", "39 records compared, 0")),
-    "memory-not-compared": ("clock", "records", sub("40 records compared, 0", "0 records compared, 0")),
-    "memory-says-nothing": ("clock", "records", drop("records compared, 0 differ")),
-    "memory-not-loaded": ("clock", "replay", drop("memory: 40 hashes")),
+    "memory-differs": ("clock", "level-memory", sub("40 records compared, 0 differ", "40 records compared, 1 differ")),
+    "memory-one-not-compared": ("clock", "level-memory", sub("40 records compared, 0", "39 records compared, 0")),
+    "memory-not-compared": ("clock", "level-memory", sub("40 records compared, 0", "0 records compared, 0")),
+    "memory-says-nothing": ("clock", "level-memory", drop("records compared, 0 differ")),
+    "memory-not-loaded": ("clock", "level-memory", drop("memory: 40 hashes")),
+    "memory-line-reworded": ("clock", "level-memory", sub("memory: 40 hashes", "memory:  40 hashes")),
+    "memory-one-hash-short": ("clock", "level-memory", sub("memory: 40 hashes", "memory: 39 hashes")),
     "memory-range-cut": ("clock", "replay", sub("RAM, 96 bytes", "RAM, 92 bytes")),
     "clock-no-spu": ("clock", "clock", sub("spuq charged=22", "spuq charged=0")),
     "clock-no-register": ("clock", "clock", sub("spureg charged=33", "spureg charged=0")),
@@ -277,6 +283,7 @@ SPOILS = {
     "region-beyond-the-end": ("clock", "sums", lambda log: sub("hash_mismatches=0 first_div_frame=0", "hash_mismatches=1 first_div_frame=41")(
         sub("^native-feed", "psxtrace: region row: g_Spu 1 41 41 00000000000000aa\nnative-feed")(log))),
     "staging-mismatch": ("stock", "staging", sub("9 check\\(s\\), 0 mismatch", "9 check(s), 5 mismatch")),
+    "staging-nothing-checked": ("stock", "staging", sub("9 check\\(s\\), 0 mismatch", "0 check(s), 0 mismatch")),
     "nothing-said-of-staging": ("stock", "staging", drop("slot-0 staging")),
     "a-divergence-and-the-end": ("stock", "stop", complains("[error] psxtrace: DIVERGED (memory) at frame=7 region=1 (x) op=0x0000000000000001 oracle=0x0000000000000002 (record 8)", 1, 0)),
     "three-parts-failed": ("stock", "complaints", sub("^native-feed", "[rhi/vk] pipeline libraries: 33 parts (3 failed) destroyed\nnative-feed")),
@@ -304,6 +311,24 @@ SPOILS = {
     "waits-one-of-one": ("stock", "replay", sub("consumed 9/9", "consumed 1/1")),
     "waits-none-of-none": ("stock", "replay", sub("consumed 9/9", "consumed 0/0")),
     "library-query-unmade": ("stock", "replay", sub("9 answered from the reference's responses, 0 of", "8 answered from the reference's responses, 1 of")),
+    "own-wait-longer": ("stock", "own-vsync", sub("0 of another length", "1 of another length")),
+    "own-counter-off": ("stock", "own-vsync", sub("0 off the first", "1 off the first")),
+    "own-counts-cleared": ("stock", "own-vsync", lambda log: sub("13 of 13 queries", "5 of 5 queries")(sub("8 of 8 returns", "7 of 7 returns")(log))),
+    "own-return-never-compared": ("stock", "own-vsync", sub("8 of 8 returns", "7 of 8 returns")),
+    "own-return-in-flight-at-the-golden-end": ("stock", "own-vsync", lambda log: sub("0 in flight", "1 in flight")(sub("8 of 8 returns", "7 of 8 returns")(log))),
+    "own-vsync-says-nothing": ("stock", "own-vsync", drop("own VSync")),
+    "own-waits-none-owed": ("stock", "own-vsync", sub("9 of 9 waits compared", "0 of 0 waits compared")),
+    "own-returns-none-owed": ("stock", "own-vsync", sub("8 of 8 returns", "0 of 0 returns")),
+    "own-queries-none-owed": ("stock", "own-vsync", sub("13 of 13 queries", "0 of 0 queries")),
+    "own-wait-not-compared": ("stock", "own-vsync", sub("9 of 9 waits compared", "8 of 9 waits compared")),
+    "own-return-not-compared": ("stock", "own-vsync", sub("8 of 8 returns", "7 of 8 returns")),
+    "own-query-not-compared": ("stock", "own-vsync", sub("13 of 13 queries", "12 of 13 queries")),
+    "own-spu-off": ("clock", "own-spu-clock", sub("has -1 samples", "has -2 samples")),
+    "own-spu-never-compared": ("clock", "own-spu-clock", sub("7 waits compared and 1 ", "0 waits compared and 8 ")),
+    "own-spu-not-at-each-wait": ("clock", "own-spu-clock", sub("7 waits compared and 1 ", "6 waits compared and 1 ")),
+    "own-spu-says-nothing": ("clock", "own-spu-clock", drop("own SPU clock")),
+    "own-vsync-cut": ("stock", "own-vsync", sub(r"0 off the first one's distance \(first in record 0\)", "0 off ")),
+    "own-vsync-joined": ("stock", "own-vsync", sub(r"(psxtrace: schedule: own VSync: .*) 0 off( the first.*)", r"\1 1 off\2\1 0 off\2")),
     "polls-one-more-unmade": ("stock", "replay", sub("reference, 6 of", "reference, 7 of")),
     "polls-one-fewer-answered": ("stock", "replay", sub("polls: 8 answered", "polls: 7 answered")),
     "stream-with-none-recorded": ("stock", "replay", sub("CdlSetloc, 0 with", "CdlSetloc, 1 with")),
@@ -364,6 +389,8 @@ SPOILS = {
     "ram-written": ("windowed", "ram-guard", sub("^sub-tick", "GUEST RAM WRITTEN at 0x1\nsub-tick")),
     "guard-hit": ("windowed", "ram-guard", sub("hits=0", "hits=1")),
     "guard-unarmed": ("windowed", "ram-guard", sub("armed_presents=37", "armed_presents=0")),
+    "no-intermediate-scene-and-no-record": ("windowed", "windowed", lambda log: sub("summary: records=40", "summary: records=0")(sub("18 intermediate", "0 intermediate")(log))),
+    "few-sub-ticks": ("windowed", "windowed", sub("18 intermediate", "1 intermediate")),
     "scene-lost": ("windowed", "windowed", sub("43 scene", "44 scene")),
     "stage-lost": ("windowed", "windowed", sub("1 staged", "0 staged")),
     "nothing-re-extracted": ("re-extract", "re-extract", sub("re-extracts=9", "re-extracts=0")),

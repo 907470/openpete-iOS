@@ -201,6 +201,7 @@
 "knob:screenshot" = "playing/recording.md#screenshots"
 "knob:sector_visibility" = "graphics/quality.md#sector-visibility"
 "knob:sfx" = "customizing/audio.md#audio"
+"knob:shadow_quality" = "graphics/quality.md#shadows"
 "knob:skip_to_cutscene" = "playing/practice-tools.md#starting-in-a-level"
 "knob:skip_to_level" = "playing/practice-tools.md#starting-in-a-level"
 "knob:ssaa" = "graphics/quality.md#supersampling"

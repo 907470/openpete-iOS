@@ -1036,27 +1036,38 @@ static void mc_timeout(CPUState* cpu) {
     cw_row("F %u %02x", port, 0x11u);
 }
 
+/** @brief Report whether the reference's controller and card handler ran on a vblank.
+ *
+ * It ran where the schedule saw it poll the pad. It also ran, without a poll,
+ * where it gave a transfer up: the recording says where, or else the last
+ * vblank before a poll is taken for it.
+ * @param vbl Reference vblank count.
+ * @param active Whether a transfer is in progress.
+ * @return 1 when it ran or no recording covers the vblank. */
+static int handler_ran(uint32_t vbl, int active) OP_REQUIRES(sim) {
+    int known = 0;
+    if (openpete_sched_sio0_served(vbl, &known) || !known) return 1;
+    if (!active) return 0;
+    const int gave_up = openpete_sched_card_abort(vbl, &known);
+    return known ? gave_up : openpete_sched_sio0_served(vbl + 1u, NULL);
+}
+
 /* One vblank interrupt of the card driver (firstStageCardAction).
  * The handler runs only on the vblanks the reference's controller handler
- * ran on: a vblank the schedule marks unserved is skipped, unless a
- * transfer is in progress and the following vblank is served, which is
- * the abort's own vblank (the abort returns before the pad poll, so the
- * recorder saw no command there either). */
-void openpete_psx_bios_vbl(CPUState* cpu) {
+ * ran on (handler_ran). */
+void openpete_psx_bios_vbl(CPUState* cpu) OP_REQUIRES(sim) {
     openpete_psx_bios_vbl_at(cpu, openpete_sched_pos() + 1u);
 }
 
 int openpete_psx_bios_card_busy(void) { return kw(K_MC_STARTED) && kb(K_MC_ACTIVE) != 0u; }
 
-void openpete_psx_bios_vbl_at(CPUState* cpu, uint32_t vbl) {
+void openpete_psx_bios_vbl_at(CPUState* cpu, uint32_t vbl) OP_REQUIRES(sim) {
     /* A held transfer whose anchor never came ends before the next step. */
     if (s_xf.live) { s_xf_fallbacks++; mc_xfer_run(cpu, UINT32_MAX); }
     if (!kw(K_MC_STARTED)) return;
     s_step_key = vbl;
-    int known = 0;
-    const int served = openpete_sched_sio0_served(vbl, &known);
     const int active = kb(K_MC_ACTIVE) != 0u;
-    if (known && !served && !(active && openpete_sched_sio0_served(vbl + 1u, NULL))) { cw_row("P - %u", vbl); return; }
+    if (!handler_ran(vbl, active)) { cw_row("P - %u", vbl); return; }
     static const uint16_t k_specs[5] = { EV_SPEC_IOE, EV_SPEC_ERROR, EV_SPEC_TIMOUT, 0x0200u, EV_SPEC_NEW };
     for (int i = 0; i < 5; i++) undeliver_event(EV_CLASS_CARD, k_specs[i]);
     if (active) { cw_row("P a %u", vbl); mc_timeout(cpu); return; }

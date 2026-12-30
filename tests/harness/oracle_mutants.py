@@ -12,8 +12,17 @@ expectation forgotten, so a new check or a new part has its mutant without a
 line here. The rest are weakenings by hand; a mutant whose text is no longer
 in the file fails the run, so the list follows the code.
 
-Exit 0 when every mutant is noticed, 2 when one is not. No game runs."""
+A mutant is noticed when an assertion of a test fails, and fails again with
+its case run alone, since a loaded machine fails one too. A test that is
+killed, does not start or ends in an exception has compared nothing: the next
+test is asked. A mutant with no other end is counted apart as ERROR ONLY: it
+breaks the program or a test instead of weakening a check, and is to be planted
+so that the program runs and is only wrong.
+
+Exit 0 when every mutant is noticed by an assertion, else 2; 2 also for a WORD
+that no mutant's name holds. No game runs."""
 import argparse
+import collections
 import concurrent.futures
 import re
 import shutil
@@ -34,6 +43,9 @@ REPLAY = "tools/oracle_replay.py"
 INPUTS = "scripts/lib/oracle_inputs.sh"
 PLAIN = "scripts/lib/oracle_plain.sh"
 SOUND = "tools/reference/sidecar_check.py"
+MANIFEST = "tools/reference/golden_manifest.py"
+CAPTURE = "scripts/capture_golden.sh"
+RUNNER = "tools/run_to_its_end.py"
 TESTS = ("test_oracle_verdict.py", "test_golden_identity.py", "test_soak_row.py", "test_oracle_callers.py")
 
 # (name, file, text, replacement)
@@ -71,7 +83,7 @@ BY_HAND = [
     ("a limit past the end excuses the numbers", JUDGE, 'short=run.want["truncate"] > 0 and not run.complete', 'short=run.want["truncate"] > 0'),
     ("srand's own argument is not stored", REPLAY, '("srand arguments replaced", SEED.findall(log))', '("srand arguments replaced", [])'),
     ("a memory row needs no hash", SOUND, '"mem": ("ddh", 0,', '"mem": ("ddh", 1,'),
-    ("a VBLANK row's clock may step back", SOUND, '"vblpos": ("dddwxXdXDDdXDD", 3, 10,', '"vblpos": ("dddwxXdXDDdXDD", 3, None,'),
+    ("a VBLANK row's clock may step back", SOUND, '"vblpos": ("dddwxXdXDDdXDDW", 4, 10,', '"vblpos": ("dddwxXdXDDdXDDW", 4, None,'),
     ("a red table drops its logs", "scripts/check_psx_oracle_all.sh", "            0|64) rm -rf", "            *) rm -rf"),
     ("a short smoke is red", "scripts/check_psx_oracle_all.sh", "(( WIN_SMOKE )) && green=4", "(( WIN_SMOKE )) && green=0"),
     ("empty lines take the square of their number", REPLAY, 'LINE = re.compile(r"((?:psxtrace', 'LINE = re.compile(r"\\s*((?:psxtrace'),
@@ -96,6 +108,21 @@ BY_HAND = [
     ("errors and warnings are one sum", JUDGE, "    elif said[0] != shown:\n", "    elif sum(map(int, said[0])) != sum(map(int, shown)):\n"),
     ("a run need not count its complaints", JUDGE, "    if len(said) != 1:\n        out.append(fail(f\"the run says", "    if len(said) > 1:\n        out.append(fail(f\"the run says"),
     ("a late loop is excused in every row", JUDGE, "    if run.want[\"windowed\"]:\n        late", "    if True:\n        late"),
+    ("any number of late loops passes", JUDGE, "    if len(late) <= LATE_LOOPS and ", "    if "),
+    ("a loop may come late by any time", JUDGE, " and max(late, default=0) <= LATE_MS:", ":"),
+    ("want of cores excuses a late loop", JUDGE, '        return []\n    beyond = ', '        return []\n    if share is not None and share >= WAITED:\n        return []\n    beyond = '),
+    ("a late loop never fails", JUDGE, '"too-few-cores") if share is not None and share >= WAITED else fail(beyond)]', '"too-few-cores")]'),
+    ("the first late loop decides", JUDGE, "and max(late, default=0) <= LATE_MS", "and (late or [0])[0] <= LATE_MS"),
+    ("nobody notes how late the loop came", JUDGE, '    run.note(f"windowed: {text}")\n', ""),
+    ("the figure is taken from any line", JUDGE, "over \\d+ s\\n\\Z", "over \\d+ s\\n"),
+    ("a run nobody measured lacked cores", JUDGE, "if said and float(said[1]) else None", "if said and float(said[1]) else 9.0"),
+    ("few scenes are always the machine's", JUDGE, '"too-few-cores" if share is not None and share >= WAITED else', '"too-few-cores" if True else'),
+    ("one scene between ticks is enough", JUDGE, "    elif intermediate < SUBTICK_SHARE * run.records:", "    elif intermediate < 2:"),
+    ("everybody's threads are the run's", RUNNER, "split()[3] == self.session:", "split()[3]:"),
+    ("only a process's first thread is seen", RUNNER, 'for thread in os.listdir(f"{self.PROC}/{pid}/task"))', 'for thread in [pid])'),
+    ("the launcher looks once", RUNNER, "not self.done.wait(self.LOOK):", "not self.done.wait(self.LOOK) and not self.seen:"),
+    ("a thread that has gone hides the others", RUNNER, "            except (OSError, ValueError):   # it has just ended, or the system does not say\n                continue", "            except (OSError, ValueError):\n                break"),
+    ("what a thread ran counts as waited", RUNNER, "for n in (0, 1))", "for n in (0, 0))"),
     ("any slip is a late loop", JUDGE, "LATE_LOOP.fullmatch(x[1])]", "'sim slip' in x[1]]"),
     ("a late loop may be an error", JUDGE, 'if x[0] == "warn" and LATE_LOOP', "if LATE_LOOP"),
     ("a mod's raw address is excused in every row", JUDGE, "    if run.want[\"mods\"]:\n", "    if True:\n"),
@@ -127,12 +154,22 @@ BY_HAND = [
     ("a stop may be anywhere", JUDGE, "if int(record) != run.records or int(frame) + 1 != run.records or", "if"),
     ("a stop's reason need not agree", JUDGE, 'run.log) != [f"{reason} at frame', 'run.log)[:0] != [][:0] and [f"{reason} at frame'),
     ("the schedule's failure need not be said", JUDGE, "    if schedule and run.log.count", "    if False and run.log.count"),
-    ("the text of a stop is not stored", REPLAY, "    if stops:\n", "    if False:\n"),
+    ("the text of a stop is not stored", REPLAY, '= "; ".join(stops)\n', '= "stopped"\n'),
     ("a region may reach past the end", JUDGE, "< max(run.records, 0)", "< 1 << 30"),
     ("music starts are not summed", JUDGE, '("music starts", streams, ', '("music starts", len(re.findall(r"music: stream start: ", run.log)), '),
     ("a staging mismatch passes", JUDGE, "check\\(s\\), 0 mismatch", "check\\(s\\), \\d+ mismatch"),
     ("a hang at the exit passes", JUDGE, "    out += [fail(text) for text in re.findall(r\"^\\[psx-oracle\\] stopped: (.*)\", run.log, re.M)]\n", ""),
     ("a hang is not made once more", "tests/harness/check_psx_oracle.sh", "for _try in 1 2; do\nop_own_run", "for _try in 2; do\nop_own_run"),
+    ("the second try is judged by the first one's expectation", GATE, 'rm -f "${RESULT:?}" "${VERDICT_DIR:?}/expect.json"', 'rm -f "${RESULT:?}"'),
+    ("a first run that hung is not judged", "tests/harness/check_psx_oracle.sh", "case $? in 0|4|5) ;; *) echo", "case 0 in 0|4|5) ;; *) echo"),
+    ("a movie that was not played is accepted", "tools/reference/golden_manifest.py", 'if int(said.get("entries", 0)) - args.records not in (0, 1) or', "if False and"),
+    ("a movie read twice too often is accepted", "tools/reference/golden_manifest.py", "not in (0, 1)", "not in (0, 1, 2)"),
+    ("a movie read once more anywhere is accepted", "tools/reference/golden_manifest.py", " and not cut_off(played, golden)", " and False"),
+    ("a sidecar of another build is accepted", "tools/reference/golden_manifest.py", 'if line.lstrip("# ").startswith("psxtrace-") and', "if False and"),
+    ("a golden that is not there has a manifest", "tools/reference/golden_manifest.py", "if golden not in files:", "if False:"),
+    ("a recipe may name the recorder's own files", "tools/reference/golden_manifest.py", 'if name.split("=")[0] in OWN]', "if False]"),
+    ("any console image is accepted", "tools/reference/golden_manifest.py", "if args.bios and sha256", "if False and sha256"),
+    ("a golden of another console passes without the image", "tools/reference/golden_manifest.py", 'if held.get("bios") !=', 'if False and held.get("bios") !='),
     ("a second try is not told", "tests/harness/check_psx_oracle.sh", 'WITH+=("a second try, the first hung at its exit")\n', ""),
     ("a second exit passes", JUDGE, "if len(ends) != 2 or ends[0] != ends[1]:", "if ends[-1] != ends[-2]:"),
     ("the end may come first", JUDGE, "    if marks != sorted(marks):\n", "    if False:\n"),
@@ -151,6 +188,27 @@ BY_HAND = [
     ("the judged log need not be this one", "scripts/soak_oracle_row.py", '["log"] == digest else', '["log"] else'),
     ("one conversion of four is judged", JUDGE, "if any(map(int, bad))", "if int(bad[0])"),
     ("placed lines are not stored", REPLAY, "*((name, form.findall(log)) for name, form in PLACED), ", ""),
+    ("fewer returns owed than the recording holds pass", JUDGE, 'if returned < answered - run.want["boot_waits"]:', "if False:"),
+    ("an answer in flight at the golden's end passes", JUDGE, 'if flying > 1 or run.reason == "psxtrace-eof" or', "if flying > 1 or"),
+    ("two answers in flight pass", JUDGE, "if flying > 1 or run.reason", "if run.reason"),
+    ("an answer in flight that is not missing passes", JUDGE, " or sorted((returned - returns, queried - queries)) != [0, 1]", ""),
+    ("level memory is owed by what the run says", JUDGE, 'lambda want, complete: want["memory"], check_level_memory', 'lambda want, complete: False, check_level_memory'),
+    ("level memory is not asked of the recording", GATE, '[[ -f "$TRACE.mem" ]] && _memory=1', "true"),
+    ("fewer GTE commands hashed than recorded pass", JUDGE, "if not mismatches and ops != ref_ops:", "if False:"),
+    ("a run that checked no pad passes", JUDGE, 'if re.match(r"slot-0 staging: 0 check", row):', "if False:"),
+    ("own waits of a short run are not judged", JUDGE, '("own-vsync", lambda want, complete: want["schedule"], ', '("own-vsync", lambda want, complete: want["schedule"] and complete, '),
+    ("a longer wait of its own passes", JUDGE, "if longer or off else []", "if off else []"),
+    ("a counter of its own that slips passes", JUDGE, "if longer or off else []", "if longer else []"),
+    ("an SPU clock that is off by one sample more passes", JUDGE, "SPU_ROOM = -1", "SPU_ROOM = -2"),
+    ("an SPU clock without the room rounding takes is refused", JUDGE, "SPU_ROOM = -1", "SPU_ROOM = 0"),
+    ("the waits answered need not be the schedule's", JUDGE, "    if not consumed or answered != int(consumed[1]):\n", "    if False:\n"),
+    ("an SPU clock never compared is no empty run", JUDGE, "    if not compared:\n        return [vacuous(\"schedule: openpete's own SPU", "    if False:\n        return [vacuous(\"schedule: openpete's own SPU"),
+    ("an SPU clock not looked at in each wait passes", JUDGE, "if not vsync or compared + none != int(vsync[4]):", "if not vsync:"),
+    ("own values need not be compared", JUDGE, "        elif compared != owed:\n", "        elif False:\n"),
+    ("own values that nothing is owed pass", JUDGE, "        if not owed:\n", "        if False:\n"),
+    ("own returns are not looked at", JUDGE, '("wait returns", returns, returned), ', ""),
+    ("own queries are not looked at", JUDGE, ', ("queries", queries, queried))', ")"),
+    ("a cut line of its own passes", JUDGE, "m = OWN_VSYNC.fullmatch(row)", "m = re.match(OWN_VSYNC.pattern.split(' the first')[0], row)"),
     ("cut rows pass", JUDGE, "        if sums != seen:\n", "        if sums < seen:\n"),
     ("a run of none passes", SOUND, "if not 1 <= length <=", "if not 0 <= length <="),
     ("a run of any length passes", SOUND, "<= longest(kind, row):", "<= 1 << 40:"),
@@ -177,7 +235,7 @@ BY_HAND = [
     ("a short run reads PASS", JUDGE, "PASS if run.complete else TRUNCATED", "PASS"),
     ("VACUOUS outranks FAIL", JUDGE, "verdict = FAIL if FAIL in levels else VACUOUS if levels else clean", "verdict = VACUOUS if VACUOUS in levels else FAIL if levels else clean"),
     ("an unknown field passes", JUDGE, "    if names - set(FIELDS):", "    if False:"),
-    ("a missing field passes", JUDGE, "    if set(FIELDS) - names:", "    if False:"),
+    ("a missing field passes", JUDGE, "    if set(FIELDS) - names:", "    for name in set(FIELDS) - names:\n        data[name] = FIELDS[name][0]()\n    if False:"),
     ("a row more passes", LISTS, 'out += [f"{cls}: in the run and not listed: {row}" for row in left]', "pass"),
     ("a row less passes", LISTS, 'out.append(f"{cls}: listed and not in the run: {row}")', "pass"),
     ("a region of a short run is not owed", LISTS, "        if records is not None and cls == \"counts\":", '        if records is not None and cls in ("counts", "regions"):'),
@@ -199,7 +257,7 @@ BY_HAND = [
     ("a gap in the numbers is accepted", SOUND, "        if gapless and number != len(seen):", "        if False:"),
     ("a lost last row is accepted", SOUND, "    if not said or int(said[1]) not in (calls, calls + skipped):", "    if not said:"),
     ("a file without its count is accepted", SOUND, "    if not said or int(said[1]) not in", "    if said and int(said[1]) not in"),
-    ("a malformed row is accepted", SOUND, "        if not form.fullmatch(text):", "        if not form.match(text):"),
+    ("a malformed row is accepted", SOUND, "        if not form.fullmatch(text):", "        text = (form.match(text) or [text])[0]\n        if not form.fullmatch(text):"),
     ("a short hash is accepted", SOUND, '"h": r"[0-9a-f]{16}"', '"h": r"[0-9a-f]+"'),
     ("a tick of - is accepted", SOUND, '"d": r"-?\\d+", "x"', '"d": r"-?\\d+|-", "x"'),
     ("a changed golden is accepted", "tools/reference/golden_manifest.py", "if was[name] != are[name]]", "if False]"),
@@ -208,7 +266,7 @@ BY_HAND = [
     ("a configuration passes", INPUTS, "|OPENPETE_CONFIG|", "|"),
     ("another boot timing passes", INPUTS, "|OPENPETE_SCHED_BOOT_OWN|", "|"),
     ("an escape is not told", INPUTS, '                ALLOWED+=("$k=${!k}: $reason") ;;', "                ;;"),
-    ("an added variable is not named", INPUTS, '            *) WITH+=("$k=${!k}") ;;', "            *) ;;"),
+    ("an added variable is not named", INPUTS, '            *) WITH+=("$k=${!k}") ;;', '            *) [[ "$k" != OPENPETE_BIOS_SHA256 ]] || WITH+=("$k=${!k}") ;;'),
     ("an added flag is not named", INPUTS, '        WITH+=("$a")\n', ""),
     ("the log's level passes", INPUTS, "            OPENPETE_LOG|OPENPETE_LOG_FILE|", "            OPENPETE_LOG_FILE|"),
     ("a log level flag passes", INPUTS, "|--log-level|", "|"),
@@ -243,13 +301,22 @@ BY_HAND = [
     ("control characters pass", GATE, '    [[ "$_a" != *[[:cntrl:]]* ]] ||', "    true ||"),
     ("a short golden passes", GATE, 'if [[ "$TRACE_RECORDS" != "$RECORDS" ]]; then', "if false; then"),
     ("a golden without its GTE sidecar passes", GATE, 'if [[ ! -f "$TRACE.gte" ]]; then', "if false; then"),
-    ("missing sidecars pass", GATE, "if (( ${#_missing[@]} )); then", "if false; then"),
     ("frozen goldens are not checked", INPUTS, '    if [[ "$REF_CAPTURE" != yes ]]; then', '    if [[ "$REF_CAPTURE" != yes ]]; then return 0; fi\n    if false; then'),
-    ("a golden the archive holds is captured", GATE, '    if archive_holds; then\n        absent', '    if false; then\n        absent'),
     ("an archived set counts unread", GATE, '2>&1)" && return 0\n', '2>&1)" || true; return 0\n'),
     ("the earlier recording is offered a set", GATE, 'if [[ "$REF_CAPTURE" == yes && "$GOLDEN_BUILD" == ', 'if [[ "$REF_CAPTURE" == none && "$GOLDEN_BUILD" == '),
     ("a copy's numbers go by its folder", GATE, 'if [[ "$REFERENCE" != earlier ]]; then\n    _replay=', 'if false; then\n    _replay='),
-    ("a capture replaces sidecars", "scripts/capture_golden.sh", '[[ -z "$(compgen -G "$OUT.*")" ]] ||', "true ||"),
+    ("a capture replaces sidecars", CAPTURE, '[[ -z "$(compgen -G "$OUT.*")" ]] ||', "true ||"),
+    ("a capture mixes with another", CAPTURE, 'flock -n 7 ||', "true ||"),
+    ("a capture reads the files themselves", CAPTURE, '    RUN_WITH[i + 1]="$COPY"\n', ""),
+    ("the manifest reads the files themselves", CAPTURE, '"${TAKEN[@]}" ', ""),
+    ("a movie gets four passes", CAPTURE, "for pass in 1 2 3 4 5 6 7 8; do", "for pass in 1 2 3 4; do"),
+    ("a capture that lacks a file is accepted", MANIFEST, "sidecar_check.missing(args.golden, args.capture_args, sidecar_check.RECORDS_NOW)]", "[]]"),
+    ("a capture whose card or movie is gone is accepted", MANIFEST, "if what.endswith(NOT_THERE)]", "if False]"),
+    ("a recording without a sidecar is run", GATE, 'if [[ -n "$_missing" ]]; then', "if false; then"),
+    ("another recorder's set is a skip", GATE, "(( ! ${#_others[@]} )) || wrong", "true || wrong"),
+    ("a position's version is not held", SOUND, "if len(row) not in VBLPOS_FIELDS.get(version, ()) or", "if False or"),
+    ("a position's access is not held", SOUND, 'or access is not None and (access not in accesses or named[0] != (access != "-"))', ""),
+    ("the count of positions at a word is not held", SOUND, "if (said or accesses[access]) and (not said or int(said[1]) != accesses[access]):", "if False:"),
     ("an unaccepted golden passes", GATE, 'op_golden_accepted "$GAME" "$TRACE" \\\n    ||', 'op_golden_accepted "$GAME" "$TRACE" || true \\\n    ||'),
     ("a changed golden passes the manifest", INPUTS, '-- "${CAPTURE_ARGS[@]}" || rc=1', '-- "${CAPTURE_ARGS[@]}" || rc=0'),
     ("absent is always a skip", GATE, 'if [[ "${OPENPETE_ORACLE_REQUIRE:-0}" != 0 ]]; then', "if false; then"),
@@ -258,7 +325,7 @@ BY_HAND = [
     ("load windows without the clock pass", GATE, 'elif [[ "$LOAD_WINDOWS" != 0 ]]; then', "elif false; then"),
     ("the clock brings load windows", GATE, 'if [[ "$LOAD_WINDOWS" != 0 ]]; then export', 'if [[ "$REFERENCE_CLOCK" != 0 ]]; then export'),
     ("load windows are not switched on", GATE, "then export OPENPETE_PSXTRACE_LOAD_WINDOWS=1; fi", "then :; fi"),
-    ("the exit code is not passed on", GATE, 'exit_code="$rc"', "exit_code=0"),
+    ("the exit code is not passed on", GATE, 'exit_code="$1"', "exit_code=0"),
     ("a dead judge passes", GATE, '*) verdict=2 ;; esac', '*) verdict=0 ;; esac'),
     ("the log is the caller's", GATE, 'LOG="$VERDICT_DIR/run.log"', 'LOG="${OPENPETE_ORACLE_LOG:-$VERDICT_DIR/run.log}"'),
     ("a full run passes as a short one", "scripts/lib/oracle_call.sh", "    0) echo", "    0) exit 0; echo"),
@@ -267,6 +334,17 @@ BY_HAND = [
     ("soak drops the gate's findings", "scripts/soak_oracle_row.py", "    why += gate_why\n", ""),
     ("soak lets a dead run stop", "scripts/soak_oracle_row.py", 'STOPPED = {"stopped", "divergence"}', 'STOPPED = {"stopped", "divergence", ""}'),
     ("a mod's divergence is any failure", "tools/modtest.py", 'return "" if code == 2 and "divergence" in found', 'return "" if code == 2'),
+    ("a signal at the launcher's start is not held back", RUNNER, "signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)", "signal.pthread_sigmask(signal.SIG_BLOCK, ())"),
+    ("the launcher does not stay for the group", RUNNER, "        while self.stopped and self.send(0)", "        while False and self.send(0)"),
+    ("a signal ignored from the start is taken over", RUNNER, "            if signal.getsignal(number) != signal.SIG_IGN:\n", "            if True:\n"),
+    ("the loss of the output stops nobody", RUNNER, "                    group.stop(signal.SIGTERM)\n                if not armed", "                    pass\n                if not armed"),
+    ("a stopped run has the program's own code", RUNNER, "            code = group.stopped\n", ""),
+    ("a stop is marked after it is sent", RUNNER, "        first = not self.stopped\n", "        first = not self.stopped\n        self.send(number)\n"),
+    ("the launcher's stop is made once more", RUNNER, "[psx-oracle] ended from outside: signal", "[psx-oracle] stopped: ended from outside: signal"),
+    ("a full log leaves the program", RUNNER, "            group.stop(signal.SIGTERM)\n            group.ended()\n            raise", "            raise"),
+    ("a missing output leaves the program", RUNNER, "        except BaseException:", "        except OSError:"),
+    ("the launcher waits for whoever holds it", RUNNER, "        self.give_up()\n", ""),
+    ("an output lost at the last line spoils the code", RUNNER, "lost = not show(why()) or lost", "show(why())"),
     ("the package check goes on", "scripts/check_dist_first_boot.sh", '"$oracle_rc" "$WORK/oracle.log" \\\n    ||', '"$oracle_rc" "$WORK/oracle.log" || true \\\n    ||'),
 ]
 
@@ -286,8 +364,10 @@ def by_code():
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=0"))
         elif field in ("card_left", "card_reference", "tolerated", "sector_filled", "replay"):
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=-"))
-        elif field in ("allowed", "with"):
+        elif field == "allowed":
             out.append((f"gate forgets {field}", GATE, asked[0], f"{field}=[]"))
+        elif field == "with":       # the console image stays: every verdict of the tests names it, and they take it out
+            out.append((f"gate forgets {field}", GATE, asked[0], asked[0].replace("| json_lines", "| grep '^OPENPETE_BIOS_SHA256=' | json_lines")))
     return out
 
 
@@ -303,8 +383,27 @@ def copy_tree(where):
     subprocess.run("git init -q . && git add -A . && git -c user.name=x -c user.email=x@x commit -qm x", shell=True, cwd=where, check=True)
 
 
+def ending(test, tree):
+    """Run a test in TREE; return "" when it passes, "failed" when an assertion fails, alone too, else how it ended."""
+    def go(*words):
+        """Return (exit code, last line, the cases an assertion failed in)."""
+        r = subprocess.run(["nice", "-n", "10", "python3", f"tests/harness/{test}", *words], cwd=tree, capture_output=True, text=True, errors="replace", check=False)
+        cases = re.findall(r"^FAIL: (\w+) \(__main__\.(\w+)", r.stderr, re.M) if r.returncode == 1 else []
+        return r.returncode, (r.stderr.strip().splitlines() or [""])[-1][:100], list(dict.fromkeys(f"{name}.{case}" for case, name in cases))
+
+    how = ""
+    for more in (["-f"], []):       # what ends the first run may stand before the assertion that fails: the second goes on past it
+        code, last, cases = go(*more)
+        if any(go(case)[2] for case in cases):
+            return "failed"
+        if code == 0:
+            return how
+        how = f"exit {code}: {last}"
+    return how
+
+
 def run(mutant, base):
-    """Return (name, what noticed it): a test's name, `nobody`, or why the mutant could not be made."""
+    """Return (name, what noticed it): a test's name, `nobody` with the ends that show nothing, or why the mutant could not be made."""
     name, file, old, new = mutant
     with tempfile.TemporaryDirectory(prefix="oracle-mutant-") as d:
         tree = Path(d) / "t"
@@ -317,10 +416,18 @@ def run(mutant, base):
         check = ["python3", "-m", "py_compile", file] if file.endswith(".py") else ["bash", "-n", file]
         if subprocess.run(check, cwd=tree, capture_output=True, check=False).returncode:
             return name, "it is no program any more"
+        ends = []
         for test in TESTS:
-            if subprocess.run(["nice", "-n", "10", "python3", f"tests/harness/{test}", "-f"], cwd=tree, capture_output=True, check=False).returncode:
+            how = ending(test, tree)
+            if how == "failed":
                 return name, test
-    return name, "nobody"
+            ends += [f"{test} {how}"] if how else []
+    return name, "nobody" + (f" ({'; '.join(ends)})" if ends else "")
+
+
+def outcome(by):
+    """Return which of three ways a mutant ended, from what run() says noticed it: an assertion, an error alone, nothing."""
+    return "noticed" if by.startswith("test_") else "ERROR ONLY" if by.startswith("nobody (") else "UNNOTICED"
 
 
 def main():
@@ -329,8 +436,13 @@ def main():
     ap.add_argument("-j", type=int, default=2, metavar="N", help="mutants at once (default 2)")
     ap.add_argument("words", nargs="*")
     a = ap.parse_args()
-    mutants = [m for m in by_code() + BY_HAND if not a.words or any(w in m[0] for w in a.words)]
-    bad = 0
+    known = by_code() + BY_HAND
+    strange = [w for w in a.words if not any(w in m[0] for m in known)]
+    if strange:
+        print(f"oracle_mutants: no mutant is called {', '.join(strange)}", file=sys.stderr)
+        return 2
+    mutants = [m for m in known if not a.words or any(w in m[0] for w in a.words)]
+    ends = collections.Counter()
     with tempfile.TemporaryDirectory(prefix="oracle-mutants-") as d:
         base = Path(d) / "base"
         base.mkdir()
@@ -340,12 +452,11 @@ def main():
                 print(f"oracle_mutants: {test} fails on the unchanged copy", file=sys.stderr)
                 return 2
         with concurrent.futures.ThreadPoolExecutor(a.j) as pool:
-            for name, noticed in pool.map(lambda m: run(m, base), mutants):
-                good = noticed.startswith("test_")
-                bad += not good
-                print(f"{'noticed  ' if good else 'UNNOTICED'} {name}: {noticed}", flush=True)
-    print(f"oracle_mutants: {len(mutants) - bad} of {len(mutants)} noticed")
-    return 2 if bad else 0
+            for name, by in pool.map(lambda m: run(m, base), mutants):
+                ends[outcome(by)] += 1
+                print(f"{outcome(by):10} {name}: {by}", flush=True)
+    print(f"oracle_mutants: of {len(mutants)}, {ends['noticed']} noticed by an assertion, {ends['ERROR ONLY']} ended in an error alone, {ends['UNNOTICED']} noticed by nothing")
+    return 2 if ends["noticed"] != len(mutants) else 0
 
 
 if __name__ == "__main__":

@@ -4,7 +4,9 @@
 # ticks as well.
 #
 # beast_makers_wall: the control row of the prediction corpus, on the cache path.
-beast_makers_wall.bk2 | 1801 | 40 | 1 2 3 | OPENPETE_TERRAIN_CACHE_FORCE=1
+# The shadow quality turns to high while the game runs, ahead of the window: the
+# led scenes take the setting the committed ones do.
+beast_makers_wall.bk2 | 1801 | 40 | 1 2 3 | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_LIVE_SWITCH=1790:shadow_quality=1
 #
 # The occlusion cull decides from the rects of earlier presents, and a leg's first
 # captured tick has none, so a hidden moby is culled in one leg and drawn in the
@@ -14,3 +16,28 @@ beast_makers_wall.bk2 | 1801 | 40 | 1 2 3 | OPENPETE_TERRAIN_CACHE_FORCE=1
 # it is adopted, and the ticks after it are presented unled. The first of them
 # have no pair and show the tick's end, so the row captures alpha 1.
 pause-menu.bk2 | 1617 | 40 | 1 2 3 | OPENPETE_INTERMEDIATE_ALPHA=1.0 OPENPETE_MOBY_OCCLUSION=0
+#
+# dark-hollow-shadow-2: gems and Gnorcs enter and leave the cull queue inside the
+# window, so a led present that replays the committed tick's queue draws another
+# set; the triangle counts show it where no pixel does.
+dark-hollow-shadow-2.bk2 | 1601 | 20 | 1 2 3 | OPENPETE_MOBY_OCCLUSION=0
+#
+# cliff-town-specular: the specular pass runs on every tick and its set changes
+# inside the window, so a led present that replays the committed tick's specular
+# queue draws another set.
+cliff-town-specular.bk2 | 1601 | 20 | 1 2 3 | OPENPETE_MOBY_OCCLUSION=0
+#
+# town-square-portal-entry: Spyro enters the portal inside the lead, on a tick
+# that draws no mobys. The adopted tick has no pair and shows the tick's end, so
+# the row captures alpha 1.
+town-square-portal-entry.bk2 | 2747 | 20 | 1 2 3 | OPENPETE_INTERMEDIATE_ALPHA=1.0 OPENPETE_MOBY_OCCLUSION=0
+#
+# stone-hill-gem-spyro-occlusion: gems are picked up inside the window, so the
+# game's moby shadow list grows and shrinks from tick to tick. A led present that
+# takes the list or its length from the committed tick loses a shadow or draws one
+# twice.
+stone-hill-gem-spyro-occlusion.bk2 | 1847 | 35 | 1 2 3 | OPENPETE_MOBY_OCCLUSION=0
+#
+# stone-hill-gem-spyro-occlusion at 16:9 with extended LOD: the reveal walk
+# draws the mobys the 4:3 cull leaves out, on the led tick's set.
+stone-hill-gem-spyro-occlusion.bk2 | 1849 | 34 | 1 3 | OPENPETE_MOBY_OCCLUSION=0 --aspect 16:9 --lod extended

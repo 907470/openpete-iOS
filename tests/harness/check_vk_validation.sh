@@ -526,6 +526,16 @@ if [[ "$LEG" == filter ]] && ! ((filt_terrain && filt_scene)); then
     exit 3
 fi
 
+# A run cut off by its limit, or one pg_capture refused, says nothing of what
+# it had still to do: the shutdown, whose errors this check is there for. The
+# bringup leg's run ends with 3, every other with 0.
+ENDS=0
+[[ "$LEG" == bringup ]] && ENDS=3
+if ((rc != ENDS && errors + findings == 0)); then
+    echo "$head verdict=FAIL: the run ended with $rc, not $ENDS; see $LOG"
+    exit 1
+fi
+
 echo "$head verdict=$( ((errors + findings)) && echo FAIL || echo PASS)"
 echo "[vk-validation]   ids: ${ids:-none}"
 ((stale)) && echo "[vk-validation]   stale=$stale: the installed layer predates an extension the renderer chains (unknown VkStructureType)"

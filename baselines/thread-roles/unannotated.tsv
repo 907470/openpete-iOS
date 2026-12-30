@@ -281,14 +281,9 @@ core/diag/psxtrace_schedule.c	-	s_vp_late	static	-
 core/diag/psxtrace_schedule.c	-	s_vp_n	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_next	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_ntgt	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_read_bits	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_read_counted	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_read_delivered	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_read_rows	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_rec	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_skipped	static	-	
 core/diag/psxtrace_schedule.c	-	s_vp_tgt	static	-	
-core/diag/psxtrace_schedule.c	-	s_vp_tread	static	-	
 core/diag/psxtrace_schedule.c	-	s_vs	static	-	
 core/diag/psxtrace_schedule.c	-	s_vs_left	static	-	
 core/diag/psxtrace_schedule.c	-	s_vs_n	static	-	
@@ -697,7 +692,6 @@ core/mods/mod_loader.c	openpete_mods_cfg_row	sbuf	local	-
 core/mods/mod_loader.c	openpete_mods_cfg_row	view	local	-	
 core/mods/mod_loader.c	openpete_mods_prepare	c	local	-	
 core/mods/mod_loader.c	openpete_mods_register_key_defaults	scratch	local	seal	1 writer(s), all before openpete_run
-core/mods/mod_loader.c	openpete_mods_shutdown	s_ran	local	-	
 core/mods/mod_material_resolve.c	-	s_cen_atexit	static	-	
 core/mods/mod_material_resolve.c	-	s_chain_module_pending	static	-	
 core/mods/mod_material_resolve.c	-	s_cls	static	-	
@@ -1928,7 +1922,6 @@ core/rhi/rhi_vulkan.c	-	s_fs_moby_truescope	static	-
 core/rhi/rhi_vulkan.c	-	s_fs_notex	static	-	
 core/rhi/rhi_vulkan.c	-	s_fs_slot_contest	static	atomic	1 storing function(s), none reads it
 core/rhi/rhi_vulkan.c	-	s_knob_source	static	-	
-core/rhi/rhi_vulkan.c	-	s_last_gpu_zone	static	-	
 core/rhi/rhi_vulkan.c	-	s_last_present_h	static	-	
 core/rhi/rhi_vulkan.c	-	s_last_present_image	static	-	
 core/rhi/rhi_vulkan.c	-	s_last_present_w	static	-	
@@ -2076,12 +2069,8 @@ core/runtime/run.c	-	s_knob_shown	static	-
 core/runtime/run.c	-	s_music_volume	static	atomic	1 storing function(s), none reads it
 core/runtime/run.c	-	s_mute	static	-	
 core/runtime/run.c	-	s_psxtrace_active	static	-	
-core/runtime/run.c	-	s_psyx_gl_ctx	static	-	
-core/runtime/run.c	-	s_psyx_gl_win	static	-	
 core/runtime/run.c	-	s_sfx_volume	static	atomic	1 storing function(s), none reads it
 core/runtime/run.c	-	s_skip_mute	static	-	
-core/runtime/run.c	-	s_worker_opts	static	-	
-core/runtime/run.c	-	s_worker_rc	static	-	
 core/runtime/run.c	hand_over_game_window_icon	s_disc_icon	local	-	
 core/runtime/run.c	openpete_cursor_update	cursor_shown	local	-	
 core/runtime/run.c	openpete_thread_split_enabled	v	local	once	= -1, one filler, first reference tests it
@@ -4718,7 +4707,6 @@ games/spyro-1/renderer/particle.c	-	s_part_pc	static	-
 games/spyro-1/renderer/particle.c	-	s_part_pool	static	atomic	1 storing function(s), none reads it
 games/spyro-1/renderer/particle.c	-	s_part_pool_copy	static	-	
 games/spyro-1/renderer/particle.c	-	s_particle_hb	static	-	
-games/spyro-1/renderer/particle.c	-	s_particle_realfn	static	-	
 games/spyro-1/renderer/particle.c	-	s_pcen	static	-	
 games/spyro-1/renderer/particle.c	-	s_pcen_active	static	-	
 games/spyro-1/renderer/particle.c	-	s_pcen_exposed	static	-	

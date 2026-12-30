@@ -106,8 +106,9 @@ void openpete_mod_shader_cache_forget(const char* build_dir, const char* name);
  * @param build_dir A mod's cache directory.
  * @param key Returns the key of filter i, or NULL past the last.
  * @param ud Passed to @p key.
+ * @param stages Nonzero for the stages of the engine alone.
  * @return The number of files deleted. */
-int openpete_mod_shader_cache_sweep_filters(const char* build_dir, const char* (*key)(void* ud, int i), void* ud);
+int openpete_mod_shader_cache_sweep_filters(const char* build_dir, const char* (*key)(void* ud, int i), void* ud, int stages);
 
 /** @brief Delete the cache files of a shared name that nothing can ask for any more: each stamp that no longer holds or records no module it was made from, and the words that no stamp left names.
  *

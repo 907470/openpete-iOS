@@ -4,3 +4,5 @@
 autumn-plains-skelos-badlands-portal-entry.bk2 | 1524-1650 | turns=18 snaps=0
 # Skating on the Colossus rink, a see-through terrain face.
 colossus-ice-skating.bk2 | 1366-1490 | turns=0 snaps=0 ground=60
+# In the air over the water of Idol Springs, whose waves move between the ticks.
+idol-springs-level-entry.bk2 | 2166-2202 | turns=4 snaps=1 ground=19

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # check_vk_create_failure.sh - a Vulkan device creation that fails before
 # vkCreateDevice tears the partial device down without a fault and the run
-# continues on the documented fallback.
+# continues on the documented fallback; a device lost later ends the run
+# with a reason and an exit code of its own.
 #
 # Run: one short run per leg.
 #   instance  --headless with a native screenshot armed, Vulkan loader
@@ -11,6 +12,9 @@
 #             (SDL_VIDEO_DRIVER=offscreen): SDL_Vulkan_CreateSurface fails
 #             where the ICD lacks VK_EXT_headless_surface. Where the ICD
 #             offers it the surface exists and the leg reports SKIP.
+#   lost      --headless with a native screenshot armed and
+#             OPENPETE_VK_FAULT=submit:1: the first queue submit reports a
+#             failure the RHI takes for a lost device.
 #
 # Instrument: the run's exit status and the log lines below.
 #
@@ -23,12 +27,15 @@
 #             could not be created: ` followed by SDL's reason;
 #             `no Vulkan device:` and `continuing on PsyCross's GL window`
 #             logged; rc 0 with `openpete-exit: reason=frame-limit`.
-#   Both: rc below 128 (no signal).
+#   lost      engaged `FATAL: device lost`; `exit: reason=device-lost` and
+#             `openpete-exit: reason=device-lost` with `code=1` logged, the
+#             player's message with OP-E-GPU-LOST written; rc 1.
+#   All: rc below 128 (no signal).
 #
 # Verdict line per leg:
-#   [vk-create-failure] leg=<instance|surface> rc=<n> verdict=PASS|FAIL|SKIP: <why>
+#   [vk-create-failure] leg=<instance|surface|lost> rc=<n> verdict=PASS|FAIL|SKIP: <why>
 #
-# Runtime: about 10 s.
+# Runtime: about 15 s.
 #
 # Usage: tests/harness/check_vk_create_failure.sh [--build-dir=DIR] [--game=G]
 # Exit 0 PASS, 1 FAIL, 64 SKIP (binary or disc missing).
@@ -52,7 +59,7 @@ pg_resolve "$GAME"
 OUT="${PG_BUILD_DIR:-build/linux-release}/vk-create-failure/$GAME"
 mkdir -p "$OUT"
 rm -f "${OUT:?}"/instance.log "${OUT:?}"/surface.log "${OUT:?}"/instance__50-vk.png \
-    "${OUT:?}"/instance__50-og.png
+    "${OUT:?}"/instance__50-og.png "${OUT:?}"/lost.log
 fail=0
 
 # verdict LEG RC WHY: print the leg's line; an empty WHY is a PASS.
@@ -103,6 +110,24 @@ else
     [[ -z "$why" ]] && ! grep -q 'openpete-exit: reason=frame-limit' "$log" && why="no frame-limit exit line"
     verdict surface "$rc" "$why"
 fi
+
+# --- lost: the first submit fails, headless native capture -----------------
+log="$OUT/lost.log"
+op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_VK_FAULT=submit:1 \
+    timeout -s KILL 120 "$PG_BIN" --headless --no-config --disc "$PG_DISC" \
+    --disc-cache 0 "${PG_RUN_ARGS[@]}" --renderer vk --mute 1 --no-card \
+    --vibration 0 --screenshot-native-only --screenshot-on-frame 300 \
+    --screenshot-output "$OUT/lost__{n}.png" --frame-limit 310 \
+    >"$log" 2>&1 </dev/null
+rc=$?
+why=""
+grep -qF 'FATAL: device lost' "$log" || why="no device-loss engagement line"
+(( rc >= 128 )) && why="killed by signal $(( rc - 128 ))"
+[[ -z "$why" ]] && ! grep -q '\] exit: reason=device-lost ' "$log" && why="no device-lost exit line"
+[[ -z "$why" ]] && ! grep -q '^openpete-exit: reason=device-lost .* code=1$' "$log" && why="no openpete-exit line with device-lost and code 1"
+[[ -z "$why" ]] && ! grep -q '^openpete: OpenPete lost the graphics card: .*OP-E-GPU-LOST' "$log" && why="no message for the player"
+[[ -z "$why" && "$rc" != 1 ]] && why="rc $rc, want 1"
+verdict lost "$rc" "$why"
 
 (( fail )) && { echo "vk-create-failure: FAIL"; exit 1; }
 echo "vk-create-failure: PASS"

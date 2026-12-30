@@ -54,11 +54,17 @@ target_link_libraries(present_sched_pt PRIVATE SDL3::Headers)
 set_target_properties(present_sched_pt PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
 
 add_library(present_sched_rhi OBJECT ${CMAKE_SOURCE_DIR}/core/rhi/rhi_vulkan.c)
+add_library(present_sched_loss OBJECT ${CMAKE_SOURCE_DIR}/core/rhi/rhi_loss.c)
 target_include_directories(present_sched_rhi PRIVATE ${PT_INCLUDES})
+target_include_directories(present_sched_loss PRIVATE ${PT_INCLUDES})
 target_compile_definitions(present_sched_rhi PRIVATE VK_NO_PROTOTYPES)
+target_compile_definitions(present_sched_loss PRIVATE VK_NO_PROTOTYPES)
 target_compile_options(present_sched_rhi PRIVATE ${PT_TSAN})
+target_compile_options(present_sched_loss PRIVATE ${PT_TSAN})
 target_link_libraries(present_sched_rhi PRIVATE SDL3::Headers)
+target_link_libraries(present_sched_loss PRIVATE SDL3::Headers)
 set_target_properties(present_sched_rhi PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+set_target_properties(present_sched_loss PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
 
 # The statics the harness reads, made global on the test copies.
 add_custom_command(
@@ -75,9 +81,10 @@ add_custom_command(
     COMMAND_EXPAND_LISTS VERBATIM)
 add_custom_command(
     OUTPUT ${PT_GEN}/vk_list.h
-    COMMAND ${Python3_EXECUTABLE} ${PT_DIR}/gen_vk_list.py ${CMAKE_NM} ${PT_GEN}/rhi_vulkan.sched.o ${PT_GEN}/vk_list.h
-    DEPENDS ${PT_DIR}/gen_vk_list.py ${PT_GEN}/rhi_vulkan.sched.o
-    VERBATIM)
+    COMMAND ${Python3_EXECUTABLE} ${PT_DIR}/gen_vk_list.py ${CMAKE_NM} ${PT_GEN}/rhi_vulkan.sched.o
+            $<TARGET_OBJECTS:present_sched_loss> ${PT_GEN}/vk_list.h
+    DEPENDS ${PT_DIR}/gen_vk_list.py ${PT_GEN}/rhi_vulkan.sched.o present_sched_loss $<TARGET_OBJECTS:present_sched_loss>
+    COMMAND_EXPAND_LISTS VERBATIM)
 # The headers the harness's compile-database entries include, built with the
 # engine's generated headers so a scan of the database finds them.
 add_custom_target(present_sched_headers DEPENDS ${PT_GEN}/pt_state.h ${PT_GEN}/vk_list.h)
@@ -118,7 +125,7 @@ present_sched_ring(present_sched_ring3 3 ${PT_GEN}/ring_extract.c)
 # library), and an instrumented present-thread object.
 function(present_sched_harness name ring ring_lib pt_obj)
     add_executable(${name} $<TARGET_OBJECTS:present_sched_obj${ring}> $<TARGET_OBJECTS:${ring_lib}>
-        ${pt_obj} ${PT_GEN}/rhi_vulkan.sched.o)
+        ${pt_obj} ${PT_GEN}/rhi_vulkan.sched.o $<TARGET_OBJECTS:present_sched_loss>)
     set_target_properties(${name} PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
     add_dependencies(${name} present_sched_gen openpete_rhi)
     target_link_options(${name} PRIVATE -Wl,--wrap=rhi_display_claim)
@@ -134,7 +141,7 @@ present_sched_harness(present_sched_r3 3 present_sched_ring3 ${PT_GEN}/present_t
 # scheduler's own __tsan_* entry points.
 function(present_sched_noise name ring_lib pt_obj)
     add_executable(${name} $<TARGET_OBJECTS:present_sched_obj48> $<TARGET_OBJECTS:${ring_lib}>
-        ${pt_obj} ${PT_GEN}/rhi_vulkan.sched.o)
+        ${pt_obj} ${PT_GEN}/rhi_vulkan.sched.o $<TARGET_OBJECTS:present_sched_loss>)
     set_target_properties(${name} PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
     add_dependencies(${name} present_sched_gen openpete_rhi)
     target_link_options(${name} PRIVATE -Wl,--wrap=rhi_display_claim)
@@ -269,6 +276,18 @@ set_tests_properties(sched_seams PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
 add_test(NAME sched_seams_selftest
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/fences/tests/test_sched_seams.py)
 set_tests_properties(sched_seams_selftest PROPERTIES LABELS "fence" SKIP_RETURN_CODE 64)
+
+# The GPU loss report over the fake device: a loss noticed by each call that can notice one, each set of
+# extensions, a driver that never answers, and the addresses. No schedule runs, so the scheduler is not linked;
+# the test defines what the fake device and stubs.c call of it, and of SDL.
+add_executable(rhi_loss_test ${PT_DIR}/loss_test.c ${PT_DIR}/fakevk.c ${PT_DIR}/stubs.c ${PT_GEN}/vk_list.h)
+target_include_directories(rhi_loss_test PRIVATE ${PT_INCLUDES})
+target_compile_definitions(rhi_loss_test PRIVATE VK_NO_PROTOTYPES PT_SCENE_RING=48)
+target_compile_options(rhi_loss_test PRIVATE -Wall -Wextra)
+set_target_properties(rhi_loss_test PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+add_dependencies(rhi_loss_test present_sched_headers openpete_rhi)
+target_link_libraries(rhi_loss_test PRIVATE $<TARGET_FILE:openpete_rhi> SDL3::Headers m)
+add_test(NAME rhi_loss_test COMMAND rhi_loss_test)
 
 add_test(NAME present_sched_extract_test
          COMMAND ${Python3_EXECUTABLE} ${PT_DIR}/test_extract_ring.py)

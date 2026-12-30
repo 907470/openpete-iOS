@@ -67,6 +67,9 @@ typedef struct {
     int    entered;     /* its entry ran this session */
     unsigned toggles;   /* live toggles this session */
     unsigned last_toggle_tick;
+    char prepared[65];       /* the key of the inputs its prepared files were made from, "" for none */
+    char prepared_files[65]; /* the hash of those files */
+    int  overridden;         /* how many of them its folder overrides */
     int    mutative;
     char*  cfg;         /* config.toml as shipped: the declared non-secret rows' effective values */
     char** declared;    /* every [[config]] key, secret ones included */

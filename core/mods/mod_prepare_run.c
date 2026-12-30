@@ -632,7 +632,7 @@ void openpete_prep_step_cancel(openpete_prep_step_t* step) { atomic_store(&step-
 
 void openpete_prep_step_finish(openpete_prep_step_t* step, openpete_prep_found_t* out) {
     *out = step->out;
-    step->out.key = NULL;
+    step->out = (openpete_prep_found_t){ 0 };
     mod_prep_release(step->job);
     step_unhold(step);
 }

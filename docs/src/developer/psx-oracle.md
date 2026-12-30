@@ -64,41 +64,59 @@ builds its PlayStation core with a headless host inside the developer image
 | file under `tools/reference/` | what it does |
 | --- | --- |
 | `recorder.hpp` | writes the golden and its sidecars from hooks; names no emulator |
+| `movie.hpp` | places a movie's rows as openpete's `--bk2` does (`reference_movie_test` compares the two) |
 | `ares/host.cpp` | boots the console, connects the hooks, parses a recipe's `CAPTURE_ARGS` |
 | `ares/ares.patch` | adds the hooks and the changes below |
 | `reference_id.sh` | prints the reference id |
 | `golden_manifest.py` | writes and verifies `<golden>.json` |
 
-The patch changes what the emulator computes in six places:
+What in a recording is not ares's own is this list, each change with where it
+comes from and what it does to a recording. `ares.patch` holds them with their
+figures.
 
-- The DualShock starts in analog mode, as openpete's pad does. ares starts
-  it in digital mode.
-- A stick at rest reads `80h`; ares's rounding gives `7Fh`.
-- Power-on RAM is zero. ares fills it with noise. With noise, 3 of the
-  20,000 tick lengths of Spyro 1's demo change, and openpete passes on that
-  recording too.
-- RTPS and RTPT multiply the quotient by IR1 in integers for screen X, as
-  they do for screen Y. ares passes that product through a 32-bit float,
-  whose 24-bit mantissa drops low bits of a product above 2^24, and screen X
-  is then one pixel off on some inputs. `core/psx/gte.c` computes the same
-  integer product, so this reference cannot find an error in that choice. It
-  rests on psx-spx and on two other emulators, which return the integer
-  result on all 33 inputs that tell the two apart, not on a console.
-- The devices are synchronised every 4 CPU cycles, not 4096. Tick lengths
-  depend on the interval; at 16, 4 and 1 they are equal over Spyro 1's demo,
-  a few dozen records in load timing and sound ends are not, and openpete
-  passes on each. The patch's header gives the figures.
-- A voice's key-on is serviced on every other sample and its head starts at
-  source sample 3, one output before the envelope, as measured on consoles.
-  openpete's SPU follows the same measurements, so this reference cannot find
-  an error in them; `spual_keyon_test` and `tools/spu_keyon_fit.py` check
-  openpete against the measurements themselves.
+| change | source | effect |
+| --- | --- | --- |
+| the DualShock starts in analog mode, not digital, and returns to it when its watchdog resets it | openpete's pad does; no console measurement | which pad bytes the game reads from its first poll on |
+| a stick at rest reads `80h`, not `7Fh` | openpete's pad does; no console measurement | the stick bytes of a pad nobody touches |
+| power-on RAM is zero, not noise, and so are the scratchpad, video memory, sound memory and the instruction cache | openpete's are; no console measurement | with noise 3 of the 20,000 tick lengths of Spyro 1's demo change; openpete passes on that recording too |
+| the devices are synchronised every 4 CPU cycles, not 4096 | ares's own setting, chosen where tick lengths stop changing: 16, 4 and 1 agree over Spyro 1's demo | a few dozen records in load timing and sound ends differ among the three; openpete passes on each |
+| RTPS and RTPT multiply the quotient by IR1 in integers for screen X, not through a 32-bit float | psx-spx, and two other emulators on all 33 inputs that tell the two apart; no console | screen X is one pixel off without it on some products above 2^24. `core/psx/gte.c` computes the same product, so this reference cannot find an error in that choice. The sum before the clamp is the integer one too, and with it MAC0 and its overflow flag |
+| a voice's key-on is serviced on every other sample, and its head starts at source sample 3, one output before the envelope | measured on consoles | when a voice ends. openpete's SPU follows the same measurements; `spual_keyon_test` and `tools/spu_keyon_fit.py` check it against them, not against this reference |
+| a memory card's FLAG byte is `08h` at power-on, not `18h`, and `00h` after the first write, not `10h` | psx-spx, "FLAG Byte": `08h` on Sony cards | one bit of the kernel's card driver in every record with a card, nothing else in 1,520 records of Spyro 2 |
 
-The first three set the console up as openpete's is; no console measurement
-stands behind them.
+The console boots fast (the BIOS shell is skipped), with a pad in port 1
+and nothing in port 2. What a recipe can add in `CAPTURE_ARGS`:
 
-The console boots fast (the BIOS shell is skipped), with a pad in port 1,
-nothing in port 2 and no memory card.
+| option | what it does |
+| --- | --- |
+| `--card-import FILE` | a memory card in slot 1 holding this 128 KB image; `--no-card` without one. Slot 2 stays empty |
+| `--card-export-end` | writes the card as the capture leaves it, `<golden>.card1-end.mcd` |
+| `--card-active ADDR` | `.card`: when each transfer of the kernel's card driver starts and serves each byte |
+| `--card-window` | `.cardwin`: each sector the card is asked to read or write |
+| `--bk2 FILE --bk2-consume-pc PC` | plays a consume-keyed movie into port 1; the pad answers with the movie's bytes, past ares's stick response and its refusal of opposite directions. The game's pad library hands over at a VBLANK what the poll before it received, so a poll is answered one VBLANK ahead and a movie takes two or more passes (below) |
+| `--rcnt2-pc PC` | `.rcnt2`: what the load of root counter 2 at this address returned |
+| `--watch-word ADDR` | `.watch`: each store to this word. `0x80007568`, the status bytes of the two card slots: the VBLANK on which the kernel's driver gives a transfer up |
+| `--spuq spuwrite:PC` | in `.spuq`, each transfer to sound memory with the place of every voice that sounds |
+| `--spu-dump` | `<golden>.wav`, the sound from power-on |
+| `--ram-dump RECORD:FILE` | the 2 MB of RAM that record hashes, to find what differs; no part of a golden |
+
+Whether the game's consumer runs before the next VBLANK, and with it which row
+of a movie comes next, is not known when the pad is polled. The first pass over
+a capture counts the VBLANKs between the consumer's entries, and each further one
+answers by the counts of the pass before. At every VBLANK the recorder compares the
+last answer with the row that belongs there. `scripts/capture_golden.sh`
+accepts the first pass in which no answer was another row's. A movie that has
+none after eight passes, because its own input keeps moving the counts, is
+refused: the script ends with exit 1 and leaves no golden. So is one that never
+reached the game, though no answer of it was wrong: no row, no entry of the
+consumer, no poll answered, a pad polled in digital mode, or two polls before one
+VBLANK, of which the recorder checks the last alone. `<golden>.movie` holds the
+VBLANKs of each entry and, in its last line, how many polls were answered and how
+many VBLANKs saw none, as while a card holds the port. What the game's own buffer
+received is not recorded.
+
+The card and the movie are copied before the first pass; the passes read the
+copies and the manifest holds their digests.
 
 openpete takes its VBLANKs from the golden, so a pass says nothing about how
 long the reference's ticks are. 30 of the 20,000 ticks of Spyro 1's demo take
@@ -106,21 +124,22 @@ long the reference's ticks are. 30 of the 20,000 ticks of Spyro 1's demo take
 cycles fitted to one console log: at 4 cycles it is 14.
 
 The reference id is a hash over the commit, the patch, the host, the
-recorder, the build script and the developer image's recipe. A change to
+recorder, the movie player, the build script and the developer image's recipe. A change to
 any of them, a package added to the image included, obliges a recapture of
 every golden of this reference (15 to 20 minutes for 20,000 records). The build
 compiles it into the program, which writes it into every file of a golden.
 The gate computes it again from the checkout and refuses a golden or a
 sidecar with another id. `<golden>.json` holds what the id does not cover:
 the anchor, the capture's options, the machine's configuration and the
-SHA-256 of every file, the BIOS, the disc's data and, for `--vblpos`, the two
-address lists of `tools/psxtrace_selfentry.py`. The gate refuses a golden
+SHA-256 of every file, the BIOS, the disc's data, an imported card, a movie
+and, for `--vblpos`, the two address lists of `tools/psxtrace_selfentry.py`. The gate refuses a golden
 that differs from it.
 
 `tools/reference/build.sh` refuses a checkout that is not exactly the pinned
 commit with the patch, before the first compile and after the last. The
 recorder refuses a capture in which an event it was armed for never happened:
-a VSync, CdRead or srand call, a GTE command, a VBLANK interrupt, or any
+a VSync, CdRead or srand call, a GTE command, a VBLANK interrupt, a card's
+transfer or command, a store to the watched word, a read of root counter 2, or any
 single `--spuq` or `--spureg` address; and a `--spureg` instruction that
 accesses another register than its kind names.
 
@@ -142,7 +161,7 @@ beside an upstream source form, outside its allow-list rows.
 The capture module sets an execute breakpoint at the anchor PC. Each hit
 reads main RAM for every region - including the indirect-pointer
 dereference and per-element masking that openpete's
-`gameplay_hash_compute_ex()` (`core/runtime/run.c:529`) performs - hashes
+`gameplay_hash_compute_ex()` (`core/runtime/state_hash.c`) performs - hashes
 it with FNV-1a-64, and appends one `FRMR` record to the v2
 `.psxtrace` file. There is no scripting layer. While a breakpoint is armed
 the CPU runs on the interpreter for the whole capture, which the GTE hash
@@ -252,9 +271,10 @@ the region hashes at the anchor. The recipes name RAM that no
 region of the manifest holds: the level's data and what the game keeps beside
 it, without the drawing buffers and the stack. openpete hashes the same pieces
 (`core/diag/psxtrace_memory.c`); a record that differs is a divergence like a
-region's, printed as `memory`; the gate requires every record of a run, a
-short one too, to be compared and equal. The `schedule: memory:` line counts the
-records compared. The hash does not say where a difference lies:
+region's, printed as `memory`. Where the golden has the sidecar the gate requires
+a hash for each of its records to be loaded and every record of a run, a short one
+too, to be compared and equal, whatever the log says. The `schedule: memory:` line
+counts the records compared. The hash does not say where a difference lies:
 `OPENPETE_PSXTRACE_RAM_DUMP` writes openpete's RAM at a record. The ends of the
 pieces fit the levels of the attract demo; each recipe gives the reason for
 them. `tests/harness/test_level_memory.py` (ctest `psx_oracle_level_memory`)
@@ -289,8 +309,9 @@ on the VSync recorder's stack, so it needs `--vsync-pc`. Columns:
 | `t_rec` | record being accumulated when `t` was entered |
 | `k` | `t`'s ordinal in `t_rec`: executions at pc == `t` since that record's anchor, outside exception handlers, each preceded by a game-code instruction |
 | `tick` | exact tick of the dispatch (for `nested`, of the enclosing dispatch) |
-| `rt` | the main-RAM word (KSEG0, word-aligned) of the first game-code load, between the `rfe` and `t` and in `t_rec`, of a word the row's VSync callback stored (below); `-` when none (version 1 sidecars have neither column) |
-| `rk` | `rt`'s ordinal: game-code loads of that word outside exception handlers since `t_rec`'s anchor, the load included |
+| `rt` | the main-RAM word (KSEG0, word-aligned) of the first game-code load or store, between the `rfe` and `t` and in `t_rec`, of a word the row's VSync callback stored (below); `-` when none. Version 2 sidecars name loads alone, version 1 has neither this column nor `rk` |
+| `rk` | `rt`'s ordinal: game-code accesses of that kind to the word outside exception handlers since `t_rec`'s anchor, this one included |
+| `access` | version 3: `load` or `store`, which of the two `rt` and `rk` count; `-` without an `rt` |
 
 Game code is RAM at or above `0x10000` outside the library spans:
 `tools/psxtrace_selfentry.py library GAME` lists, from
@@ -307,19 +328,21 @@ anchor breakpoint restarts the counts before the anchor instruction
 executes, so the anchor's own entry counts in the new record. Rows of
 interrupts taken before one `t` is reached share it; a row whose `t` is
 never reached prints `-` for `t`, `t_rec` and `k`. A row carries `rt`
-when, before its call target, game code outside exception handlers loads
+when, before its call target, game code outside exception handlers loads or stores
 a main-RAM word whose last store was made by game code inside the
 outermost exception that opened the row or a later row-opening one (the
 game's VSync callback: its VBL counters): the interrupt's work is
-observable at that load. The row is due at `rt`'s `rk`-th load or `t`'s
-`k`-th entry, whichever a host reaches first; `t` is the fallback for a
-host whose path skips the load. Any other store (outside exception handlers, by kernel or library
+observable at that load, and at that store it is lost, as where Spyro 3
+sets the timer of a disc read to 0 after waiting for the drive. The row is due
+at `rt`'s `rk`-th access or `t`'s `k`-th entry, whichever a host reaches first;
+`t` is the fallback for a host whose path skips the access. Openpete gates
+its stores only for a recording that names one. Any other store (outside exception handlers, by kernel or library
 code, or inside an exception that opened no row) clears the word's mark;
 library and kernel state is left out because openpete's thunks keep it
 their own way. The trailer
 `# rows= resolved= unresolved= vbl_irqs= nested= in_wait=
 self_entry_skipped= shadow_dropped= records= read_resolved=` (rows with
-an `rt`) accounts for every VBLANK
+an `rt`; `store_resolved=` counts those at a store) accounts for every VBLANK
 after arming (`vbl_irqs = rows + in_wait`, and equals the VBLANK span of
 the capture); the capture refuses `vbl_irqs=0`. On `ares` the `entry` and
 `insns` columns are not computed (`-` and `0`), the trailer has no
@@ -431,6 +454,19 @@ interrupt fired on the reference:
   did, the VBLs to that poll's VBLANK passing first; the kernel's card
   driver steps on the vblanks `.sio0` marks served and libpad's command
   sequence on the vblanks `.padcmd` holds a command for.
+- The card driver gives a transfer up that no card answered, on an empty slot,
+  the next time it runs. It polls no pad then, so `.sio0` lacks that vblank like
+  one it never saw. A `.watch` of the slots' status bytes says which it was;
+  without one the last vblank before a poll is taken for it. The driver misses
+  vblanks while the drive streams: five sectors at double speed take two vblanks
+  less 3,254 cycles, so for a stretch every other vblank falls into the handling
+  of a sector. In the two demos on ares the missed ones lie two apart, their
+  groups come back after some 70 or 140, and 1,720 of 1,805 have a sector
+  interrupt in them or in the one before, against 18 in 100 of the others. That
+  the handler of that interrupt takes the vblank along is inferred from these
+  counts and not traced. openpete does not model where in a vblank a sector
+  arrives: in play its driver runs on every one, so an empty slot's answer can
+  come a few vblanks sooner than on the reference while music streams.
 - A present card's transfer steps byte by byte (`psx_bios.c`, the
   mcHandler states and the fast track) at the SIO0 cadence measured on
   the reference. Free-running, every step runs in the VBL body. When the
@@ -514,7 +550,11 @@ engine does not model, from `.vblpos`, `.spuq` and `.spureg`:
 The summary line `clock: vblpos delivered= covered= late= ...; spuq
 charged= unmatched= unmade= ...; spureg charged= of ...; vblpos read
 rows= loads counted= delivered=` is the engagement (the last three: rows
-with an `rt`, loads of their words counted, rows delivered at a load); the gate reports a run with no VBL delivered, no libspu call
+at a load, loads of their words counted, rows delivered at one; `clock: vblpos
+store` says the same of stores, for a recording that names one). `clock:
+digest of the deliveries` folds, for entries, loads and stores apart, each
+delivery's VBLANK, address, ordinal and the return address the game held there;
+it is a stored number like the others, for a recording of `.vblpos` version 3 alone. The gate reports a run with no VBL delivered, no libspu call
 or no register access charged as VACUOUS (exit 3).
 `scripts/check_psx_oracle_all.sh` runs a `clock` row beside each game's
 `stock` row and one for every `oracle-*-clock.conf` and
@@ -609,8 +649,8 @@ A golden is not committed. It is a function of the disc, the reference
 head, the region manifest and the recipe, and two captures from the
 same inputs are byte-identical (trace and every sidecar), so a checkout
 generates its own: `tests/golden/*/psxtrace-*` is ignored by git, and the
-gate captures a missing golden before verifying against it, unless the archive
-holds its set (below). Each game's
+gate, which never starts a capture, names the command that makes a missing one
+(exit 64). Each game's
 recipe is `games/<game>/oracle.conf` (sourced as shell: golden path,
 record count, disc, manifest, anchor, the recorder options, and the
 openpete flags the gate run adds):
@@ -621,13 +661,22 @@ tests/harness/check_psx_oracle.sh --recipe games/spyro-1/reference-ares/oracle.c
 ```
 
 `capture_golden.sh` writes into a scratch directory and moves the golden into
-place when it is complete. It never replaces one: `--out` names a file in a new
-folder for another capture. The gate accepts the sets of one recorder id, the
-checkout's. Refusing one of another id, it names the set to use instead,
+place when it is complete, one capture into a folder at a time. It never replaces one: `--out` names a file in a new
+folder for another capture. A recording does not depend on the machine:
+two sessions recorded on two machines with other processors and systems were equal in all 40 files. No manifest is written, and the golden is not kept, over a console image
+other than SCPH-1001's (its SHA-256 stands in `golden_manifest.py`; `OPENPETE_BIOS_SHA256` names another), a
+sidecar of another build, a recipe that names one of the recorder's own options (`--disc`, `--bios`), or a movie
+the game did not read once for every record; one read more is taken after the last record alone. A card a recipe can make (`card1_fixture_make`) is made when it is
+missing. The gate accepts the sets of one recorder id, the
+checkout's, and the recipe looks for it in a folder of that id,
+`tests/golden/<game>/ares/<first 8 digits of the id>/`, so that checkouts with
+different recorders share one `tests/golden/`: each finds its own set, and
+another's stays until no checkout asks for it. Refusing one of another id, it names the set to use instead,
 `golden-archive/<reference>-<first 8 digits of the id>/<game>/` in
 `${XDG_DATA_HOME:-~/.local/share}/openpete`, where that set has been put by hand,
-or else the command that captures it. A missing golden whose set lies there is
-refused the same way and not captured. A cue may name its track by the name it was
+or else the command that captures it. Where the set of the checkout's id is missing
+and another's lies beside it, the gate fails (exit 2): the checkout's goldens are
+out of date. A cue may name its track by the name it was
 dumped under; the reference then gets a link of that name to the `.bin` beside
 the cue. The rest of this section describes the
 recipes of the `earlier` reference.
@@ -817,10 +866,10 @@ tests/harness/check_psx_oracle.sh --game spyro-3
 golden path, the disc (`OPENPETE_DISC` overrides), the binary
 (`build/linux-release/openpete`,
 `OPENPETE_BIN` overrides) and the flags the run adds before the caller's
-(Spyro 3: `--no-card`). A missing default golden is captured first, unless
-the archive holds the recipe's set, whole and of the same id. A capture
-takes about fifteen minutes for 20000 records; the script exits 64 when
-the reference is not built. An explicit trace path is never captured.
+(Spyro 3: `--no-card`). With no golden at the recipe's path the
+script exits 64 and names the set in the archive or the command that captures one
+(about 20 minutes for 20,000 records); it exits 2 where another recorder's set
+lies beside that path, or where a path named on the command line is not there.
 `OPENPETE_ORACLE_WINDOWED=1` is the windowed row (ctest
 `psx_oracle_windowed`, Spyro 1): the same golden verified with the native
 renderer drawing into a real window under llvmpipe (`VK_ICD_FILENAMES`
@@ -830,8 +879,19 @@ production, so a write that path could make into a hashed row is
 reachable only here. The run paces to the display, so the row runs
 with `--truncate 6000` (about 3000 records, the first level load
 included, ~95 s); it fails as VACUOUS unless the log carries
-`present-thread: started` and a nonzero `scene(s) presented`, and SKIPs
-without a display or the lvp ICD. Its controls: `OPENPETE_EAGER=0` trips
+`present-thread: started`, a nonzero `scene(s) presented` and at least 5 scenes
+between ticks for 100 ticks, and SKIPs
+without a display or the lvp ICD. Beside others that hold all cores llvmpipe draws
+too slowly for the last of these, and openpete leaves the scenes between ticks out.
+The finding then begins with `too-few-cores:`, else with `few-scenes:`. A row that says
+`too-few-cores` has decided nothing and is to be run again alone, in a timing window;
+if it says so there too, openpete's own threads crowd one another, and it never gets a
+PASS. The log's last line, `[psx-oracle] cores:`, by `tools/run_to_its_end.py`, gives the
+figure: 0.1 s waited in each second run on a quiet machine, 0.5 s bound to three cores, 1.7
+to 5.9 s where others held all of them, the limit being 1.0. It was drawn from one run a
+load and game on one machine of 16 cores; every windowed run prints its own. The launcher
+looks once a second at the threads of its command's session, so what lives shorter, the
+last second and a process that leaves the session are not in the figure. Its controls: `OPENPETE_EAGER=0` trips
 the vacuity check; `OPENPETE_PSXTRACE_POKE` fails at the poked record.
 
 `tests/harness/check_subtick_ram_guard.sh` is the sub-tick RAM-write row
@@ -861,7 +921,8 @@ clock row (`cutscene-intro`, `cutscene-intro-clock`);
 `oracle-card-with-save.conf` the stock row `card+save`; any other
 `oracle-*.conf` one stock row named by the recipe (`card-load`,
 `card-save`, `card-format`); `reference-NAME/oracle.conf` one clock row
-`NAME`, on the golden of that reference (`ares`). A recipe setting `STOCK_ROW_OUT` to a reason
+`NAME`, on the golden of that reference (`ares`), and
+`reference-NAME/oracle-ROW.conf` one clock row `NAME-ROW` (`ares-card-save`). A recipe setting `STOCK_ROW_OUT` to a reason
 has its stock row printed `OUT` with that reason and not run. The flags
 after `--` reach the stock rows only. Exit 0 when every row ran and
 passed, 2 when any row fails, is VACUOUS, short or errors, or its golden,
@@ -880,8 +941,12 @@ linux-release build:
 | Spyro 2 | card-load-clock, card-full-save-clock | 1300, 520 | 12, 6 |
 | Spyro 2 | card-save-clock, card-format, card-format-clock | 600, 500, 800 | SKIP until their goldens are captured |
 | Spyro 2 | cutscene-intro | - | OUT: diverges at record 215 (above) |
+| Spyro 2 | ares-card, ares-card-with-save | 20000 | 300 on a loaded machine |
+| Spyro 2 | ares-autumn-plains-random, ares-card-format, ares-card-full-save, ares-card-load, ares-card-save, ares-cutscene-intro | 1598, 800, 520, 1300, 600, 1247 | 8 to 25 on a loaded machine |
 | Spyro 3 | stock, clock, card, card+save | 20000 | 173 |
 | Spyro 3 | card-load, card-save | 1200, 1490 | 12, 13 |
+| Spyro 3 | ares-card, ares-card-with-save | 20000 | 240 on a loaded machine |
+| Spyro 3 | ares-card-load, ares-card-load-country-speedway, ares-card-load-molten-crater, ares-card-save | 1200, 2300, 2300, 1490 | 20 to 30 on a loaded machine |
 
 The whole table took 957 s with `OPENPETE_ORACLE_JOBS=2`. The music-routing bounds (`MODE_RT_CLEARED_MIN`,
 `READS_RT_CLEAR_MAX`) come from the recipe and apply to a run that reached
@@ -941,9 +1006,10 @@ that a check reads must be in the log once.
 An error or a warning in the run's log is a FAIL, named once a kind with its
 count. Two warnings are excused, each in one kind of run. In the windowed row:
 `pacer: sim slip: host stalled ...`, by which the pacer says that the loop came
-late for the wall clock. It does not say who held it up, and the row does not tell a
-loaded machine from a stall of openpete's own: `windowed: the loop came late for the
-wall clock N time(s), by N ms at most` is to be read. In a run that was given mods
+late for the wall clock. It does not say who held it up. Ten times and a second at
+most are let pass: on a quiet machine it was once, at the start, 339 ms at most. More is
+a FAIL, or, where the run's threads waited for a core at least a second for each second
+they ran, VACUOUS with `too-few-cores:`; want of cores never lets a run pass. In a run that was given mods
 (a forwarded `--mods-dir`): advice to a mod's author about a mod that runs as it asked, seven
 sentences held whole (`MOD_ADVICE`), such as `mods: ID uses raw-tier addresses: ...` of one that
 overrides by a fixed address; the judge notes which and how often. That a mod was skipped, or
@@ -971,9 +1037,11 @@ transients, bursts and VBLANK deltas, the starts of music streams, and the
 ratchet's counts. No row of a region reaches past the last record.
 
 A run that has said its end (`exit: reason=`) and is still there two minutes
-later is stopped and made once more, on the card it began with
-(`tools/run_to_its_end.py`). The verdict line says `a second try, the first hung
-at its exit`, and a second hang is a FAIL.
+later is stopped (`tools/run_to_its_end.py`), and what it did up to there is
+judged like any run. Only when nothing but the hang is wrong with it is it made
+once more, on the card it began with; any other finding of the first run stands.
+The verdict line says `a second try, the first hung at its exit`, and a second
+hang is a FAIL.
 
 The pad the game reads is checked against the input record of each tick
 (`input-log: slot-0 staging`); a run with a mismatch, or without the line, fails. On a VBLANK whose controller exchange brought no
@@ -1007,6 +1075,15 @@ its numbers, a run of no calls or of more than openpete's loader takes, a row
 that loader would drop or read in part (a card row with fewer steps than it says,
 a VBLANK past the set, a read that is pending and completed), or other rows than
 its last line counts.
+
+The recorded play sessions of Spyro 2 and 3 are rows of
+`games/<game>/bk2/soak/sessions.txt`, each with its movie beside the list: the
+level its save stands in, the seed of its input, its records, what else is on
+its card, and where a comparison ends whose recording stops inside a disc read.
+`scripts/soak_session.py card GAME NAME OUT` makes a session's card,
+`recipe GAME NAME OUT` writes its recipe, with which
+`scripts/capture_golden.sh` records it, and `again GAME NAME` records it anew
+in a scratch folder and compares every file with the recording.
 
 A soak session passes with at least 1,000 records in its level. Those records
 are openpete's own reading, one row for each record in order. The verdict names
@@ -1063,6 +1140,10 @@ requires those tests to notice: every check switched off, every part of the
 expectation forgotten, and a list of weakenings by hand. Run it for a change
 to the gate, the verdict program or a caller (ctest `oracle_mutants`, label
 `oracle-mutants`; about an hour on two cores, no game).
+`tests/harness/oracle_program_mutants.py` (ctest `oracle_program_mutants`, the
+same label; a few minutes) compiles openpete without some of its own comparisons, all of
+a kind, those from one record on or a single one, and requires a short run of the
+game to fail, which no test of the scripts sees.
 
 The ctest name is `psx_oracle_match`, labels `slow;oracle`, timeout 600 s
 (`CMakeLists.txt`). On divergence openpete names the first divergent
@@ -1385,6 +1466,41 @@ counted, so that a wrong one is not hidden by the right one that replaced it:
 - `SPU transfer polls answered otherwise by openpete`: the same for
   `SpuIsTransferCompleted`; a golden without `.spuxfer` has no such line.
 
+openpete's own `VSync` runs beside the recorded one (`schedule: own VSync`). Each
+wait's own length has to be the recorded one, its return VBLANK minus its entry
+VBLANK. Every wait, every wait's return and every query the recording answered is
+owed a comparison. The schedule counts the owed ones with the answers it gives, the
+call that hands an answer to the game counts the compared ones, and for each of the
+three the two have to be equal and not zero. One answer may be missing where a run
+ends before the golden does: the host can end it while the VBLANKs up to that answer
+are charged. The line then says `1 in flight at the end`; two, or one in a run that
+reached the golden's end, fail. The returns owed are at least the waits that were
+answered less those the `.vsync` holds in record 0; the queries owed have no number of
+the recording to be held against. A `VSync(0)` recorded
+over two VBLANKs that returned less than one VBLANK and 30,000 cycles after its
+entry was entered just before a VBLANK and lasted one; the recorded ones took
+27,346 to 28,963 cycles beyond the VBLANK. openpete's own counter has
+to keep one distance to the recorded one from record 1 on; for a wait's return the
+recorded one is the schedule's position, since the row stores the library's HBLANK
+count. A single wait or answer
+that differs fails the row, also in a short run and in one that stops; the line
+is no stored number. What this does not see stands in the table of
+[what a replayed run does not show](#what-a-replayed-run-does-not-show).
+
+The clock row runs the SPU on the recorded clock, so openpete's own SPU clock, the one
+that plays, is compared beside it (`schedule: own SPU clock`). The function that charges
+the samples of a VBLANK in play counts them at every VBLANK of the replay too. At each
+wait's return that sum is held against the recorded clock divided by 768 cycles, the
+length of a sample. The VBLANK a wait returned in was taken between the wait's entry and
+its return, both of which `.vsync` holds, so the distance between the sum and that VBLANK's
+time lies between two numbers the wait gives. It is one constant, so all waits have to leave
+room for a common value; whole numbers can miss each other by one through rounding, and less
+than that fails. In 451 recordings of the three games the room is 1 to 36 samples. A VBLANK
+of samples lost in the middle takes away 737; the least sharp of the recordings shows a loss
+from 293 on, the attract demos from 4 to 36 on. A wait over no VBLANK says nothing and is
+counted apart. The two kinds together are as many as the returns the `VSync` counter was
+compared at; a run that compared no wait is VACUOUS.
+
 The drive's position, status and responses have no such count.
 `cdrom: controller streams` counts the CdlReadS whose first sector was compared
 with the reference's last CdlSetloc before it; another sector fails the schedule
@@ -1418,14 +1534,21 @@ not what ran. These faults leave a row green, each with what would show it:
 
 | Fault | Why it passes | What would show it |
 | --- | --- | --- |
-| `VSync(0)` waits another number of VBLANKs than the reference | the wait goes to the recorded VBLANK | each wait's own length, worked out from its entry, compared with the recorded one |
-| `VSync(-1)` returns another count | the recorded count is returned | openpete's own count beside it, compared as a difference between two queries |
+| `VSync(-1)` returns a wrong value in play | the recorded answer replaces it, and what is compared is openpete's counter, not the value it would return without a schedule | a test of the call without a schedule |
+| a wait that delivers more VBLANKs in play than the length openpete worked out for it | the length is compared, and the replay charges the recorded VBLANKs | openpete's counter around a wait without a schedule |
+| openpete's counter gains VBLANKs in record 0 | the first answer from record 1 on sets the distance the others keep; the line does not say how large it is | the distance beside the reference's, whose boot has another length |
+| `VSync(2)` waits another number of VBLANKs | no recording holds one, though Spyro 2 (`func_80012488`) and Spyro 3 (`func_level_41_8007FDC0`) call it | a recording that reaches the call |
+| a wait without a row of its own lasts another number of VBLANKs: one charged to the anchor's stamp, one inside a load window | there is no recorded length to compare | the waits inside a window recorded with it |
 | a `CdSync` or `SpuIsTransferCompleted` poll the reference did not make | with no row left openpete's own answer is given, and nothing counts the call | a count of the polls answered without a row, stored at 0 where the golden has the sidecar |
-| a VBLANK delivered at another point of a tick | the comparison is of RAM at the anchor, and the counts are sums over the run | the record and the clock of each delivery, compared one by one with `.vblpos` |
+| a VBLANK delivered at another point of a tick, at an access of the row's word and number by the same caller | the comparison is of RAM at the anchor, and the digest of the deliveries holds the caller and not the instruction; a recording of `.vblpos` version 2 has no digest | the clock of each delivery, compared one by one with `.vblpos` |
+| a VBLANK whose place is a store, where the VBL body updates the stored word wrongly | the store erases the update, as it does on the reference: the body runs before it, not after | a test of the body's update without a schedule; the VBLANKs of the same body at other places |
+| a library's own store counted for the game's | the recorder leaves out the library's stores of a counted word, and openpete those of a host call and of the VBL body alone | the count of stores, a stored number, where one is added; the digest, where the caller differs |
 | a read that would complete at another time in play | a replayed read completes at the reference's VBLANK, after its recorded polls | openpete's own completion time beside it; a run without the replay is what a player has |
+| a stream whose seek takes another time than the reference's | the recorded position answers replace openpete's, and `cd_head` compares how fast the head runs on and not when it arrives | [a console's seeks](#the-drives-seek) |
 | which call of a run of equal polls the read completed in | a sidecar's row holds the first call's clock and the count | a recorder that starts a new row at the completion |
 | a completion whose callback is missing or wrong | the line is written before the callback is called | the callback's address and result in the line; its effect on RAM is compared as far as the hashed regions go |
 | the wrong last pad is held on a VBLANK without pad data | the bytes compared are the ones the port itself chose to show | the reference's pad buffer at that VBLANK |
+| Spyro 1's memory card answers at once: its libmcrd calls are host functions that finish in the call, where the reference reads a sector in two VBLANKs | no golden of Spyro 1 has a card or presses a button, and the demo without either is equal throughout | a recording with a card and a movie, which differs from the title screen's look at the card on; Spyro 2 and 3 run their own card library over the modelled BIOS |
 | a level a session was not in | the rows of its level are openpete's own reading | the same word read from the reference's hashed RAM |
 
 The digest of `disc reads completed` holds the record and VBL each completion
@@ -1526,6 +1649,31 @@ divergence is logged and never fails, on the strength of a 20k keep-going
 `g_Spyro`, `g_Camera`, `g_Sparx`, and `g_MobyAllocPtr` stayed bit-identical
 to hardware for all 20000 ticks. Those five regions stay tracked as the
 tripwire for that audit.
+
+### The drive's seek
+
+How long the drive takes from a `CdlReadS` to the first sector of a stream is an open
+finding and held by no row. openpete's time is a formula fitted to an earlier reference
+(`CD_SEEK_C0` and below in `games/common/psyq/psyq_thunks.cpp`). Against the attract
+demos on ares, in ms, for the starts with ten position answers or more:
+
+| Game | Sectors from the head's place | Starts | openpete | ares |
+| --- | --- | ---: | --- | --- |
+| Spyro 1 | 0 to 200 | 8 | 278 | 336 to 481 |
+| Spyro 1 | 80,000 to 160,000 | 8 | 551 | 781 to 787 |
+| Spyro 2 | 20,000 to 80,000 | 16 | 424 to 489 | 337 to 552 |
+| Spyro 2 | 80,000 to 160,000 | 7 | 529 to 601 | 579 to 634 |
+| Spyro 3 | 2,000 to 20,000, another speed before | 1 | 607 | 491 |
+| Spyro 3 | 20,000 to 80,000 | 7 | 397 to 440 | 272 to 382 |
+| Spyro 3 | 80,000 to 160,000 | 17 | 536 to 583 | 486 to 796 |
+
+openpete is now earlier and now later, so neither is a shifted copy of the other, and which
+of them is nearer to a console is not known: no measurement of a console's seeks over these
+distances was found. The game reads its music position from the head, so a stream starts and
+ends by this time. What is held is the rate after the seek, 150 sectors a second at double
+speed, as the distance between openpete's head and the recorded answers over each
+stream, every one of them (`tests/harness/check_cd_head.sh`, ctest `cd_head`). A program on a console that
+seeks over a list of distances and logs the first position answers would settle it.
 
 ## Known artefacts
 

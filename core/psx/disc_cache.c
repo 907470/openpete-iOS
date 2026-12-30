@@ -68,6 +68,7 @@ static int            s_abort OP_GUARDED_BY_CAP(s_dc_lock);    /* shutdown asked
 static SDL_Thread*    s_thr OP_GUARDED_BY_CAP(s_dc_lock);      /* the loader, joined by shutdown or the next attach */
 static char*          s_path OP_GUARDED_BY_CAP(s_dc_lock);     /* the image path; a reader of the same file is served here */
 static int64_t        s_load_ns OP_GUARDED_BY_CAP(s_dc_lock);
+static int64_t        s_load_t0 OP_GUARDED_BY_CAP(s_dc_lock);  /* op_now() when the loader started */
 static uint64_t       s_misses OP_GUARDED_BY_CAP(s_dc_lock);
 static uint64_t       s_misses_by_tag[OPENPETE_DISC_TAG_COUNT] OP_GUARDED_BY_CAP(s_dc_lock);
 static int64_t        s_direct_ns OP_GUARDED_BY_CAP(s_dc_lock);
@@ -397,7 +398,8 @@ static int dc_start(const char* bin_path, openpete_disc_uncached_t* unc, const c
         fclose(fp); openpete_disc_uncached_close(unc); return 0;
     }
     memcpy(path, bin_path, strlen(bin_path) + 1u);
-    L->fp = fp; L->unc = unc; L->t0 = op_now();
+    const int64_t t0 = op_now();
+    L->fp = fp; L->unc = unc; L->t0 = t0;
     snprintf(L->how, sizeof L->how, "%s", how ? how : "");
     dc_lock();
     if (s_abort) {
@@ -407,6 +409,7 @@ static int dc_start(const char* bin_path, openpete_disc_uncached_t* unc, const c
     }
     s_img = img; s_size = size; s_nsec = nsec; s_nchunks = nchunks;
     s_have = have; s_sec = sec; s_logged = logged; s_have_n = 0; s_seq = 0;
+    s_load_t0 = t0;
     free(s_path); s_path = path;
     for (int k = 0; k < DC_STEER_SLOTS; k++) s_want[k] = -1;
     if (first_chunk >= 0 && (size_t)first_chunk < nchunks) s_want[DC_STEER_GAME] = first_chunk;
@@ -519,6 +522,20 @@ int openpete_disc_cache_copy(const char* bin_path, uint64_t offset, void* dst,
     return 1;
 }
 
+/* How long the loader may take to its first whole chunk before a miss is worth a
+ * warning. Each game's boot-order ranges and one chunk are under 2 s of reading at 10 MB/s. */
+#define DC_FIRST_CHUNK_NS (10 * (int64_t)1000000000)
+
+/** @brief Return the level a miss is logged at, under the lock.
+ *
+ * A miss before the first whole chunk is resident only says that the loader has just
+ * started. A loader that has none after DC_FIRST_CHUNK_NS is stuck or too slow, and no
+ * other line tells of it.
+ * @return OPL_INFO or OPL_WARN. */
+static openpete_log_level_t miss_level(void) OP_REQUIRES_CAP(s_dc_lock) {
+    return s_have_n == 0 && op_now() - s_load_t0 < DC_FIRST_CHUNK_NS ? OPL_INFO : OPL_WARN;
+}
+
 void openpete_disc_cache_miss_served(int tag, uint64_t offset, size_t len, int64_t ns) {
     if (!openpete_disc_cache_active()) return;
     size_t c = (size_t)(offset / DC_CHUNK);
@@ -529,16 +546,18 @@ void openpete_disc_cache_miss_served(int tag, uint64_t offset, size_t len, int64
     if (tag >= 0 && tag < OPENPETE_DISC_TAG_COUNT) s_misses_by_tag[tag]++;
     s_direct_ns += ns;
     s_acct += (s1 - s0) * DC_SECTOR;           /* a direct read shares the throttled device */
-    int first = !s_logged[c];
-    s_logged[c] = 1;
+    /* s_logged holds the level the chunk was logged at, so a warning still follows an information. */
+    const openpete_log_level_t level = miss_level();
+    const int first = s_logged[c] < (uint8_t)level;
+    if (first) s_logged[c] = (uint8_t)level;
     size_t have = s_have_n, nchunks = s_nchunks;
     dc_unlock();
     openpete_pace_cd_miss(ns, offset + len);
     if (first)
-        OPL_WARN_F("cd", "disc cache miss: %s read [%llu,%llu) in chunk %zu served from the file "
-                   "in %.2f ms (%zu/%zu chunks resident)", openpete_disc_trace_tag_name(tag),
-                   (unsigned long long)offset, (unsigned long long)(offset + len), c,
-                   (double)ns / 1e6, have, nchunks);
+        OPL_LOG(level, "cd", "disc cache miss: %s read [%llu,%llu) in chunk %zu served from the file "
+                "in %.2f ms (%zu/%zu chunks resident)", openpete_disc_trace_tag_name(tag),
+                (unsigned long long)offset, (unsigned long long)(offset + len), c,
+                (double)ns / 1e6, have, nchunks);
 }
 
 void openpete_disc_cache_direct_served(const char* bin_path, int tag, uint64_t offset,

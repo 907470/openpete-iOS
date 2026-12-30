@@ -256,14 +256,6 @@ typedef struct { int16_t sec; uint8_t pass; uint16_t face; } terrain_snap_fkey;
 int  terrain_snap_capture_listed(const terrain_snap_box* b, int nb, const uint64_t walk[2],
                                  const terrain_snap_fkey* fk, int nfk, const terrain_snap_tri** out,
                                  terrain_snap_census* cen) OP_REQUIRES_SHARED(sim);
-/** @brief terrain_snap_capture_listed for the drawn see-through triangles instead of the opaque ones, with no box that takes the full walk.
- * @param b The box.
- * @param fk The listed faces.
- * @param nfk Their count.
- * @param out Receives the triangles, valid until the next capture. Sectors the last build walked add those of faces that are not listed.
- * @return The triangle count, or -1 when terrain_snap_ready does not hold. */
-int  terrain_snap_capture_clear(const terrain_snap_box* b, const terrain_snap_fkey* fk, int nfk,
-                                const terrain_snap_tri** out) OP_REQUIRES(sim);
 
 /* A walk verdict of one terrain face: dropped (a gate or the back-face cull
  * removed it, or its pass or sector did not run), drawn flat, or drawn on
@@ -307,7 +299,14 @@ int  terrain_snap_faces(const float (*wb)[6], int nb, const terrain_snap_face** 
  * (ice, glass, still water), or see-through in a sector the game's wave model
  * moves (water). */
 enum { TERRAIN_GROUND_OPAQUE = 0, TERRAIN_GROUND_CLEAR = 1, TERRAIN_GROUND_WAVES = 2 };
-/** @brief Whether a sector the last build found visible holds a TERRAIN_GROUND_CLEAR face and its bounding sphere meets a world box: whether terrain_snap_faces can list such a face there.
+/* A face by its key, its TERRAIN_GROUND_* and the world box of its corners. */
+typedef struct { terrain_snap_fkey key; uint8_t kind; float b[6]; } terrain_snap_ground_face;
+/** @brief List the faces terrain_snap_faces would list for one box, in its order, with their boxes and kinds and without their verdicts.
+ * @param wb The box, full-world units: x0, y0, z0, x1, y1, z1.
+ * @param out Receives the faces, valid until the next call.
+ * @return The face count, or -1 when terrain_snap_ready does not hold. */
+int  terrain_snap_ground_faces(const float wb[6], const terrain_snap_ground_face** out) OP_REQUIRES(sim);
+/** @brief Whether a sector the last build found visible holds a TERRAIN_GROUND_CLEAR or _WAVES face and its bounding sphere meets a world box: whether terrain_snap_faces can list such a face there.
  * @param wb The box, full-world units: x0, y0, z0, x1, y1, z1.
  * @return 1 when one does, else 0; 0 when terrain_snap_ready does not hold. */
 int  terrain_snap_clear_near(const float wb[6]) OP_REQUIRES_SHARED(sim);
@@ -326,6 +325,15 @@ int  terrain_snap_face_corners(const terrain_snap_face* f, double w[4][3], int* 
  * @param face The face index within the pass.
  * @return TERRAIN_FACE_DROPPED, TERRAIN_FACE_FLAT or TERRAIN_FACE_NEAR. */
 int  terrain_snap_face_verdict(int sec, int pass, int face) OP_REQUIRES_SHARED(sim);
+/** @brief The cells a drawn terrain face is divided into along each side, by the walk's own route.
+ *
+ * The cells' corners lie at even shares of the way between the face's own, and each
+ * cell is two triangles across the diagonal the whole face is cut at.
+ * @param sec The level sector index.
+ * @param pass The walk pass, 0-5.
+ * @param face The face index within the pass.
+ * @return 0 for a face terrain_snap_face_verdict reads as dropped, 1 for one drawn whole and for every triangle, else 2 or 4. */
+int  terrain_snap_face_cells(int sec, int pass, int face) OP_REQUIRES_SHARED(sim);
 
 /* A level's terrain read from the disc into host bytes, in the record
  * layout the walk's decoders read: the sector records and the texture

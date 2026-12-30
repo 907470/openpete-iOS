@@ -22,3 +22,7 @@ charmed-ridge-byrd-dismiss.bk2 | 2001 | 24 | 1 2 3 | OPENPETE_TERRAIN_CACHE_FORC
 #
 # crystal-islands-flame: the counters slide in while the flame burns.
 crystal-islands-flame.bk2 | 1633 | 40 | 1 2 3 | OPENPETE_MOBY_OCCLUSION=0
+#
+# sunrise-spring-camera-swing at 16:9 with extended LOD: the widened cull admits
+# mobys the 4:3 queue lacks, while the camera swings.
+sunrise-spring-camera-swing.bk2 | 2075 | 40 | 1 3 | OPENPETE_MOBY_OCCLUSION=0 --aspect 16:9 --lod extended

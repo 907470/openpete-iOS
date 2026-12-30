@@ -52,7 +52,7 @@ case "$GAME" in
 esac
 # <knob row>=<other value>/<the value of the launch>:<re-extracts a write>.
 ROWS=(lod=1/0:1 fov=90/0:1 aspect=3/1:1 sector_visibility=0/1:1 hide_player=1/0:1
-      vertex_precision=1/0:1 fog=3/1:1 fog_scale=4/1:1
+      vertex_precision=1/0:1 shadow_quality=1/0:1 fog=3/1:1 fog_scale=4/1:1
       dither=1/0:0 raster_quantize=2/0:0 hide_hud=1/0:0 osd=0/1:0)
 GAP=30 MIN_LINES=5
 op_xvfb_prefix setting-pause 1280x960

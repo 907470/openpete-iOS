@@ -7,8 +7,8 @@
  *     (openpete_state_image_capture) taken at a final yield, with the card
  *     images and save-record sets the session held, the input-log
  *     index and the bk2 row position (E, j) at the capture;
- *   - the per-tick gameplay-state hash rows (total and per region, the
- *     --gameplay-hash-log row) of every tick since the oldest anchor;
+ *   - the per-tick gameplay-state hash rows (total and per region,
+ *     XXH3-64) of every tick since the oldest anchor;
  *   - the bk2 row notes (bk2_record.h) and the host-loop trace records
  *     (openpete_host_trace.h) since the oldest anchor;
  *   - taint counters: the events a replay of the window cannot reproduce;
@@ -189,8 +189,8 @@ void openpete_bugrec_step(const CPUState* cpu, int rewound) OP_REQUIRES(sim);
 
 /** @brief Compute one tick's gameplay-state hash row into the ring and return it.
  *
- * Calls gameplay_hash_compute_ex once; the --gameplay-hash-log writer
- * formats the same row instead of hashing again.
+ * The hashes are XXH3-64 (gameplay_digest_compute), not the FNV-1a-64 of
+ * --gameplay-hash-log and the .psxtrace goldens.
  * @param frame openpete_frame after the tick.
  * @param vbl openpete_vbl after the tick.
  * @param per_out Receives the per-region hashes (openpete_state_region_count
@@ -292,7 +292,7 @@ const uint64_t* openpete_bugrec_hash_rows(unsigned from_frame, size_t* count);
  * @return 4 plus the region count. */
 size_t openpete_bugrec_hash_stride(void);
 
-/** @brief Write the hash rows from a frame on in the --gameplay-hash-log CSV format, header included.
+/** @brief Write the hash rows from a frame on as a gameplay hash CSV of algorithm GAMEPLAY_HASH_XXH3, header included.
  *
  * @param fp The stream.
  * @param from_frame The first frame written.
@@ -323,7 +323,7 @@ void openpete_bugrec_anchor_release(openpete_bugrec_anchor_t* a);
  * @return The row count. */
 size_t openpete_bugrec_hash_rows_copy(unsigned from_frame, uint64_t** out) OP_REQUIRES(sim);
 
-/** @brief Write hash rows in the --gameplay-hash-log CSV format, header included.
+/** @brief Write hash rows as a gameplay hash CSV of algorithm GAMEPLAY_HASH_XXH3, header included.
  * @param fp The stream.
  * @param rows The rows.
  * @param n Their count.

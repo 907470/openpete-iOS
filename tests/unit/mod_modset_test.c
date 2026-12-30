@@ -2,7 +2,8 @@
 // the set form byte-identical to the order-free legacy tag, the ordered
 // form and its order hash (entry order, deferred entry, hot reload, late
 // links, id boundaries), measuring and truncation, and the savestate
-// verdict matrix of a stored tag against the running modset.
+// verdict matrix of a stored tag against the running modset, with the mods
+// a tag may lack.
 
 #include "openpete_mods.h"
 
@@ -21,6 +22,8 @@ static int s_fail;
 static char s_set[256], s_ord[256];
 
 #define EV(k, id) {OPENPETE_MODSET_EV_##k, id, 0, 0}
+#define MEM(i, v) {.id = (i), .version = (v)}
+#define LEVELS(i, v) {.id = (i), .version = (v), .level_data_only = 1}
 
 /** @brief Format both tags of @p n members, the ordered one over the hash of @p ne events. */
 static void tags(const openpete_modset_member_t* m, int n,
@@ -33,7 +36,7 @@ static void tags(const openpete_modset_member_t* m, int n,
 /** @brief Format the ordered tag of members a@1 and b@2 over @p ev into @p out. */
 static void ab_tag(char* out, size_t cap, const openpete_modset_event_t* ev,
                    int ne) {
-    const openpete_modset_member_t m[] = {{"a", "1"}, {"b", "2"}};
+    const openpete_modset_member_t m[] = {MEM("a", "1"), MEM("b", "2")};
     openpete_modset_format_order(out, cap, m, 2,
                                  openpete_modset_order_hash(ev, ne));
 }
@@ -54,7 +57,7 @@ static void test_vanilla(void) {
 /** @brief The set form sorts by id ("a" before "a-b"), as the legacy tag did, and the ordered form wraps it with the prefix and the hash. */
 static void test_forms(void) {
     const openpete_modset_member_t m[] = {
-        {"b", "2.0"}, {"a-b", "1"}, {"a", "1.0"}};
+        MEM("b", "2.0"), MEM("a-b", "1"), MEM("a", "1.0")};
     tags(m, 3, NULL, 0);
     CHECK(strcmp(s_set, "a@1.0+a-b@1+b@2.0") == 0);
     /* FNV-1a 64 offset basis: the hash of no events. */
@@ -106,7 +109,7 @@ static void test_order(void) {
 
 /** @brief A short buffer is truncated and NUL-terminated, and the full length is returned. */
 static void test_measure(void) {
-    const openpete_modset_member_t m[] = {{"abc", "1.0"}};
+    const openpete_modset_member_t m[] = {MEM("abc", "1.0")};
     char small[6];
     CHECK(openpete_modset_format_order(NULL, 0, m, 1, 0) ==
           strlen("v2:abc@1.0#0000000000000000"));
@@ -145,7 +148,97 @@ static void test_compare(void) {
           OPENPETE_MODSET_SET_DIFFERS);
 }
 
+/** @brief Other made files are told apart from another order and another set, and a tag without them stays as it was. */
+static void test_made_files(void) {
+    const openpete_modset_member_t was[] = {{.id = "a", .version = "1", .files = "d1"}, MEM("b", "2")}, now[] = {{.id = "a", .version = "1", .files = "d2"}, {.id = "b", .version = "2", .files = ""}};
+    const openpete_modset_event_t ab[] = {EV(ENTRY, "a"), EV(ENTRY, "b")}, ba[] = {EV(ENTRY, "b"), EV(ENTRY, "a")};
+    char end[OPENPETE_MODSET_FILES_CAP], saved[256], none[256], order[256], running[256];
+    tags(now, 2, ab, 2);
+    openpete_modset_format_files(end, was, 2);
+    CHECK(strlen(end) == 17 && end[0] == '~');
+    snprintf(saved, sizeof saved, "%s%s", s_ord, end);
+    snprintf(none, sizeof none, "%s", s_ord);
+    openpete_modset_format_files(end, now, 2);
+    snprintf(running, sizeof running, "%s%s", s_ord, end);
+    ab_tag(order, sizeof order, ba, 2);
+    snprintf(order + strlen(order), sizeof order - strlen(order), "%s", end);
+    CHECK(openpete_modset_compare(running, running, s_set) == OPENPETE_MODSET_MATCH);
+    CHECK(openpete_modset_compare(saved, running, s_set) == OPENPETE_MODSET_FILES_DIFFER);
+    CHECK(openpete_modset_compare(none, running, s_set) == OPENPETE_MODSET_FILES_DIFFER);
+    CHECK(openpete_modset_compare(saved, none, s_set) == OPENPETE_MODSET_FILES_DIFFER);
+    CHECK(openpete_modset_compare(order, running, s_set) == OPENPETE_MODSET_ORDER_DIFFERS);
+    CHECK(openpete_modset_compare(saved, running, "a@1") == OPENPETE_MODSET_SET_DIFFERS);
+    openpete_modset_format_files(end, was + 1, 1);
+    CHECK(end[0] == '\0');
+}
+
+/** @brief Judge a tag against the first @p n of the running members and check the verdict and the mods left aside. */
+static int judged(const char* saved, const openpete_modset_member_t* m, int n, const openpete_modset_event_t* ev,
+                  int ne, openpete_modset_verdict_t want, const char* want_left) {
+    char left[32];
+    const openpete_modset_verdict_t v = openpete_modset_judge(saved, m, n, ev, ne, left, sizeof left);
+    return v == want && strcmp(left, want_left) == 0;
+}
+
+/** @brief A tag may lack a mod that counts for its level data alone, and no other; one that names it is judged with it, and the order of the rest counts. */
+static void test_level_data_only(void) {
+    const openpete_modset_member_t run[] = {MEM("a", "1"), LEVELS("wad", "1"), MEM("b", "2"), LEVELS("x-wad", "3")};
+    const openpete_modset_event_t ev[] = {EV(ENTRY, "a"), EV(ENTRY, "wad"), EV(ENTRY, "b"), EV(ENTRY, "x-wad")};
+    const openpete_modset_event_t ab[] = {EV(ENTRY, "a"), EV(ENTRY, "b")}, ba[] = {EV(ENTRY, "b"), EV(ENTRY, "a")};
+    const openpete_modset_member_t wad2[] = {LEVELS("wad", "2")}, both[] = {MEM("a", "1"), LEVELS("wad", "1")};
+    const openpete_modset_event_t w[] = {EV(ENTRY, "wad")}, aw[] = {EV(ENTRY, "a"), EV(ENTRY, "wad")},
+                                  wa[] = {EV(ENTRY, "wad"), EV(ENTRY, "a")};
+    char old[256];
+    /* Tags without the two level mods: ordered, in another order, set form. */
+    ab_tag(old, sizeof old, ab, 2);
+    CHECK(judged(old, run, 4, ev, 4, OPENPETE_MODSET_MATCH, "wad, x-wad"));
+    ab_tag(old, sizeof old, ba, 2);
+    CHECK(judged(old, run, 4, ev, 4, OPENPETE_MODSET_ORDER_DIFFERS, "wad, x-wad"));
+    CHECK(judged("a@1+b@2", run, 4, ev, 4, OPENPETE_MODSET_SET_MATCH, "wad, x-wad"));
+    /* The empty tag: only level mods may run beside it. */
+    CHECK(judged("", run + 1, 1, w, 1, OPENPETE_MODSET_SET_MATCH, "wad"));
+    CHECK(judged(NULL, run + 1, 1, w, 1, OPENPETE_MODSET_SET_MATCH, "wad"));
+    CHECK(judged("", run, 2, aw, 2, OPENPETE_MODSET_SET_DIFFERS, "wad"));
+    /* A mod that counts for its code may not be lacking. */
+    tags(run, 1, ab, 1);
+    CHECK(judged(s_ord, run, 4, ev, 4, OPENPETE_MODSET_SET_DIFFERS, "wad, x-wad"));
+    /* A tag that names a level mod: equal, without the mod, at another
+     * version, in another order, and beside one that is lacking. */
+    tags(both, 2, aw, 2);
+    CHECK(judged(s_ord, both, 2, aw, 2, OPENPETE_MODSET_MATCH, ""));
+    CHECK(judged(s_ord, both, 1, aw, 1, OPENPETE_MODSET_SET_DIFFERS, ""));
+    CHECK(judged(s_ord, both, 2, wa, 2, OPENPETE_MODSET_ORDER_DIFFERS, ""));
+    tags(run + 1, 1, w, 1);
+    CHECK(judged(s_ord, NULL, 0, NULL, 0, OPENPETE_MODSET_SET_DIFFERS, ""));
+    CHECK(judged(s_ord, wad2, 1, w, 1, OPENPETE_MODSET_SET_DIFFERS, "wad"));
+    CHECK(judged(s_ord, run, 2, aw, 2, OPENPETE_MODSET_SET_DIFFERS, ""));
+    /* "wad" is not named by "x-wad". */
+    CHECK(judged("x-wad@3", run + 1, 3, ev + 1, 3, OPENPETE_MODSET_SET_DIFFERS, "wad"));
+}
+
+/** @brief A level data mod whose id stands inside another mod's id or version is not named by it. */
+static void test_name_inside(void) {
+    const openpete_modset_member_t id[] = {MEM("castle+keep", "1.0"), LEVELS("keep", "home")},
+                                   version[] = {MEM("castle", "1.0+keep@home"), LEVELS("keep", "home")},
+                                   last[] = {LEVELS("keep", "home"), MEM("castle", "1.0+keep@home")};
+    const openpete_modset_event_t ev[] = {EV(ENTRY, "castle+keep"), EV(ENTRY, "castle"), EV(ENTRY, "keep")};
+    tags(id, 1, ev, 1);
+    CHECK(judged(s_ord, id, 2, ev, 1, OPENPETE_MODSET_MATCH, "keep"));
+    CHECK(judged(s_set, id, 2, ev, 1, OPENPETE_MODSET_SET_MATCH, "keep"));
+    tags(id, 2, ev, 1);
+    CHECK(judged(s_ord, id, 2, ev, 1, OPENPETE_MODSET_MATCH, ""));
+    CHECK(judged(s_ord, id, 1, ev, 1, OPENPETE_MODSET_SET_DIFFERS, ""));
+    tags(version, 1, ev + 1, 1);
+    CHECK(judged(s_ord, version, 2, ev + 1, 2, OPENPETE_MODSET_MATCH, "keep"));
+    CHECK(judged(s_ord, last, 2, ev + 1, 2, OPENPETE_MODSET_MATCH, "keep"));
+    tags(version, 2, ev + 1, 2);
+    CHECK(judged(s_ord, version, 2, ev + 1, 2, OPENPETE_MODSET_MATCH, ""));
+}
+
 int main(void) {
+    test_level_data_only();
+    test_name_inside();
+    test_made_files();
     test_vanilla();
     test_forms();
     test_order();

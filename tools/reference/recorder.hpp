@@ -11,7 +11,7 @@
  * Nothing here names an emulator. A host calls exec() before the instruction
  * at every armed PC, step() before every instruction when wantsSteps(),
  * vblank() when VBLANK is raised, gteWrite()/gteCommand() around COP2 work,
- * and drive(), padCommand() and storedWord() at the devices' events. The guest state a host passes must be what the instruction sees:
+ * and drive(), padCommand() and stored() at the devices' events. The guest state a host passes must be what the instruction sees:
  * stores that precede it applied to RAM, loads that precede it in the
  * registers. Ticks are CPU cycles since power-on. */
 #pragma once
@@ -59,6 +59,12 @@ struct Config {
     uint32_t           driveReadsFrom = 0;             /* the lowest PC (KSEG0) whose drive register reads are written */
     bool               driveEvents = false, padCommands = false;
     bool               eventTable = false; /* the kernel's event table at the game's first instruction */
+    bool               cardCommands = false;                     /* every sector a memory card is asked for */
+    uint32_t           cardActive = 0;                           /* the byte the kernel sets while a card transfer runs */
+    uint32_t           watchWord = 0;                            /* a word whose every store is written */
+    std::vector<Place> counterReads;                             /* the loads of root counter 2 whose value is written */
+    std::string        dumpFile;                                 /* guest RAM as dumpRecord hashes it; empty: not written, and no part of a golden */
+    uint32_t           dumpRecord = 0;
     std::vector<Place> spuCalls, spuRegisters;
     std::vector<Place> vsyncCallbacks; /* the functions that register a VSync callback */
     std::vector<Span>  memory; /* the pieces of RAM one hash per record covers */
@@ -385,6 +391,7 @@ public:
         mark_.assign(kWords, 0);
         entries_.resize(kWords);
         loads_.resize(kWords);
+        stores_.resize(kWords);
         uint32_t spans = 0, selves = 0;
         eachLine(config.librarySpans, [&](const char* line) {
             unsigned low, high;
@@ -400,8 +407,8 @@ public:
         });
         if (!spans || !selves) throw std::runtime_error("empty library-span or self-entry list");
         file_.open(config.out + ".vblpos");
-        file_.print("psxtrace-vblpos 2 build=%s library_spans=%u self_entry=%u\n"
-                    "# idx rec vbl via epc entry insns t t_rec k tick rt rk t_tick\n",
+        file_.print("psxtrace-vblpos 3 build=%s library_spans=%u self_entry=%u\n"
+                    "# idx rec vbl via epc entry insns t t_rec k tick rt rk t_tick access\n",
                     config.referenceId.c_str(), spans, selves);
     }
     /** @brief Report whether positions are being recorded.
@@ -428,7 +435,7 @@ public:
         uint32_t instruction;
         memcpy(&instruction, ram + at * 4, 4);
         if (at * 4 == kExceptionVector && !inException_) enterException(guest.tick, records, vbl, waiting);
-        noteStore(instruction, guest.r, game_[at]);
+        noteStore(instruction, guest.r, game_[at], records);
         if (inException_) {
             if (instruction == kRfe) leaveException(records, vbl, waiting);
             return;
@@ -448,8 +455,8 @@ public:
         const uint32_t unresolved = static_cast<uint32_t>(open_.size());
         for (const Row& row : open_) write(row, "- - -", false, "-");
         open_.clear();
-        file_.print("# rows=%u resolved=%u unresolved=%u vbl_irqs=%u nested=%u in_wait=%u self_entry_skipped=%u records=%u read_resolved=%u\n",
-                    rows_, rows_ - unresolved, unresolved, taken_, nested_, inWait_, selfSkipped_, records, readResolved_);
+        file_.print("# rows=%u resolved=%u unresolved=%u vbl_irqs=%u nested=%u in_wait=%u self_entry_skipped=%u records=%u read_resolved=%u store_resolved=%u\n",
+                    rows_, rows_ - unresolved, unresolved, taken_, nested_, inWait_, selfSkipped_, records, readResolved_, storeResolved_);
         file_.close();
     }
 
@@ -465,7 +472,9 @@ private:
         uint32_t record, vbl, exceptionPc, exception;
         bool     nested;
         uint64_t tick;
-        uint32_t loadAt = 0, loadCount = 0, loadRecord = 0;
+        /* The first access of the game to a word this interrupt's handler stored. */
+        uint32_t wordAt = 0, wordCount = 0, wordRecord = 0;
+        bool     stored = false; /* the access is a store */
     };
 
     /** @brief Call a function with each line of a text file.
@@ -529,14 +538,24 @@ private:
         open_.push_back({records, vbl, epc_, exception_, nested, exceptionTick_});
     }
     /** @brief Remember which words game code stored inside an exception; any other store clears the mark.
+     *
+     * A store of the game's outside one is counted, and given to the open
+     * rows whose interrupt stored the word before it.
      * @param instruction The instruction word.
      * @param r The guest registers.
-     * @param game Whether it is game code. */
-    void noteStore(uint32_t instruction, const uint32_t* r, bool game) {
+     * @param game Whether it is game code.
+     * @param records Records written so far. */
+    void noteStore(uint32_t instruction, const uint32_t* r, bool game, uint32_t records) {
         const uint32_t op = instruction >> 26;
         if (!((op >= 0x28 && op <= 0x2E) || op == 0x3A)) return;
         const uint32_t address = memoryAddress(instruction, r);
-        if (isMainRam(address)) mark_[ramOffset(address) / 4] = inException_ && game ? exception_ : 0;
+        if (!isMainRam(address)) return;
+        const uint32_t at = ramOffset(address) / 4;
+        if (!inException_ && game) {
+            bump(stores_[at], records);
+            nameWord(at, stores_[at].n, records, true);
+        }
+        mark_[at] = inException_ && game ? exception_ : 0;
     }
     /** @brief Close the open rows when this instruction is the first game function called since they opened.
      * @param at The instruction's word index.
@@ -551,7 +570,7 @@ private:
         char target[48];
         snprintf(target, sizeof(target), "0x%08X %u %u", kKseg0 | at * 4, records, entries_[at].n);
         const std::string entered = std::to_string(tick);
-        for (const Row& row : open_) write(row, target, row.loadAt && row.loadRecord == records, entered.c_str());
+        for (const Row& row : open_) write(row, target, row.wordAt && row.wordRecord == records, entered.c_str());
         open_.clear();
         opened_.clear();
     }
@@ -566,12 +585,21 @@ private:
         if (!isMainRam(address)) return;
         const uint32_t at = ramOffset(address) / 4;
         bump(loads_[at], records);
+        nameWord(at, loads_[at].n, records, false);
+    }
+    /** @brief Give an access to a word to the open rows whose interrupt stored it and that name none yet in this record.
+     * @param at The word's index.
+     * @param count The access's number among the record's of its kind.
+     * @param records Records written so far.
+     * @param stored Whether it is a store. */
+    void nameWord(uint32_t at, uint32_t count, uint32_t records, bool stored) {
         if (!mark_[at] || std::find(opened_.begin(), opened_.end(), mark_[at]) == opened_.end()) return;
         for (Row& row : open_) {
-            if (mark_[at] < row.exception || (row.loadAt && row.loadRecord == records)) continue;
-            row.loadAt = kKseg0 | at * 4;
-            row.loadCount = loads_[at].n;
-            row.loadRecord = records;
+            if (mark_[at] < row.exception || (row.wordAt && row.wordRecord == records)) continue;
+            row.wordAt = kKseg0 | at * 4;
+            row.wordCount = count;
+            row.wordRecord = records;
+            row.stored = stored;
         }
     }
     /** @brief Note a call: its target executes after the delay slot.
@@ -586,28 +614,28 @@ private:
     /** @brief Write one row. The entry and instruction-count columns are not computed.
      * @param row The row.
      * @param target Its call target, record and ordinal, as text.
-     * @param byLoad Whether the row also names a load.
+     * @param byWord Whether the row also names an access to a word.
      * @param entered The clock at the target's entry, as text. */
-    void write(const Row& row, const char* target, bool byLoad, const char* entered) {
-        char load[32] = "- -";
-        if (byLoad) {
-            snprintf(load, sizeof(load), "0x%08X %u", row.loadAt, row.loadCount);
-            readResolved_++;
+    void write(const Row& row, const char* target, bool byWord, const char* entered) {
+        char word[32] = "- -";
+        if (byWord) {
+            snprintf(word, sizeof(word), "0x%08X %u", row.wordAt, row.wordCount);
+            (row.stored ? storeResolved_ : readResolved_)++;
         }
-        file_.print("%u %u %u %s 0x%08X - 0 %s %llu %s %s\n", rows_++, row.record, row.vbl, row.nested ? "nested" : "irq", row.exceptionPc,
-                    target, static_cast<unsigned long long>(row.tick), load, entered);
+        file_.print("%u %u %u %s 0x%08X - 0 %s %llu %s %s %s\n", rows_++, row.record, row.vbl, row.nested ? "nested" : "irq", row.exceptionPc,
+                    target, static_cast<unsigned long long>(row.tick), word, entered, !byWord ? "-" : row.stored ? "store" : "load");
     }
 
     Output                file_;
     std::vector<uint8_t>  game_, selfEntry_;
     std::vector<uint32_t> mark_;   /* per word: the exception whose game code stored it last, or 0 */
-    std::vector<Count>    entries_, loads_;
+    std::vector<Count>    entries_, loads_, stores_;
     std::vector<Row>      open_;
     std::vector<uint32_t> opened_; /* the exceptions the open rows came from */
     uint32_t              exception_ = 0, epc_ = 0, callDelay_ = 0, callSite_ = 0;
     uint64_t              exceptionTick_ = 0;
     bool                  inException_ = false, raisedInside_ = false, afterGame_ = false;
-    uint32_t              rows_ = 0, taken_ = 0, nested_ = 0, inWait_ = 0, selfSkipped_ = 0, readResolved_ = 0;
+    uint32_t              rows_ = 0, taken_ = 0, nested_ = 0, inWait_ = 0, selfSkipped_ = 0, readResolved_ = 0, storeResolved_ = 0;
 };
 
 /* The calls of one library function a game polls, as a sidecar of rows
@@ -691,10 +719,110 @@ private:
     Run               run_ = {};
 };
 
+/* A CPU store landing in main RAM. */
+struct Store {
+    uint32_t address, data, size; /* size 1, 2 or 4 bytes */
+    uint32_t lanes;               /* of a word: the bytes written */
+
+    /** @brief Report whether the store writes a byte, and the value it gets.
+     * @param at The byte's RAM offset.
+     * @param value Receives the value.
+     * @return True when it does. */
+    bool byte(uint32_t at, uint32_t& value) const {
+        const uint32_t lane = size == 4 ? at & 3 : at - address;
+        if (size == 4 ? (at ^ address) > 3 || !(lanes >> lane & 1) : at < address || lane >= size) return false;
+        value = data >> lane * 8 & 0xFF;
+        return true;
+    }
+};
+
+/* `.card`: each transfer of the kernel's card driver, by the stores to three of its variables.
+ *
+ * A transfer starts when its active byte becomes nonzero. Every byte the
+ * SIO0 interrupt then serves stores the driver's state counter, or, while a
+ * sector's data moves, the count of the exception handler's fast path: these
+ * are the steps, and their ticks from the start are the row. */
+class CardTransfers {
+public:
+    static constexpr uint32_t kState = 0x7514, kFast = 0x72F0;
+
+    /** @brief Create the sidecar.
+     * @param out The golden's path.
+     * @param id The reference id.
+     * @param active The active byte's RAM offset. */
+    void open(const std::string& out, const char* id, uint32_t active) {
+        active_ = active;
+        file_.open(out + ".card");
+        file_.print("psxtrace-card 2 build=%s active=0x%08X counter=0x%08X ft=0x%08X\n# idx rec vbl off n step...\n", id, kKseg0 | active,
+                    kKseg0 | kState, kKseg0 | kFast);
+    }
+    /** @brief Report whether transfers are recorded.
+     * @return True after open(). */
+    bool on() const { return file_.on(); }
+    /** @brief Return the transfers started so far.
+     * @return The count. */
+    uint32_t starts() const { return rows_ + running_; }
+    /** @brief Follow a store to one of the three words.
+     * @param store The store.
+     * @param tick The clock at it.
+     * @param record The open record.
+     * @param vbl The VBLANK count.
+     * @param vblankTick The clock at the last VBLANK. */
+    void stored(const Store& store, uint64_t tick, uint32_t record, uint32_t vbl, uint64_t vblankTick) {
+        uint32_t value;
+        if (store.byte(active_, value)) {
+            flush();
+            if (value) {
+                running_ = true;
+                record_ = record;
+                vbl_ = vbl;
+                offset_ = tick - vblankTick;
+                start_ = tick;
+            }
+        } else if (running_ && (store.address >> 2 == kState >> 2 || store.address >> 2 == kFast >> 2)) {
+            steps_.push_back(static_cast<uint32_t>(tick - start_));
+        }
+    }
+    /** @brief Write the transfer still running and the trailer, and close the file.
+     * @param records The capture's record count. */
+    void finish(uint32_t records) {
+        if (!on()) return;
+        flush();
+        file_.print("# starts=%u records=%u\n", rows_, records);
+        file_.close();
+    }
+
+private:
+    /** @brief Write the row of the running transfer, if any. */
+    void flush() {
+        if (!running_) return;
+        file_.print("%u %u %u %llu %zu", rows_++, record_, vbl_, static_cast<unsigned long long>(offset_), steps_.size());
+        for (uint32_t s : steps_) file_.print(" %u", s);
+        file_.bytes("\n", 1);
+        steps_.clear();
+        running_ = false;
+    }
+
+    Output                file_;
+    std::vector<uint32_t> steps_;
+    uint64_t              start_ = 0, offset_ = 0;
+    uint32_t              active_ = 0, rows_ = 0, record_ = 0, vbl_ = 0;
+    bool                  running_ = false;
+};
+
+/* A voice that sounds, as the sound chip holds it. */
+struct Voice {
+    uint32_t index, start, current; /* start address and the address of the block being played, in bytes */
+    uint32_t counter;               /* the position in that block, 4096 a sample */
+};
+
 /* The golden and every sidecar of one capture. */
 class Recorder {
 public:
     VblankPositions positions;
+    /* The voices that sound now, and the address the next transfer to sound memory goes to; set by the host for --spuq spuwrite. */
+    std::function<std::vector<Voice>()> voices;
+    std::function<uint32_t()>           transferAddress;
 
     /** @brief Create the output files and arm the PCs the recipe names.
      * @param config The capture's options.
@@ -702,7 +830,7 @@ public:
      * @param arm Called with the RAM offset of each instruction exec() must be called before; also during the run. */
     Recorder(const Config& config, const uint8_t* ram, std::function<void(uint32_t)> arm) : c_(config), ram_(ram), arm_(std::move(arm)) {
         if (c_.referenceId.size() != 40) throw std::runtime_error("the reference id is not 40 hex digits");
-        checkKinds("--spuq", c_.spuCalls, {"setkey", "keystatus", "allkeys", "voiceattr"});
+        checkKinds("--spuq", c_.spuCalls, {"setkey", "keystatus", "allkeys", "voiceattr", "spuwrite"});
         checkKinds("--spureg", c_.spuRegisters, {"kon", "pitch", "envx"});
         regions_.load(c_.regions);
         openTrace();
@@ -713,6 +841,16 @@ public:
         for (const Place& p : c_.vsyncCallbacks) arm_(p.pc);
         for (const Place& p : c_.spuCalls) arm_(p.pc);
         for (const Place& p : c_.spuRegisters) arm_(p.pc);
+        for (const Place& p : c_.counterReads) arm_(p.pc);
+    }
+    /** @brief Return the RAM words whose stores must reach stored().
+     * @return Their RAM offsets. */
+    std::vector<uint32_t> watchedWords() const {
+        std::vector<uint32_t> words;
+        for (uint32_t at : {c_.handlerWord, c_.watchWord, c_.cardActive})
+            if (at) words.push_back(at & ~3u);
+        if (c_.cardActive) words.insert(words.end(), {CardTransfers::kState, CardTransfers::kFast});
+        return words;
     }
     /** @brief Report whether the capture holds every record asked for.
      * @return True when the host can stop. */
@@ -786,10 +924,32 @@ public:
     void padCommand(uint32_t port, uint32_t command) {
         if (pads_.on() && !done_) pads_.print("%u %u %u %u 0x%02X\n", padCommands_++, records_, vbl_, port, command);
     }
-    /** @brief Note a store to the word the kernel's pad and card handler flips: the handler ran on this VBLANK.
+    /** @brief Note a sector a memory card was asked for.
+     * @param port The slot, 0 or 1.
+     * @param command 'R' or 'W'.
+     * @param sector The sector number sent.
+     * @param tick The clock. */
+    void cardCommand(uint32_t port, uint32_t command, uint32_t sector, uint64_t tick) {
+        if (!cards_.on() || done_) return;
+        cards_.print("C %u %u %u %X %u %u %llu\n", cardCommands_++, records_, port, command, sector, vbl_, static_cast<unsigned long long>(tick));
+    }
+    /** @brief Note a store to one of watchedWords().
+     * @param store The store.
+     * @param pc The storing instruction's address.
+     * @param tick The clock. */
+    void stored(const Store& store, uint32_t pc, uint64_t tick) {
+        if (done_) return;
+        const uint32_t at = store.address & ~3u;
+        if (c_.handlerWord && at == c_.handlerWord) handlerRan();
+        if (watch_.on() && at == c_.watchWord)
+            watch_.print("%u %u %u 0x%08X 0x%08X 0x%08X %llu\n", watched_++, records_, vbl_, pc, kKseg0 | store.address, store.data,
+                         static_cast<unsigned long long>(tick));
+        if (transfers_.on()) transfers_.stored(store, tick, records_, vbl_, vblankTick_);
+    }
+    /** @brief Note the kernel's pad and card handler having run on this VBLANK: it flips a word of its own.
      *
      * VBLANKs that follow each other without a gap share one row. */
-    void storedWord() {
+    void handlerRan() {
         if (!handler_.on() || done_ || (handled_.n && vbl_ < handled_.vbl + handled_.n)) return;
         handledCount_++;
         if (handled_.n && vbl_ == handled_.vbl + handled_.n) {
@@ -815,6 +975,7 @@ public:
         endRead(pc, guest);
         vsyncCallback(pc, guest);
         spuEvent(pc, guest);
+        counterRead(pc, guest);
         if (pc == c_.vsync) beginVsync(guest);
         else if (pc == c_.cdRead) beginRead(guest);
         else if (cdSync_.begin(pc, records_, guest) || spuTransfer_.begin(pc, records_, guest)) arm_(ramOffset(guest.r[31]));
@@ -838,7 +999,7 @@ public:
         finishDevices();
         trace_.seek(countAt_);
         trace_.put(records_);
-        for (Output* f : {&trace_, &vsync_, &loadsFile_, &srand_, &spuCalls_, &spuRegisters_, &drive_, &pads_, &handler_, &memory_}) f->close();
+        for (Output* f : {&trace_, &vsync_, &loadsFile_, &srand_, &spuCalls_, &spuRegisters_, &drive_, &pads_, &handler_, &memory_, &cards_, &watch_, &counter_}) f->close();
         cdSync_.close();
         spuTransfer_.close();
         checkRecorded();
@@ -901,6 +1062,10 @@ private:
         need(!c_.driveReadsFrom || driveReads_ > 0, "drive register read");
         need(!c_.padCommands || padCommands_ > 0, "pad command");
         need(!c_.handlerWord || handledCount_ > 0, "store to the handler's word");
+        need(!c_.cardActive || transfers_.starts() > 0, "transfer of the card driver");
+        need(!c_.cardCommands || cardCommands_ > 0, "command of a memory card");
+        need(!c_.watchWord || watched_ > 0, "store to the watched word");
+        need(c_.counterReads.empty() || counterReads_ > 0, "read of root counter 2");
         need(c_.vsyncCallbacks.empty() || std::any_of(c_.vsyncCallbacks.begin(), c_.vsyncCallbacks.end(), [](const Place& p) { return p.rows > 0; }),
              "registration of a VSync callback");
         needPlaces("--spuq", c_.spuCalls);
@@ -976,8 +1141,49 @@ private:
             handler_.open(c_.out + ".sio0");
             handler_.print("psxtrace-sio0 1 build=%s addr=0x%08X\n# idx rec vbl n\n", id, kKseg0 | c_.handlerWord);
         }
+        openCardFiles(id);
         if (!c_.memory.empty()) openMemory();
         if (c_.vblankPositions) positions.open(c_);
+    }
+    /** @brief Create the sidecars of the memory card, the watched word and the counter reads.
+     * @param id The reference id. */
+    void openCardFiles(const char* id) {
+        if (c_.cardActive) transfers_.open(c_.out, id, c_.cardActive);
+        if (c_.cardCommands) {
+            cards_.open(c_.out + ".cardwin");
+            cards_.print("psxtrace-cardwin 1 build=%s\n# C idx rec port cmd sector vbl tick; cmd 52 read, 57 write\n", id);
+        }
+        if (c_.watchWord) {
+            watch_.open(c_.out + ".watch");
+            watch_.print("psxtrace-watch 1 build=%s addr=0x%08X\n# idx rec vbl pc addr value tick\n", id, kKseg0 | c_.watchWord);
+        }
+        if (!c_.counterReads.empty()) {
+            counter_.open(c_.out + ".rcnt2");
+            counter_.print("psxtrace-rcnt2 1 build=%s pcs=%zu\n# idx rec vbl pc value\n", id, c_.counterReads.size());
+        }
+    }
+    /** @brief Write the value a listed load of root counter 2 returned.
+     *
+     * The load's register holds it two instructions on, after the load's
+     * delay slot; what a load is and where it goes is read from the code.
+     * @param pc The instruction's RAM offset.
+     * @param guest The guest at it. */
+    void counterRead(uint32_t pc, const Guest& guest) {
+        if (counterLoad_ && pc == counterLoad_ + 8 && guest.r[29] == counterStack_) {
+            counter_.print("%u %u %u 0x%08X 0x%04X\n", counterReads_++, counterRecord_, counterVbl_, kKseg0 | counterLoad_,
+                           guest.r[word(counterLoad_) >> 16 & 31] & 0xFFFFu);
+            counterLoad_ = 0;
+        }
+        for (Place& p : c_.counterReads) {
+            if (p.pc != pc) continue;
+            if (memoryAddress(word(pc), guest.r) != 0x1F801120u) throw std::runtime_error("--rcnt2-pc: the instruction does not load root counter 2");
+            p.rows++;
+            counterLoad_ = pc;
+            counterStack_ = guest.r[29];
+            counterRecord_ = records_;
+            counterVbl_ = vbl_;
+            arm_(pc + 8);
+        }
     }
     /** @brief Read a word of guest RAM.
      * @param address Its address.
@@ -1005,6 +1211,12 @@ private:
         for (uint64_t h : hashes_) trace_.put(h);
         if (memory_.on()) memory_.print("%u %u %016llx\n", records_, records_, static_cast<unsigned long long>(memoryHash()));
         gte_.anchor(records_, vbl_);
+        if (!c_.dumpFile.empty() && records_ == c_.dumpRecord) {
+            Output file;
+            file.open(c_.dumpFile);
+            file.bytes(ram_, kRamSize);
+            file.close();
+        }
         done_ = ++records_ >= c_.records;
     }
     /** @brief Hash the recipe's pieces of RAM, in its order, as one run of words.
@@ -1113,6 +1325,10 @@ private:
     void finishDevices() {
         cdSync_.finish(records_);
         spuTransfer_.finish(records_);
+        transfers_.finish(records_);
+        if (cards_.on()) cards_.print("# commands=%u records=%u\n", cardCommands_, records_);
+        if (watch_.on()) watch_.print("# writes=%u records=%u\n", watched_, records_);
+        if (counter_.on()) counter_.print("# reads=%u records=%u\n", counterReads_, records_);
         if (drive_.on())
             drive_.print("# commands=%u interrupts=%u reads=%u records=%u\n", driveCommands_, driveInterrupts_, driveReads_, records_);
         if (pads_.on()) pads_.print("# commands=%u records=%u\n", padCommands_, records_);
@@ -1175,12 +1391,17 @@ private:
             snprintf(args, sizeof(args), "0x%06X 0x%08X", word(r[4]), mask);
         } else if (place.kind == "setkey") {
             snprintf(args, sizeof(args), "%u 0x%06X", r[4], r[5]);
+        } else if (place.kind == "spuwrite") {
+            snprintf(args, sizeof(args), "0x%08X %u 0x%05X", r[4], r[5], transferAddress());
         } else {
             snprintf(args, sizeof(args), place.kind == "allkeys" ? "0x%08X" : "0x%06X", r[4]);
         }
         place.rows++;
-        spuCalls_.print("%u %u %u %s 0x%08X 0x%08X %llu %s\n", spuCallCount_++, records_, vbl_, place.kind.c_str(), kKseg0 | place.pc, r[31],
+        spuCalls_.print("%u %u %u %s 0x%08X 0x%08X %llu %s", spuCallCount_++, records_, vbl_, place.kind.c_str(), kKseg0 | place.pc, r[31],
                         static_cast<unsigned long long>(guest.tick), args);
+        if (place.kind == "spuwrite")
+            for (const Voice& v : voices()) spuCalls_.print(" %u:0x%05X:0x%05X:%u", v.index, v.start, v.current, v.counter);
+        spuCalls_.bytes("\n", 1);
     }
     /** @brief Write one SPU register access inside the last libspu call, with the halfword a store writes.
      * @param place The access's kind.
@@ -1221,7 +1442,8 @@ private:
     std::function<void(uint32_t)> arm_;
     Regions                       regions_;
     GteRow                        gte_;
-    Output                        trace_, vsync_, loadsFile_, srand_, spuCalls_, spuRegisters_, drive_, pads_, handler_, memory_;
+    Output                        trace_, vsync_, loadsFile_, srand_, spuCalls_, spuRegisters_, drive_, pads_, handler_, memory_, cards_, watch_, counter_;
+    CardTransfers                 transfers_;
     std::vector<uint64_t>         hashes_;
     std::vector<Wait>             waits_; /* VSync calls not yet returned */
     std::vector<Load>             loads_;
@@ -1235,6 +1457,8 @@ private:
     uint32_t                      spuCallCount_ = 0, spuCallSkipped_ = 0, spuRegisterCount_ = 0;
     uint32_t                      readHandler_ = 0, strayCallbacks_ = 0, handledCount_ = 0, handledRows_ = 0;
     uint32_t                      driveCommands_ = 0, driveInterrupts_ = 0, driveReads_ = 0, padCommands_ = 0, eventWords_ = 0;
+    uint32_t                      cardCommands_ = 0, watched_ = 0, counterReads_ = 0;
+    uint32_t                      counterLoad_ = 0, counterStack_ = 0, counterRecord_ = 0, counterVbl_ = 0; /* the load whose value is awaited */
     bool                          inGame_ = false, done_ = false;
 };
 

@@ -86,7 +86,8 @@ void rhi_set_present_mode_name(rhi_device *dev, const char *mode);
  * swapchain, the pipeline cache and the timer pools are created
  * (OPENPETE_VK_VALIDATION, OPENPETE_RHI_DEPTH_D24, OPENPETE_PRESENT_MODE,
  * OPENPETE_PRESENT_TIMING, OPENPETE_PACE_FLIP_LOG, OPENPETE_EAGER_LATTICE,
- * OPENPETE_PIPE_EXTS, OPENPETE_GPU_TIMERS, OPENPETE_RHI_BALLOON, OPENPETE_RHI_COMPUTE,
+ * OPENPETE_PIPE_EXTS, OPENPETE_GPU_TIMERS, OPENPETE_GPU_MARKS, OPENPETE_RHI_BALLOON,
+ * OPENPETE_RHI_COMPUTE,
  * OPENPETE_PIPELINE_CACHE_DIR, OPENPETE_PIPELINE_CACHE_COLD). Without a
  * lookup they are read with getenv. Process-global; call before rhi_create.
  * @param fn Returns a knob's value or NULL when unset; NULL restores getenv. */
@@ -402,6 +403,10 @@ void rhi_end_frame(rhi_device *dev);
  * @param dev Device to begin the frame on.
  * @return true when a command buffer is recording; always false headless. */
 bool     rhi_begin_frame_staged(rhi_device *dev);   /* rhi_begin_frame without the acquire */
+/* Stage images in the staged-present ring. */
+#ifndef RHI_STAGE_RING
+#define RHI_STAGE_RING 3
+#endif
 /** @brief Return the number of stage images in the staged-present ring.
  *
  * @return RHI_STAGE_RING; a compile-time constant independent of any device. */
@@ -563,13 +568,23 @@ void rhi_present_trace_arm(rhi_device *dev, const char *why);
 /** @brief Register the handler called when the device is lost.
  *
  * A loss is a VK_ERROR_DEVICE_LOST from a fence wait, swapchain acquire,
- * present or stage release, or a failed queue submit. rhi_signal_device_lost
- * logs the loss and the last GPU zone begun, then calls the handler once;
- * later reports are ignored. It lets the owning layer request a clean
- * shutdown while the RHI stays free of core-runtime symbols. The handler is
- * global, not per device.
+ * present, stage release or the idle wait of a swapchain rebuild, or a
+ * failed queue submit. rhi_signal_device_lost logs the loss and what the GPU
+ * had begun, completed and read (rhi_loss_report, which waits for the driver
+ * two seconds at most), then calls the handler once; later reports are
+ * ignored. It lets the owning layer request a clean shutdown while the RHI
+ * stays free of core-runtime symbols. The handler is global, not per device.
  * @param fn Handler, or NULL to clear it. */
 void rhi_set_device_lost_handler(void (*fn)(void));
+
+/** @brief Return whether a lost device's driver did not answer the loss report in time.
+ *
+ * A thread is then still inside the driver, and a later call into it may not
+ * return either: the shutdown needs a bound of its own, and rhi_destroy
+ * leaves the device to the process's end.
+ * @param dev Device, or NULL.
+ * @return true after such a loss. */
+bool rhi_driver_stuck(const rhi_device *dev);
 
 /** @brief Return the selected physical device's name.
  *
@@ -844,7 +859,9 @@ int  rhi_shot_free(rhi_device *dev);
 void rhi_shot_trim(rhi_device *dev);
 /** @brief Wait the device idle when a screenshot copy is queued, so rhi_shot_ready returns it without later frames.
  *
- * For teardown, after the last present. Display owner only.
+ * For teardown, after the last present. Does nothing after a loss whose
+ * driver never answered (rhi_driver_stuck): the wait might not return, and
+ * the copies stay queued. Display owner only.
  * @param dev Device, or NULL. */
 void rhi_shot_drain(rhi_device *dev);
 /** @brief Report whether screenshot buffers hold B,G,R,A rather than R,G,B,A.
@@ -1740,7 +1757,10 @@ typedef struct {
     uint8_t used;                    /* bit f: form f is in use; 0 reads as form 0 alone */
     uint8_t filter[RHI_PIPE_FORMS];  /* RHI_TEX_FILTER_* of each form in use, 0 of the others */
     uint64_t own[RHI_PIPE_FORMS];    /* whose module draws the form's filter: 0 the engine's, else the id of a filter that brings its own (rhi_stage_twin_put) */
+    uint8_t reach[RHI_PIPE_FORMS];   /* of a form with an owner: the texels its filter reads past the nearest one on model faces, 1 to 3; the engine's say it themselves (rhi_tex_filter_models_reach) */
+    uint8_t was[RHI_PIPE_FORMS];     /* of a request: 1 more than the form of the set shown before it whose object a pipeline keeps in this one's place while its own is out, 0 for the form of the same number */
     uint8_t terrain;                 /* the form of the retained terrain; its pipelines are built for it alone, so that a bind of any form draws it */
+    uint32_t map;                    /* the caller's word for which surface draws with which form: a set that differs in it alone needs no other object, and is shown as any other is, once every pipeline has its own */
 } rhi_tex_forms;
 /** @brief Return the forms of one filter for everything: form 0 at nearest, else form 1 alone.
  * @param filter An RHI_TEX_FILTER_* value.
@@ -1748,18 +1768,18 @@ typedef struct {
 static inline rhi_tex_forms rhi_tex_forms_one(int filter)
 {
     const int f = filter != RHI_TEX_FILTER_NEAREST;
-    rhi_tex_forms t = { .used = (uint8_t)(1u << f), .filter = { 0 }, .own = { 0 }, .terrain = (uint8_t)f };
+    rhi_tex_forms t = { .used = (uint8_t)(1u << f), .filter = { 0 }, .own = { 0 }, .reach = { 0 }, .was = { 0 }, .terrain = (uint8_t)f, .map = 0 };
     t.filter[f] = (uint8_t)filter;
     return t;
 }
-/** @brief Return whether two sets of forms build the same pipelines form by form.
+/** @brief Return whether two sets of forms are one choice: they build the same pipelines form by form and give the forms to the same surfaces; what they were before is not asked.
  * @param a Forms.
  * @param b Forms.
- * @return true when the same forms are in use with the same filters of the same owners, the terrain's the same. */
+ * @return true when the same forms are in use with the same filters of the same owners, the terrain's and the map the same. */
 static inline bool rhi_tex_forms_same(rhi_tex_forms a, rhi_tex_forms b)
 {
-    bool same = (a.used ? a.used : 1u) == (b.used ? b.used : 1u) && a.terrain == b.terrain;
-    for (int f = 0; f < RHI_PIPE_FORMS; f++) same = same && a.filter[f] == b.filter[f] && a.own[f] == b.own[f];
+    bool same = (a.used ? a.used : 1u) == (b.used ? b.used : 1u) && a.terrain == b.terrain && a.map == b.map;
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) same = same && a.filter[f] == b.filter[f] && a.own[f] == b.own[f] && a.reach[f] == b.reach[f];
     return same;
 }
 
@@ -2201,7 +2221,7 @@ static inline int rhi_tex_forms_models_reach(rhi_tex_forms t)
 {
     int widest = 0;
     for (int f = 0; f < RHI_PIPE_FORMS; f++) {
-        const int reach = rhi_tex_filter_models_reach(t.filter[f]);
+        const int reach = t.filter[f] && t.reach[f] ? t.reach[f] : rhi_tex_filter_models_reach(t.filter[f]);
         if (reach > widest) widest = reach;
     }
     return widest;
@@ -2401,7 +2421,40 @@ uint64_t      rhi_stage_of_spv(const char *name);
  * @param ids The specialization constants the engine hands it, as bits (RHI_SPEC_MOD_TWIN or RHI_SPEC_MOD_TERRAIN for a mod's stage, all for one of the engine); the others keep their defaults.
  * @return false on no words, stage 0 or an allocation failure. */
 bool          rhi_stage_twin_put(rhi_device *dev, uint64_t stage, uint64_t own, const uint32_t *words, size_t n, uint32_t ids);
-/** @brief Return whether a registered pipeline draws a plain stage for which a filtered twin has come since the last rebuild request.
+/* How a fragment stage stands with a filter (rhi_stage_twin_state). */
+typedef enum {
+    RHI_TWIN_NONE = 0,   /* nothing was said of the two */
+    RHI_TWIN_OUT,        /* the twin is on its way (rhi_stage_twin_await) */
+    RHI_TWIN_HELD,       /* the words are there, and no pipeline draws with them yet, or one that is to has no object of them: it is out, or found no memory */
+    RHI_TWIN_DRAWN,      /* every pipeline that is to draw with them has an object of them, and there is one */
+    RHI_TWIN_REFUSED     /* the stage draws plain under the filter */
+} rhi_twin_state;
+/** @brief Tell the device that a stage's twin for a filter is on its way: a pipeline that shows the filter keeps the object it draws with until the twin is put or refused, and one without any is made plain.
+ *
+ * Without a word about it a missing twin means plain at once. Display owner
+ * only.
+ * @param dev Device.
+ * @param stage The stage's id.
+ * @param own The filter's id.
+ * @return false on stage 0 or an allocation failure. */
+bool          rhi_stage_twin_await(rhi_device *dev, uint64_t stage, uint64_t own);
+/** @brief Tell the device that a stage draws plain under a filter: for the run, and a twin put later is ignored, or until something else is said.
+ *
+ * A pipeline that draws an earlier object changes at the next rebuild
+ * request, of the same variant too. Display owner only.
+ * @param dev Device.
+ * @param stage The stage's id.
+ * @param own The filter's id.
+ * @param run Whether it is for the run.
+ * @return false on stage 0 or an allocation failure. */
+bool          rhi_stage_twin_refuse(rhi_device *dev, uint64_t stage, uint64_t own, bool run);
+/** @brief Return how a stage stands with a filter; display owner only.
+ * @param dev Device, or NULL.
+ * @param stage The stage's id.
+ * @param own The filter's id.
+ * @return An RHI_TWIN_* value. */
+rhi_twin_state rhi_stage_twin_state(const rhi_device *dev, uint64_t stage, uint64_t own);
+/** @brief Return whether a registered pipeline draws a plain stage for which a filtered twin of a filter shown or asked for has come since the last rebuild request.
  *
  * It keeps what it draws until the variant is requested again: a request of
  * the variant that is shown, or under way, builds what is new and no more.
@@ -2409,6 +2462,14 @@ bool          rhi_stage_twin_put(rhi_device *dev, uint64_t stage, uint64_t own, 
  * @param dev Device, or NULL.
  * @return true when one does. */
 bool          rhi_stage_twins_owed(const rhi_device *dev);
+/** @brief Count how the pipelines of mods' stages draw the filters shown, from the objects they hold; display owner only.
+ *
+ * Counted by pipeline and form, those forms alone whose filter the stage
+ * needs a twin for.
+ * @param dev Device, or NULL.
+ * @param with Receives how many draw with their twin.
+ * @param without Receives how many do not: the twin is on its way or refused, or its object is not in the picture yet. */
+void          rhi_stage_twins_drawn(const rhi_device *dev, unsigned *with, unsigned *without);
 /** @brief Return how many filtered twins the device holds (rhi_stage_twin_put).
  *
  * Display owner only.
@@ -2649,7 +2710,12 @@ int           rhi_create_pipeline_slot(rhi_device *dev, const rhi_pipeline_desc 
 /* What one live rebuild did, from its first request to its swap
  * (rhi_rebuild_poll). */
 typedef struct {
-    rhi_pipe_variant shown;   /* the variant the swap installed                    */
+    rhi_pipe_variant shown;   /* the variant drawn after the call                  */
+    bool     ended;           /* nothing of the rebuild is out any more            */
+    unsigned left;            /* pipelines of materials that still wait for an object */
+    uint64_t refused_own;     /* the filter with which a stage of the engine was refused twice: the variant asked for is not shown, and the rebuild is over; 0 for none */
+    unsigned pairs_refused;   /* materials held back from a filter, since a pipeline of theirs was refused twice with it (RHI_TWIN_REFUSED) */
+    bool     no_memory;       /* a compile was refused twice for want of memory; told in one poll alone */
     unsigned rebuilt;         /* pipelines given every object they lacked           */
     unsigned built;           /* compiles begun for them, one a create info; a failed one counts */
     unsigned held;            /* objects all registered pipelines hold after the swap */
@@ -2688,20 +2754,36 @@ typedef struct {
  * @return 0, or -1 for a NULL device. */
 int           rhi_rebuild_request(rhi_device *dev, rhi_pipe_variant var, bool sync);
 
-/** @brief Install finished compile-pool results and, when a rebuild's set is complete, swap it.
+/** @brief Install finished compile-pool results and swap what of a rebuild is complete.
  *
  * Display owner only; called between frames, before any command buffer
- * records. The swap installs every member's new objects at once (the
- * replaced ones retire by frame serial) and then makes the requested
- * variant the one rhi_pipe_variant_current returns. A pipeline registered
- * while the rebuild is in flight joins the set (its create info for the
- * requested variant compiles on the pool) and the swap waits for it; one
- * that could not join compiles on the display owner at the swap. A member whose compile failed keeps its
- * old objects.
+ * records. The requested variant is shown in one call, once every object it
+ * needs is there but those of materials with a filter in them
+ * (rhi_stage_twin_put): the replaced objects retire by frame serial, and
+ * rhi_pipe_variant_current returns the variant from then on. Each material
+ * follows by itself, all its pipelines in one call, and keeps until then the
+ * object it drew the surface with; so no material waits for another, and no
+ * call changes one twice. A pipeline registered while the rebuild is in
+ * flight joins the set; one that could not join compiles on the display owner
+ * at the swap. A member whose compile failed keeps its old objects, but with a
+ * mod's filter it is asked for once more, and then a stage of the engine ends
+ * the rebuild with nothing shown, and a material draws plain. One of the
+ * engine that was made after the variant was shown ends it too: the caller
+ * takes the variant down. Once the device is lost nothing is swapped and
+ * nothing is said of a filter.
  * @param dev Device, or NULL.
- * @param out Receives the rebuild's counts when a swap happened, or NULL.
- * @return 1 when a swap happened in this call, else 0. */
+ * @param out Receives the rebuild's counts so far when something changed, or NULL.
+ * @return 1 when a pipeline changed or the rebuild ended in this call, else 0. */
 int           rhi_rebuild_poll(rhi_device *dev, rhi_rebuild_stats *out);
+
+/** @brief Stop a live rebuild where it stands, and tell whether the driver is done with it: jobs not begun are dropped, results are kept for a request that needs them, nothing is swapped.
+ *
+ * For a change of filters after which nothing of the one before may be
+ * compiled any more. The next request goes on from what there is. Display
+ * owner only.
+ * @param dev Device, or NULL.
+ * @return true when no job of a rebuild runs, else false: ask again. */
+bool          rhi_rebuild_halt(rhi_device *dev);
 
 /** @brief Link the pipelines linked fast from library parts again with link-time optimization, in the background, and swap each result in.
  *
@@ -2731,7 +2813,7 @@ int           rhi_rebuild_poll(rhi_device *dev, rhi_rebuild_stats *out);
  *             worker timing). */
 void          rhi_pipeline_lto_step(rhi_device *dev, bool sync);
 
-/** @brief Return whether a live rebuild is in flight (requested and not yet swapped).
+/** @brief Return whether a live rebuild is in flight: requested, and an object is still to come, if only a material's.
  *
  * @param dev Device, or NULL.
  * @return true while a rebuild is in flight. */
@@ -3992,7 +4074,8 @@ void rhi_draw_instanced(rhi_device *dev, uint32_t vertex_count, uint32_t instanc
 uint32_t rhi_draw_calls(rhi_device *dev);
 
 /* ------------------------------------------------------------------ */
-/* GPU per-pass timestamp zones (env OPENPETE_GPU_TIMERS=1).
+/* GPU per-pass zones: timestamps (env OPENPETE_GPU_TIMERS=1), and the marks
+ * the device-loss report reads (OPENPETE_GPU_MARKS).
  *
  * Bracket a named unit of GPU work between begin_frame and end_frame:
  *
@@ -4012,8 +4095,8 @@ uint32_t rhi_draw_calls(rhi_device *dev);
  * rhi_gpu_frame_token tags the current frame with a caller id (e.g. the
  * present_index); rhi_gpu_results_token returns the tag of the harvested
  * (frame-lagged) results so the caller can attribute them to the right present.
- * All zone calls are no-ops when the env is unset or the queue lacks timestamp
- * support (one boot log line either way). */
+ * All zone calls are no-ops with the timers off, or on a queue without
+ * timestamp support, while the marks are off too (one boot log line either way). */
 #define RHI_GPU_ZONES_MAX 128
 typedef struct { const char *name; double us; double start_us; int depth; } rhi_gpu_zone_result;
 /** @brief Return whether GPU pass timestamp zones are active on the device.
@@ -4024,19 +4107,19 @@ typedef struct { const char *name; double us; double start_us; int depth; } rhi_
 int  rhi_gpu_timers_on(const rhi_device *dev);
 /** @brief Open a named GPU timestamp zone in the current frame slot.
  *
- * Writes a bottom-of-pipe timestamp for the zone's start and pushes the zone
- * on the nesting stack; the zone's depth is the stack depth before the push.
- * Does nothing when timers are off, outside an active frame, or when the slot
- * holds RHI_GPU_ZONES_MAX zones or the stack is that deep. The name is also
- * the device-lost suspect that rhi_signal_device_lost prints.
+ * Writes a bottom-of-pipe timestamp for the zone's start and a begin mark for
+ * the device-loss report, each where it is on, and pushes the zone on the
+ * nesting stack; the zone's depth is the stack depth before the push. Does
+ * nothing with both off, outside an active frame, or when the slot holds
+ * RHI_GPU_ZONES_MAX zones or the stack is that deep.
  * @param dev Device, or NULL.
  * @param name Zone label, stored by pointer; must outlive the harvest of the
  *             frame slot. */
 void rhi_gpu_zone_begin(rhi_device *dev, const char *name);
 /** @brief Close the innermost open GPU timestamp zone of the current frame slot.
  *
- * Writes the zone's end timestamp and pops the nesting stack. Does nothing
- * when timers are off, outside an active frame, or with no open zone. An end
+ * Writes the zone's end timestamp and mark and pops the nesting stack. Does
+ * nothing with both off, outside an active frame, or with no open zone. An end
  * whose begin was refused closes the enclosing zone instead.
  * @param dev Device, or NULL. */
 void rhi_gpu_zone_end(rhi_device *dev);

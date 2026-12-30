@@ -8,6 +8,10 @@ exit 64 before the stub runs, naming that thing. The unspoiled golden must
 reach the stub. No disc, BIOS, reference build or openpete build is needed.
 """
 # mem-claim-guard: no-launch (a stub stands in for openpete)
+import argparse
+import fcntl
+import hashlib
+import json
 import os
 import re
 import struct
@@ -67,6 +71,9 @@ class GoldenIdentity(unittest.TestCase):
         (self.dir / "disc.bin").write_bytes(b"data")
         self.disc.write_text('FILE "disc.bin" BINARY\n')
         self.bios.write_bytes(b"bios")
+        image = unittest.mock.patch.dict(os.environ, OPENPETE_BIOS_SHA256=hashlib.sha256(b"bios").hexdigest())
+        image.start()
+        self.addCleanup(image.stop)
         self.stub.write_text("#!/bin/sh\necho STUB RAN\nexit 9\n")
         self.stub.chmod(0o755)
         self.manifest()
@@ -87,11 +94,11 @@ class GoldenIdentity(unittest.TestCase):
 
     def test_unsound_sidecars_are_not_accepted(self) -> None:
         """No manifest is written over a sidecar that is empty, cut, doubled, out of order or at tick 0."""
-        rows, end = "psxtrace-spuq 1 build=x\n0 1 5 setkey 0x1 0x2 100 1 1\n1 2 6 setkey 0x1 0x2 200 1 1\n", "# rows=2 records=40\n"
+        rows, end = f"psxtrace-spuq 1 build={self.id}\n0 1 5 setkey 0x1 0x2 100 1 1\n1 2 6 setkey 0x1 0x2 200 1 1\n", "# rows=2 records=40\n"
         good = rows + end
         self.side("spuq", good)
         self.manifest()
-        for what, text in (("empty", "psxtrace-spuq 1 build=x\n# rows=0 records=40\n"), ("cut", good[:-6]), ("other kind", good.replace("spuq", "spureg")),
+        for what, text in (("empty", f"psxtrace-spuq 1 build={self.id}\n# rows=0 records=40\n"), ("cut", good[:-6]), ("other kind", good.replace("spuq", "spureg")),
                            ("tick 0", good.replace(" 100 ", " 0 ")), ("tick back", good.replace(" 200 ", " 99 ")), ("record back", good.replace("1 2 6", "1 0 6")),
                            ("twice", rows + rows.splitlines()[2] + "\n" + end), ("a row lost", good.replace("0 1 5 setkey 0x1 0x2 100 1 1\n", "")),
                            ("last row lost", good.replace("1 2 6 setkey 0x1 0x2 200 1 1\n", "")), ("no count", rows), ("no tick", good.replace(" 100 ", " - ")),
@@ -105,11 +112,11 @@ class GoldenIdentity(unittest.TestCase):
         import sidecar_check
         rows = {"vsync": ("0 0 0 5 6 100 200 1", "calls"), "loads": ("0 0 5 100 1 7 0x1 0x80 - - - - pending", "reads issued"),
                 "srand": ("0 0 5 0x1f", "calls"), "cdsync": ("0 0 5 1 1 1 0x1 100", "calls"),
-                "spuxfer": ("0 0 5 0 0 1 0x1 100", "calls"), "vblpos": ("0 0 5 irq 0x1 - 0 0x1 0 1 100 - -", "rows"),
+                "spuxfer": ("0 0 5 0 0 1 0x1 100", "calls"), "vblpos": ("0 0 5 irq 0x1 - 0 0x1 0 1 100", "rows"), "movie": ("0 5 2", "counts"),
                 "spuq": ("0 0 5 setkey 0x1 0x2 100 1 1", "rows"), "spureg": ("0 0 5 0 kon 0x1 0x2 - 100", "rows"), "padcmd": ("0 0 5 1 0x42", "commands"),
                 "sio0": ("0 0 5 1", "served"), "rcnt2": ("0 0 5 0x1 0x2", "reads"), "card": ("0 0 5 1 1 9", "starts"), "watch": ("0 0 5 0x1 0x2 0x3 1", "writes"),
                 "evcb": ("0 5 0x1 0x2", "words"), "mem": ("0 5 00c0ffee00c0ffee", "rows")}
-        self.assertEqual({k.split()[0] for k in sidecar_check.FORMS} - set(rows), {"cdirq"})
+        self.assertEqual({k.split()[0] for k in sidecar_check.FORMS} - set(rows), {"cdirq", "cardwin"})
         for kind, (row, count) in rows.items():
             def verdict(text: str, kind: str = kind) -> str | None:
                 """Return what the check says of a sidecar holding TEXT."""
@@ -146,7 +153,9 @@ class GoldenIdentity(unittest.TestCase):
                 ("loads", "0 0 5 100 1 7 0x1 0x80 - - - - 2", False), ("loads", "0 0 5 100 1 7 0x1 0x80 - 6 - - pending", False),
                 ("card", "0 0 5 1 2 9 10", True), ("card", "0 0 5 1 139 9", False), ("card", "0 0 5 1 65537 " + "9 " * 65537, False), ("card", "0 0 5 1", True),
                 ("padcmd", "0 0 67108863 1 0x42", True), ("padcmd", "0 0 67108864 1 0x42", False), ("sio0", "0 0 -1 1", False), ("sio0", "0 0 67108863 1", True),
-                ("sio0", "0 0 5 3\n1 0 7 1", False), ("sio0", "0 0 5 2\n1 0 7 1", True), ("spuq", "0 0 5 voiceattr 0x1 0x2 100", False), ("spuq", "0 0 5 allkeys 0x1 0x2 100 0", True)):
+                ("sio0", "0 0 5 3\n1 0 7 1", False), ("sio0", "0 0 5 2\n1 0 7 1", True), ("spuq", "0 0 5 voiceattr 0x1 0x2 100", False), ("spuq", "0 0 5 allkeys 0x1 0x2 100 0", True),
+                ("spuq", "0 0 5 spuwrite 0x1 0x2 100 0x8 16 0x1010", True), ("spuq", "0 0 5 spuwrite 0x1 0x2 100 0x8 16 0x1010" + " 3:0x1:0x2:9" * 24, True),
+                ("spuq", "0 0 5 spuwrite 0x1 0x2 100 0x8 16 0x1010" + " 3:0x1:0x2:9" * 25, False)):
             path = self.dir / f"x.{kind}"
             count = sum(int(line.split()[sidecar_check.RUNS[kind]]) if len(line.split()) > sidecar_check.RUNS[kind] else 1 for line in row.split("\n")) if kind in sidecar_check.RUNS else 1
             path.write_text(f"psxtrace-{kind} 1 build=x\n{row}\n# {rows[kind][1]}={count}\n")
@@ -162,13 +171,241 @@ class GoldenIdentity(unittest.TestCase):
         for bad in (good.replace("C 0 0 5 0x1 0x2 1\n", ""), good.replace("I 0", "I 1"), good.replace("reads=1", "reads=2"), good.replace("R 0", "Q 0")):
             path.write_text(bad)
             self.assertIsNotNone(sidecar_check.problem(path), bad)
+        path = self.dir / "x.cardwin"
+        good = "psxtrace-cardwin 1 build=x\nC 0 0 0 52 63 437 100\nC 1 0 0 57 63 438 200\n# commands=2 records=40\n"
+        path.write_text(good)
+        self.assertIsNone(sidecar_check.problem(path))
+        for bad in (good.replace("C 0 0 0 52 63 437 100\n", ""), good.replace(" 200", " 99"), good.replace("commands=2", "commands=3"), good.replace("C 1", "S 1")):
+            path.write_text(bad)
+            self.assertIsNotNone(sidecar_check.problem(path), bad)
+
+    def test_positions_by_version(self) -> None:
+        """A .vblpos row has the columns of its file's version, its access and its word agree, and the last line counts both kinds."""
+        import sidecar_check
+        head = "0 0 5 irq 0x1 - 0 0x1 0 1 100"
+        for version, rows, last, sound in (
+                (1, [head], "", True), (1, [f"{head} - -"], "", False),
+                (2, [f"{head} - -"], " read_resolved=0", True), (2, [f"{head} 0x80 1 120"], " read_resolved=1", True), (2, [head], "", False),
+                (2, [f"{head} 0x80 1 120 load"], " read_resolved=1", False), (2, [f"{head} 0x80 1 120"], " read_resolved=0", False),
+                (3, [f"{head} 0x80 1 120 store"], " read_resolved=0 store_resolved=1", True), (3, [f"{head} 0x80 1 120 load"], " read_resolved=1 store_resolved=0", True),
+                (3, [f"{head} - - 120 -"], " read_resolved=0 store_resolved=0", True), (3, [f"{head} 0x80 1 120 store"], " read_resolved=1 store_resolved=0", False),
+                (3, [f"{head} 0x80 1 120 store"], " read_resolved=0", False), (3, [f"{head} 0x80 1 120"], " read_resolved=1 store_resolved=0", False),
+                (3, [f"{head} - - 120 store"], " read_resolved=0 store_resolved=1", False), (3, [f"{head} 0x80 1 120 -"], " read_resolved=0 store_resolved=0", False),
+                (3, [f"{head} 0x80 - 120 load"], " read_resolved=1 store_resolved=0", False), (3, [f"{head} 0x80 1 120 swap"], " read_resolved=0 store_resolved=0", False),
+                (4, [f"{head} - - 120 -"], " read_resolved=0 store_resolved=0", False)):
+            path = self.dir / "x.vblpos"
+            path.write_text(f"psxtrace-vblpos {version} build=x\n" + "\n".join(rows) + f"\n# rows=1{last}\n")
+            self.assertEqual(sidecar_check.problem(path) is None, sound, (version, rows, last, sidecar_check.problem(path)))
+
+    def test_every_file_is_owed(self) -> None:
+        """No manifest is written where an option's file is not there."""
+        import golden_manifest
+        import sidecar_check
+        self.assertEqual(sidecar_check.missing(self.golden, ARGS), [])
+        for option, kind in sidecar_check.RECORDS_NOW.items():
+            path = Path(f"{self.golden}.{kind}")
+            whole = path.read_bytes() if path.exists() else None
+            path.unlink(missing_ok=True)
+            self.assertEqual(sidecar_check.missing(self.golden, [option, "1"], sidecar_check.RECORDS_NOW), [str(path)])
+            self.assertEqual(sidecar_check.missing(self.golden, [option, "1"]), [str(path)] if option in sidecar_check.RECORDS else [])
+            args = ["x", "write", str(self.golden), "--reference", "ares", "--id", self.id, "--game", "spyro-1", "--records", "40", "--anchor-pc", "1",
+                    "--bios", str(self.bios), "--disc", str(self.disc), "--", option, str(self.bios)]
+            with unittest.mock.patch.object(sys, "argv", args):
+                self.assertEqual(golden_manifest.main(), 1, option)
+            if whole is not None:
+                path.write_bytes(whole)
+
+    def test_held_goldens_have_what_the_gate_asks(self) -> None:
+        """No recipe asks its golden, where this machine has it, for a file the reference that recorded it never wrote."""
+        import sidecar_check
+        asked = 0
+        for recipe in sorted(ROOT.glob("games/*/oracle*.conf")):
+            said = subprocess.run(["bash", "-c", 'source "$1" && echo "$GOLDEN" && printf "%s\\n" "${CAPTURE_ARGS[@]}"', "x", recipe], cwd=ROOT, check=True,
+                                  stdout=subprocess.PIPE, text=True).stdout.splitlines()
+            if (ROOT / said[0]).is_file():
+                asked += 1
+                self.assertEqual(sidecar_check.missing(ROOT / said[0], said[1:]), [], recipe.name)
+        print(f"recipes whose golden is here: {asked}")
+
+    def test_the_recorder_takes_every_recipe(self) -> None:
+        """Each recipe's options are the recorder's, read as it reads them: a value after each but a flag. The replay reads no option, so it does not notice."""
+        source = (ROOT / "tools/reference/ares/host.cpp").read_text()
+        flags = set(re.findall(r'name == "(--[\w-]+)"', source.split("flagOption = ", 1)[1].split("return nullptr;", 1)[0]))
+        known = set(re.findall(r'name == "(--[\w-]+)"', source))
+        self.assertTrue({"--card-export-end", "--no-card"} <= flags and {"--card-import", "--spuq"} <= known - flags)
+        recipes = sorted(ROOT.glob("games/*/reference-ares/*.conf"))
+        self.assertGreaterEqual(len(recipes), 5)
+        for recipe in recipes:
+            words = iter(subprocess.run(["bash", "-c", 'source "$1" && printf "%s\\n" "${CAPTURE_ARGS[@]}"', "x", recipe], cwd=ROOT, check=True,
+                                        stdout=subprocess.PIPE, text=True).stdout.splitlines())
+            for word in words:
+                self.assertIn(word, known, f"{recipe.name}: no option of the recorder")
+                self.assertTrue(word in flags or not next(words, "--").startswith("--"), f"{recipe.name}: {word} has no value")
+
+    def test_no_manifest_without_its_inputs(self) -> None:
+        """No manifest is written that names a card or a movie nobody can read."""
+        import golden_manifest
+        for option, kind in (("--card-import", None), ("--bk2", "movie")):
+            if kind:
+                self.side(kind, f"psxtrace-{kind} 1 build={self.id}\n0 0 5\n# counts=1 entries=40 groups=2\n")
+            for path, code in ((self.bios, 0), (self.dir / "gone", 1)):
+                args = ["x", "write", str(self.golden), "--reference", "ares", "--id", self.id, "--game", "spyro-1", "--records", "40", "--anchor-pc", "1",
+                        "--bios", str(self.bios), "--disc", str(self.disc), "--", option, str(path)]
+                with unittest.mock.patch.object(sys, "argv", args):
+                    self.assertEqual(golden_manifest.main(), code, (option, path))
+
+    def test_what_is_no_part_of_the_capture(self) -> None:
+        """No manifest is written, and none holds, over a movie that was not played, a sidecar of another build, a changed file of an odd name, or a recipe that names the recorder's own file."""
+        import golden_manifest
+
+        def run(action: str, *more: str, golden: Path | None = None, bios: bool = True) -> int:
+            """The exit code of ACTION over GOLDEN with the capture options MORE, with or without the console's image at hand."""
+            args = ["x", action, str(golden or self.golden), "--reference", "ares", "--id", self.id, "--game", "spyro-1", "--records", str(RECORDS),
+                    "--anchor-pc", "1", *(["--bios", str(self.bios)] if bios else []), "--disc", str(self.disc), "--", *more]
+            with unittest.mock.patch.object(sys, "argv", args):
+                return golden_manifest.main()
+
+        self.assertEqual((run("write"), run("verify")), (0, 0))
+        for option in ("--disc", "--bios", "--records", "--disc=x"):
+            self.assertEqual((run("write", option, "x"), run("verify", option, "x")), (1, 1), option)
+        movie = self.dir / "a.bk2"
+        movie.write_bytes(b"movie")
+        for entries, groups, code in ((RECORDS, 2, 0), (1, 900, 1), (RECORDS - 1, 900, 1), (RECORDS + 1, 900, 1), (RECORDS + 2, 900, 1), (RECORDS, 1, 1)):
+            self.side("movie", f"psxtrace-movie 1 build={self.id}\n0 0 5\n# counts=1 entries={entries} groups={groups}\n")
+            self.assertEqual(run("write", "--bk2", str(movie)), code, (entries, groups))
+        # The read more is the one after the last record, whose VBLANK is RECORDS - 1: the read before it stands there already. Two are refused there too.
+        for more, reads, code in ((1, (RECORDS - 2, RECORDS - 1, RECORDS - 1), 0), (1, (RECORDS - 3, RECORDS - 2, RECORDS - 1), 1),
+                                  (2, (RECORDS - 1, RECORDS - 1, RECORDS - 1), 1)):
+            rows = "".join(f"{i} {vbl} 1\n" for i, vbl in enumerate(reads))
+            self.side("movie", f"psxtrace-movie 1 build={self.id}\n{rows}# counts={len(reads)} entries={RECORDS + more} groups=900\n")
+            self.assertEqual(run("write", "--bk2", str(movie)), code, (more, reads))
+        Path(f"{self.golden}.movie").unlink()
+        whole = Path(f"{self.golden}.vsync").read_text()
+        self.side("vsync", whole.replace(self.id, "0" * 40))
+        self.assertEqual(run("write"), 1)
+        self.side("vsync", whole)
+        gte = Path(f"{self.golden}.gte").read_text()
+        self.side("gte", gte.replace(self.id, "bad"))
+        self.assertEqual(run("write"), 1)
+        self.side("gte", gte)
+        self.assertEqual(run("write"), 0)
+        with unittest.mock.patch.dict(os.environ, OPENPETE_BIOS_SHA256="0" * 64):
+            self.assertEqual((run("write"), run("verify"), run("verify", bios=False)), (1, 1, 1))
+        self.assertEqual(run("verify", bios=False), 0)
+        # A name with the signs of a pattern has the files of that name, and a changed one is seen.
+        odd = self.dir / "golden[1].bin"
+        for suffix in ("", ".vsync", ".gte"):
+            Path(f"{odd}{suffix}").write_bytes(Path(f"{self.golden}{suffix}").read_bytes())
+        self.assertEqual((run("write", golden=odd), len(json.loads(Path(f"{odd}.json").read_text())["files"])), (0, 3))
+        odd.write_bytes(odd.read_bytes()[:-1] + b"x")
+        self.assertEqual(run("verify", golden=odd), 1)
+        odd.unlink()
+        self.assertEqual(golden_manifest.unlike(odd, argparse.Namespace(capture_args=[], bios=None, id=self.id)), [f"{odd.name}: not there"])
+        self.assertEqual(run("write", golden=odd), 1)
+
+    def capture(self, recorder: str, args: str, out: str = "set/g.bin") -> subprocess.CompletedProcess:
+        """Run the real capture script in a checkout of links, with a shell script in place of the recorder, and return the finished process.
+
+        RECORDER runs with $OUT, the golden's path, and $PASS, the number of the pass; it finds the golden of this test in $WHOLE."""
+        tree = self.dir / "tree"
+        if not tree.exists():
+            (tree / "third_party/reference/build").mkdir(parents=True)
+            (tree / "scripts").mkdir()
+            for name in ("tools", "games", "tests", "packaging"):
+                (tree / name).symlink_to(ROOT / name)
+            for name in ("lib", "bench", "capture_golden.sh"):
+                (tree / "scripts" / name).symlink_to(ROOT / "scripts" / name)
+        stub = tree / "third_party/reference/build/reference-capture"
+        stub.write_text(f"""#!/usr/bin/env bash
+[[ $1 == --id ]] && {{ echo {self.id}; exit; }}
+while (( $# )); do case "$1" in --out) OUT="$2" ;; --card-import) CARD="$2" ;; --bk2) MOVIE="$2" ;; esac; shift; done
+WHOLE={self.golden} HERE={self.dir}
+echo x >> "$HERE/passes"; PASS=$(wc -l < "$HERE/passes")
+for f in "$WHOLE" "$WHOLE.gte" "$WHOLE.vsync"; do cp "$f" "$OUT${{f#"$WHOLE"}}"; done
+{recorder}
+""")
+        stub.chmod(0o755)
+        (self.dir / "passes").unlink(missing_ok=True)
+        recipe = self.dir / "capture.conf"
+        recipe.write_text(RECIPE.format(reference="ares", golden=self.dir / out, disc=self.disc, args=args, anchor="0x80010200"))
+        env = {k: v for k, v in os.environ.items() if k not in ("OPENPETE_DISC", "BASH_ENV")}
+        return subprocess.run([tree / "scripts/capture_golden.sh", "--game", "spyro-1", "--recipe", recipe], env=dict(env, OPENPETE_BIOS=str(self.bios)),
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_capture_takes_its_inputs_first(self) -> None:
+        """A capture reads copies of the card and the movie, takes as many as eight passes, and its manifest names the copies' digests."""
+        import golden_manifest
+        card, movie = self.dir / "a.mcd", self.dir / "a.bk2"
+        card.write_bytes(b"card")
+        movie.write_bytes(b"movie")
+        inputs = f"--vsync-pc 1 --card-import {card} --bk2 {movie}"
+        plays = f"""printf 'psxtrace-movie 1 build={self.id}\\n0 0 5\\n# counts=1 entries=40 groups=2\\n' > "$OUT.movie"
+echo other > {card}; rm -f {movie}
+[[ "$(cat "$CARD")" == card && "$(cat "$MOVIE")" == movie ]] || exit 1
+"""
+        run = self.capture(plays + "(( PASS == 8 )) || exit 3", inputs)
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertEqual(json.loads((self.dir / "set/g.bin.json").read_text())["inputs"],
+                         {"--card-import": hashlib.sha256(b"card").hexdigest(), "--bk2": hashlib.sha256(b"movie").hexdigest()})
+        self.assertNotEqual(golden_manifest.inputs(["--card-import", str(card)])[1]["--card-import"], hashlib.sha256(b"card").hexdigest())
+        run = self.capture("", inputs, "gone/g.bin")
+        self.assertIn(f"--bk2: {movie} is not there", run.stdout)
+        self.assertEqual((run.returncode, (self.dir / "passes").exists()), (64, False))
+        card.write_bytes(b"card")
+        movie.write_bytes(b"movie")
+        run = self.capture(plays + "exit 3", inputs, "never/g.bin")
+        self.assertEqual((run.returncode, len((self.dir / "passes").read_text().split()), list((self.dir / "never").iterdir())), (1, 8, []), run.stdout)
+
+    def test_a_capture_that_lacks_a_file(self) -> None:
+        """A capture whose recorder wrote less than its options owe leaves no golden."""
+        run = self.capture("", "--vsync-pc 1 --srand-pc 2")
+        self.assertEqual(run.returncode, 1, run.stdout)
+        self.assertIn("g.bin.srand: not recorded; the capture is not accepted", run.stdout)
+        self.assertEqual(list((self.dir / "set").iterdir()), [])
+
+    def test_one_capture_into_a_folder(self) -> None:
+        """A second capture into a folder is refused while the first runs, and not after it."""
+        (self.dir / "set").mkdir()
+        folder = os.open(self.dir / "set", os.O_RDONLY)
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        run = self.capture("", "--vsync-pc 1")
+        self.assertEqual((run.returncode, (self.dir / "passes").exists()), (64, False), run.stdout)
+        self.assertIn("another capture into", run.stdout)
+        os.close(folder)
+        self.assertEqual(self.capture("", "--vsync-pc 1").returncode, 0)
+
+    def test_card_images_and_sound(self) -> None:
+        """A card image of another size and a sound file that is cut or silent are not accepted."""
+        def sound(samples: bytes, says: int) -> bytes:
+            """Return a WAV of SAMPLES whose header says SAYS bytes."""
+            return b"RIFF" + bytes(32) + b"data" + says.to_bytes(4, "little") + samples
+        for name, good, bad in (("card1-end.mcd", bytes(131072), (b"", bytes(131071))),
+                                ("wav", sound(b"\1\0" * 4, 8), (b"", sound(b"\1\0" * 4, 12), sound(bytes(8), 8)))):
+            path = Path(f"{self.golden}.{name}")
+            path.write_bytes(good)
+            self.manifest()
+            for data in bad:
+                path.write_bytes(data)
+                with self.assertRaises(subprocess.CalledProcessError, msg=(name, len(data))):
+                    self.manifest()
+            path.unlink()
 
     def test_names(self) -> None:
         """A golden is named by its game, its reference's folder and its session, wherever the session's folder lies."""
         import oracle_goldens
         for path, name in (("g/spyro-1/demo.bin", "spyro-1/demo"), ("g/spyro-1/ares/demo.bin", "spyro-1/ares/demo"),
+                           ("g/spyro-1/ares/0123abcd/demo.bin", "spyro-1/ares/demo"), ("g/spyro-1/ares/scratch/demo.bin", "spyro-1/demo"), ("scratch/demo.bin", "spyro-1/demo"),
                            ("g/spyro-1/soak/a-s0/trace.bin", "spyro-1/soak/a-s0"), ("/mirror/spyro-1/a-s0/trace.bin", "spyro-1/soak/a-s0")):
             self.assertEqual(oracle_goldens.name_of("spyro-1", path), name)
+
+    def test_own_set(self) -> None:
+        """The recipes name the set of this checkout's recorder, by its id, as the tests that read one do."""
+        import oracle_goldens
+        for game in ("spyro-1", "spyro-2", "spyro-3"):
+            named = subprocess.run(["bash", "-c", f"source games/{game}/reference-ares/oracle.conf && echo \"$GOLDEN\""], cwd=ROOT, check=True,
+                                   stdout=subprocess.PIPE, text=True).stdout.strip()
+            self.assertEqual(ROOT / named, oracle_goldens.own_set(game, "psxtrace-demo-20k.bin"))
+            self.assertRegex(named, "/ares/[0-9a-f]{8}/")
 
     def test_pins(self) -> None:
         """A golden no script captures again is held to its pinned digest: every file, the card, and that a pin is there."""
@@ -308,25 +545,25 @@ class GoldenIdentity(unittest.TestCase):
             self.assertNotIn(never, run.stdout)
 
     def test_missing_golden_the_archive_holds(self) -> None:
-        """A missing golden is refused, not captured, when the archive has its set."""
+        """A missing golden is refused with the place of its set when the archive has it."""
         folder = self.archived()
         for path in list(self.dir.glob("golden.bin*")):
             path.unlink()
         self.refused(f"golden.bin missing; this recipe's set lies in {folder}. It belongs in {self.dir.resolve()}: ", code=64)
-        self.assertNotIn("capturing it", self.gate().stdout)
 
     def test_archives_that_hold_no_set(self) -> None:
         """An archive of another id, an empty one, one that lacks a file and one of another recipe do not count as the golden's set."""
         folder = self.archived()
         self.archived("0" * 40)
-        self.golden.unlink()  # its sidecars stay: capture_golden.sh refuses beside them before it starts the emulator
+        self.golden.unlink()
         gte = (folder / "golden.bin.gte").read_bytes()
         def not_counted(says: str, **gate) -> None:
-            """Require that the gate goes on to a capture, which here is not built or refuses, and says why."""
-            run = self.gate(**gate).stdout
-            self.assertIn(says, run)
-            self.assertNotIn("lies in", run)
-            self.assertRegex(run, "missing: capturing it|the reference emulator is not built")
+            """Require that the gate names the capture that makes the golden and why the archive has none, and starts none."""
+            run = self.gate(**gate)
+            self.assertEqual(run.returncode, 64, run.stdout)
+            self.assertIn(says, run.stdout)
+            self.assertNotIn("lies in", run.stdout)
+            self.assertIn("scripts/capture_golden.sh --game spyro-1 --recipe", run.stdout)
         self.refused("golden.bin missing; this recipe's set lies in", code=64)
         not_counted(": capture_args: the golden has", args=ARGS + ["--srand-pc", "0x80010300"])
         (folder / "golden.bin.gte").unlink()
@@ -337,6 +574,19 @@ class GoldenIdentity(unittest.TestCase):
         for path in list(folder.iterdir()):
             path.unlink()
         not_counted(f"no set of ares {self.id[:8]} at {folder}")
+
+    def test_another_recorders_set_beside_it(self) -> None:
+        """Where the folder of this checkout's recorder has no golden and another recorder's folder has, the gate fails; it skips where neither has."""
+        base, mine = self.dir, self.dir / "ares" / self.id[:8]
+        mine.mkdir(parents=True)
+        whole, self.golden = self.golden, mine / "golden.bin"
+        self.refused("golden.bin missing", code=64)
+        for beside in (base / "ares/00000000/golden.bin", base / "ares/golden.bin"):
+            beside.parent.mkdir(exist_ok=True)
+            beside.write_bytes(whole.read_bytes())
+            self.refused(f"Beside it lies a set of another recorder, which this checkout does not replay: {beside}")
+            beside.unlink()
+        self.refused("golden.bin missing", code=64)
 
     def test_changed_recipe_has_advice(self) -> None:
         """A golden the recipe no longer describes is refused with the way to one it does."""
@@ -384,6 +634,21 @@ class GoldenIdentity(unittest.TestCase):
         """A golden captured with other options than the recipe's, or at another anchor, is refused."""
         self.refused("capture_args", args=ARGS + ["--srand-pc", "0x80010300"])
         self.refused("anchor_pc", anchor="0x80010204")
+
+    def test_a_card_and_a_movie_are_held(self) -> None:
+        """The manifest holds the files a card and a movie come from: one that changed or is gone is told from the one captured with."""
+        import golden_manifest
+        for option, field in (("--card-import", "cards"), ("--bk2", "port1")):
+            path = self.dir / "input"
+            path.write_bytes(b"one")
+            machine, read = golden_manifest.inputs(["--cd-irq", option, str(path)])
+            self.assertNotEqual(machine[field], golden_manifest.MACHINE[field])
+            self.assertEqual(list(read), [option])
+            path.write_bytes(b"two")
+            self.assertNotEqual(golden_manifest.inputs([option, str(path)])[1], read)
+            path.unlink()
+            self.assertIn("not there", golden_manifest.inputs([option, str(path)])[1][option])
+        self.assertEqual(golden_manifest.inputs(["--no-card", "--cd-irq"]), (golden_manifest.MACHINE, {}))
 
     def test_other_address_lists(self) -> None:
         """A manifest that names an address list the recipe does not call for is refused."""

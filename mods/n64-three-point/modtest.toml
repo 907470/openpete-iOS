@@ -1,0 +1,6 @@
+# modtest.toml: this repo's CI declaration for tools/modtest.py. Not part
+# of the manifest format and not shipped with the mod.
+[test]
+frames        = 2000
+expect_oracle = "pass"
+expect_log    = ["loaded n64-three-point"]

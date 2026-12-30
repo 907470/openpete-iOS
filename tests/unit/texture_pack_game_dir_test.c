@@ -34,7 +34,8 @@
  * copy that does not block its twin; the query box with dropped axes and the
  * contest's joined-box ranking; a mirror that fails the check then passes
  * after the generation steps; block-only ranking outside the 2D feed; the
- * dump's sprite names and index.tsv rows across uploads and sessions; one
+ * dump's sprite names and index.tsv rows across uploads and sessions; the
+ * dump leaving an edited file alone (case_dump_edited); one
  * end-to-end match counted as a sprite serve in the served census.
  *
  * Pause cases (case_pause): the uploads Spyro 1 and Spyro 2 make over a
@@ -77,6 +78,8 @@ int openpete_mods_is_enabled(const char *id) { return id && id[0] == 'm'; }
 unsigned openpete_mods_toggle_epoch(void) { return 0; }
 /** @brief Mod registry stub: the roots set by the current case. */
 int openpete_mods_asset_root_count(void) { return s_mod_n; }
+/** @brief Mod registry stub: every root set by the case serves. */
+int openpete_mods_asset_root_serves(int i) { return i >= 0 && i < s_mod_n; }
 /** @brief Mod registry stub: root i, owned by mod "m<i>". */
 const char *openpete_mods_asset_root(int i, const char **owner) {
     static const char *const ids[2] = { "m0", "m1" };
@@ -102,14 +105,16 @@ int openpete_on_guest_discontinuity(openpete_discontinuity_fn fn) { (void)fn; re
 const uint16_t *openpete_vram_read(void) { return s_bound ? s_comp : s_model; }
 /** @brief Native VRAM stub: the bound view and the composed image's version. */
 int openpete_vram_read_view(uint32_t *version) { *version = s_bound ? s_comp_ver : 0u; return s_bound; }
-/** @brief Screenshot stub: writes a 3-byte marker file so the dump's files exist. */
-int openpete_write_png_rgba(const char *path, const void *pixels, int w, int h) {
-    (void)pixels; (void)w; (void)h;
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
-    fputs("png", f);
-    fclose(f);
-    return 0;
+/** @brief Encoder stub: "png", the size and the pixels, so equal images give equal files. */
+unsigned char *openpete_encode_png_rgba(const void *pixels, int w, int h, int *len) {
+    const int n = w * h * 4;
+    unsigned char *p = (unsigned char *)malloc((size_t)n + 5);
+    *len = p ? n + 5 : 0;
+    if (!p) return NULL;
+    memcpy(p, "png", 3);
+    p[3] = (unsigned char)w; p[4] = (unsigned char)h;
+    memcpy(p + 5, pixels, (size_t)n);
+    return p;
 }
 /** @brief Decoder stub: a 1x1 opaque image for any path. */
 stbi_uc *stbi_load(char const *filename, int *x, int *y, int *comp, int req) {
@@ -614,6 +619,67 @@ static void case_dump(void) {
           rows, mine);
 }
 
+/** @brief Replace a dumped file's content, as an image editor saving over it does. */
+static void edit_file(const char *name) {
+    char p[900];
+    snprintf(p, sizeof p, "%s/%s", s_dump, name);
+    FILE *f = fopen(p, "wb");
+    if (f) { fputs("edited", f); fclose(f); }
+}
+/** @brief Return 1 when a dumped file holds what edit_file wrote. */
+static int is_edited(const char *name) {
+    char p[900], got[16] = "";
+    snprintf(p, sizeof p, "%s/%s", s_dump, name);
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    got[fread(got, 1, sizeof got - 1, f)] = 0;
+    fclose(f);
+    return strcmp(got, "edited") == 0;
+}
+/** @brief Name the dump's sprite file of a box of the current upload. */
+static void dump_name(char out[96], int bx, int by, int bw, int bh) {
+    snprintf(out, 96, "hud-s%016llx-%dx%d+%dx%d-%016llx-4bpp.png", (unsigned long long)want_chash(bx, by, bw, bh),
+             bx, by, bw, bh, (unsigned long long)want_phash());
+}
+
+/** @brief An edited file of the dump folder is neither overwritten nor removed, in the session that wrote it and in a later one; untouched files still go. */
+static void case_dump_edited(void) {
+    char a[96], b[96], c[96], d[96], e[96];
+    texture_pack_id id;
+    int m;
+    up_fill(21); up_load(UPX, UPY, 7);
+    resolve_at(UPX, 0, 0, 4, 4, &id);
+    dump_name(a, 0, 0, 4, 4); dump_name(b, 0, 0, 8, 4); dump_name(c, 0, 0, 12, 4);
+    dump_name(d, 0, 8, 4, 4); dump_name(e, 0, 0, 12, 12);
+
+    dump_new_session();
+    dump_box(0, 0, 4, 4);
+    dump_box(0, 0, 8, 4);
+    CHECK(!file_exists(s_dump, a) && file_exists(s_dump, b), "dump: growth removes the dump's own smaller file");
+    edit_file(b);
+    dump_box(0, 0, 12, 4);
+    CHECK(is_edited(b) && file_exists(s_dump, c), "dump: growth in the same session keeps the edited file and writes beside it");
+    CHECK(index_rows(b, id.thash, &m) > 0 && m == 1, "dump: the edited file keeps its row");
+
+    edit_file(c);
+    dump_new_session();
+    dump_box(0, 0, 12, 4);
+    CHECK(is_edited(c), "dump: a later session does not overwrite the edited file");
+    dump_box(0, 8, 4, 4);
+    edit_file(d);
+    dump_box(0, 2, 12, 10);
+    CHECK(is_edited(c) && is_edited(d) && file_exists(s_dump, e), "dump: absorption keeps both edited files");
+
+    dump_new_session();
+    dump_box(0, 0, 4, 4);
+    dump_box(0, 0, 12, 12);
+    CHECK(!file_exists(s_dump, a), "dump: a file of the dump's own still goes");
+    dump_new_session();
+    dump_box(0, 0, 12, 12);
+    dump_box(0, 0, 16, 12);
+    CHECK(!file_exists(s_dump, e), "dump: an untouched file of an earlier session is known as the dump's own");
+}
+
 /** @brief End to end: texture_pack_match serves a sprite file and the served census records it. */
 static void case_served(void) {
     char spr[96], path[760], line[256];
@@ -868,6 +934,7 @@ static int sprite_cases(void) {
     case_verify();
     case_pass_memo();
     case_dump();
+    case_dump_edited();
     case_served();
     case_pause();
     case_move();

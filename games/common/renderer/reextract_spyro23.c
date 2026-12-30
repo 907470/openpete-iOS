@@ -240,9 +240,14 @@ static uint8_t  s_recs_copy[0x1000];
 static uint32_t s_recs_base;
 static uint32_t s_recs_len;
 
-/** @brief Capture a render-scratch sub-range into the player range slots (spyro_native_canon_capture_range). */
+/** @brief Capture a render-scratch sub-range into the player range slots (spyro_native_canon_capture_range).
+ *
+ * The player walk addresses the ranges off the primitive buffer's end in
+ * guest memory, the committed tick's at a present: a speculated render's
+ * would lie elsewhere, and the player record list carries its part records. */
 static void orch_capture_range(void* cpu_v, unsigned off, unsigned len) {
     OP_ROLE_ASSERT(sim);
+    if (!spyro_native_canon_capture_open()) return;
     player_ranges_capture((CPUState*)cpu_v, off, len);
 }
 /** @brief Copy the moby cull-record queue at the moby hook for staging on the sub-tick presents (spyro_native_canon_capture_recs). */

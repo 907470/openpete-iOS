@@ -39,6 +39,7 @@
 #include "openpete_thread_roles.h"   /* OP_REQUIRES */
 
 extern void PsyX_SPUAL_Speculate(int on, int commit);
+extern unsigned long long PsyX_XA_SpeculationsTakenBack(void);
 
 #ifdef OPENPETE_HAS_PSYCROSS
 /* Snapshots (savestate, rewind keyframe, runahead) and loads happen only
@@ -749,6 +750,7 @@ void state_ops_report(void) OP_REQUIRES(sim) {
     OPL_INFO_F("runahead", "presented draws built unseen: %llu (%llu on a speculation that left "
                "gameplay); seen draws a later draw followed: %llu",
                s_ra_unseen_presented, s_ra_unseen_left, s_ra_seen_early);
+    OPL_INFO_F("runahead", "music pushes taken back with a rollback: %llu", PsyX_XA_SpeculationsTakenBack());
     openpete_bugrec_report();
     OPL_INFO_F("savestate", "deferred at an emitted loop site: %llu request(s); first at loop header "
                "0x%08X, feed key %u", s_loop_deferred, s_loop_deferred_header, s_loop_deferred_key);

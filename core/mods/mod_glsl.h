@@ -15,6 +15,8 @@
 #ifndef OPENPETE_MOD_GLSL_H
 #define OPENPETE_MOD_GLSL_H
 
+#include "openpete_paths.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -71,10 +73,13 @@ typedef struct {
 
 /* All that one compile or preprocess is given (openpete_mod_glsl_input_init).
  * An include resolves in the named texts first, then in the staged SDK
- * shader dir (<sdk>/shaders), then in the shader's own dir. The strings and
+ * shader dir (<sdk>/shaders), then in the shader's own dir, then in the same
+ * dir among the files the mod's prepare step made. The strings and
  * the texts are the caller's and outlive the calls that take the struct.
  *
- * openpete_mod_glsl_key covers every member but the two directories, whose
+ * openpete_mod_glsl_key covers the made files' dir, since a replaced set of
+ * them stays on disk and would keep a module built from it current, and every
+ * other member but the two directories, whose
  * place in the file system decides nothing: which files the includes found
  * there, and with what content, is in the dependency list. A member added
  * here is added there. */
@@ -87,6 +92,7 @@ typedef struct {
     char        folder[OPENPETE_MOD_GLSL_PATH_MAX];          /* the shader's dir below its root */
     char        shader_dir[OPENPETE_MOD_GLSL_PATH_MAX];      /* the same dir as a path */
     char        sdk_shader_dir[OPENPETE_MOD_GLSL_PATH_MAX];  /* <sdk>/shaders */
+    char        made_shader_dir[OPENPETE_PATH_MAX];          /* the shader's dir among the made files, "" for none */
 } openpete_mod_glsl_input_t;
 
 /** @brief Map a shader path's extension to its stage.
@@ -129,7 +135,14 @@ typedef char* (*openpete_mod_glsl_read_hook_fn)(const char* path, size_t* len_ou
  * @param fn The hook, or NULL. */
 void openpete_mod_glsl_read_hook_set(openpete_mod_glsl_read_hook_fn fn);
 
-/** @brief Fill the input of one shader's compile, with no preamble and no named texts.
+/** @brief Give an input the made files of the shader's mod, the last place its includes resolve in.
+ *
+ * @param in The input, filled.
+ * @param made The directory of the made files, or NULL or "" for none.
+ * @param path The shader's mod-relative path. */
+void openpete_mod_glsl_input_made(openpete_mod_glsl_input_t* in, const char* made, const char* path);
+
+/** @brief Fill the input of one shader's compile, with no preamble, no named texts and no made files.
  *
  * The shader's dir is the path cut at its last '/' (the whole path when it
  * holds none), below the root when there is one; the SDK's is

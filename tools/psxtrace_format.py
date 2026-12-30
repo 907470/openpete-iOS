@@ -4,7 +4,7 @@
 The trace is a stream of FNV-1a-64 hashes (one per gameplay-state region as
 defined by games/<game>/manifest/gameplay_state_regions.toml) computed from PCSX-Redux,
 the canonical PSX hardware oracle. openpete computes the same hashes via
-core/runtime/run.c::gameplay_hash_compute_ex and value-equality-compares
+core/runtime/state_hash.c::gameplay_hash_compute_ex and value-equality-compares
 them at every frame; first divergence = first leak. Hash records are tiny
 (~150 B/frame) so an 8000-frame trace fits comfortably in the repo
 without LFS. RAM payloads are *optional* (gated by the `has-ram` header

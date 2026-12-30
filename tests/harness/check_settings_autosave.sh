@@ -10,11 +10,12 @@
 #
 #   leg save     the file starts with a hand-written section and no managed
 #                zone; --lod original is typed. The script opens the menu and
-#                steps FOV, TEX FILTER, LOD, FOG (AUTO to CLASSIC) and
+#                steps FOV, TEX FILTER, SHADOWS, LOD, FOG (AUTO to CLASSIC) and
 #                FREECAM, then leaves the menu open until the frame limit.
 #                Pass: a write with cause=debounce (engagement: writes > 0),
-#                the zone holds fov, texture_filter = "bilinear", lod (the
-#                typed --lod pins lod, and its menu change is saved anyway)
+#                the zone holds fov, texture_filter = "bilinear",
+#                shadow_quality = "high", lod (the typed --lod pins lod, and
+#                its menu change is saved anyway)
 #                and fog = "classic", no freecam key, and the bytes above the
 #                marker equal the original file.
 #   leg unsave   the file's zone holds fov = 30 and fog = "off"; the script
@@ -111,28 +112,28 @@ fov = 0   # the game'"'"'s own projection
 ssaa = 2
 '
 
-# Leg save: open (row 0), FOV (row 3) +1, TEX FILTER (row 10) +1, LOD (row
-# 12) +1, FOG (row 13) +1, FREECAM (row 14) +1.
+# Leg save: open (row 0), FOV (row 3) +1, TEX FILTER (row 10) +1, SHADOWS (row
+# 11) +1, LOD (row 13) +1, FOG (row 14) +1, FREECAM (row 15) +1.
 rm -f "$OUT/save.toml" "$OUT/save.orig" "$OUT/save.txt"
 printf '%s' "$HAND" >"$OUT/save.toml"
 cp "$OUT/save.toml" "$OUT/save.orig"
 {
     keys 1500 Escape
     keys 1540 Down Down Down Right
-    keys 1600 Down Down Down Down Down Down Down Right Down Down Right
+    keys 1600 Down Down Down Down Down Down Down Right Down Right Down Down Right
     keys 1720 Down Right Down Right
 } >"$OUT/save.txt"
 
 # Leg unsave: the zone holds fov = 30 and fog = "off"; FOV -1 is DEFAULT (0),
-# FOG (row 13) +1 wraps OFF to AUTO.
+# FOG (row 14) +1 wraps OFF to AUTO.
 rm -f "$OUT/unsave.toml" "$OUT/unsave.txt"
 { printf '%s' "$HAND"; printf '%s\n%s\n[saved]\nfov = 30\nfog = "off"\n' "$MARKER" \
     '# Anything below this line is REGENERATED on save; edit above it.'; } >"$OUT/unsave.toml"
 {
     keys 1500 Escape
     keys 1540 Down Down Down Left
-    keys 1580 Down Down Down Down Down Down Down Down Down Down Right
-    keys 1670 Escape
+    keys 1580 Down Down Down Down Down Down Down Down Down Down Down Right
+    keys 1690 Escape
 } >"$OUT/unsave.txt"
 
 # Leg fail: every write of the config file fails.
@@ -184,6 +185,8 @@ zone "$OUT/save.toml" | grep -qx 'fov = 30' ||
     { echo "[autosave] FAIL: fov not saved"; fail=1; }
 zone "$OUT/save.toml" | grep -qx 'texture_filter = "bilinear"' ||
     { echo "[autosave] FAIL: the TEX FILTER row's change was not saved"; fail=1; }
+zone "$OUT/save.toml" | grep -qx 'shadow_quality = "high"' ||
+    { echo "[autosave] FAIL: the SHADOWS row's change was not saved"; fail=1; }
 zone "$OUT/save.toml" | grep -qx 'lod = "extended"' ||
     { echo "[autosave] FAIL: the --lod pinned knob's menu change was not saved"; fail=1; }
 zone "$OUT/save.toml" | grep -qx 'fog = "classic"' ||

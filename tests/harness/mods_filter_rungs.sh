@@ -405,11 +405,29 @@ mod:ft-plain $FT_ON"
 ft_press "Right on the row steps past it" Right "
 nearest"
 ft_press "Enter on the row below does not let it draw" "Down Return" ""
-if grep -q 'menu: cursor: \[DITHER\]' "$WORK/ft-mark.log"; then ok "the cursor was on DITHER"; else bad "the cursor never came to DITHER"; fi
+if grep -q 'menu: cursor: \[SHADOWS\]' "$WORK/ft-mark.log"; then ok "the cursor was on SHADOWS"; else bad "the cursor never came to SHADOWS"; fi
 printf '[keys.host]\nmenu_right = "Right,Return"\n' > "$WORK/ft-keys.toml"
 FT_ARGS=(--config "$WORK/ft-keys.toml" --renderer vk)
 ft_press "a key that is both, as Cross is, lets it draw and does not step" Return "
 mod:ft-plain $FT_ON"
+FT_ARGS=(--no-config)
+# The line is on the disk before the graphics driver sees the filter: a run that
+# ends between the two, without a word, leaves it, and the next start draws
+# without the filter. One that draws it to an orderly end leaves none.
+rm -f "${FT_MARK:?}"
+FT_ARGS=(--no-config --renderer vk --screenshot-native-only --screenshot-on-frame $((60 + KEY0)) --screenshot-output "$WORK/ft-stop.png")
+ft_marked "$WORK/ft-mark.log" $((70 + KEY0)) OPENPETE_FILTER_STOP_PLANT=table
+rc=$?
+if [ "$rc" = 137 ] && grep -qx "new $key" "$FT_MARK"; then ok "stopped at the first compile: the line is there"
+else bad "stopped at the first compile: exit $rc, the file holds: $(cat "$FT_MARK" 2>&1)"; fi
+FT_ARGS=(--no-config)
+ft_marked "$WORK/ft-mark.log" 100
+ft_leg "the start after it" "mod:ft-plain $FT_NONE, STOPPED THE GAME" "$(cat "$WORK/ft-mark.log")"
+rm -f "${FT_MARK:?}"
+FT_ARGS=(--no-config --renderer vk --screenshot-native-only --screenshot-on-frame $((60 + KEY0)) --screenshot-output "$WORK/ft-stop.png")
+ft_marked "$WORK/ft-mark.log" $((70 + KEY0))
+if grep -q 'texture-filter -> .*mod filter' "$WORK/ft-mark.log" && [ ! -e "$FT_MARK" ]; then ok "drawn to an orderly end: no line"
+else bad "drawn to an orderly end: the file holds: $(cat "$FT_MARK" 2>&1), or the filter was not drawn"; fi
 FT_ARGS=(--no-config)
 echo "new $key" > "$FT_MARK"
 echo ft-self > "$ft/enabled.txt"

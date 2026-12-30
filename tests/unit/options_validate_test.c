@@ -343,6 +343,27 @@ static void resolved_env_fields(void) {
     unsetenv_portable("OPENPETE_NOTEX");
 }
 
+/** @brief --shadow-quality: classic unset, both values from the command line and the config file, a bad value refused, and only the typed flag pinned. */
+static void shadow_quality_values(void) {
+    openpete_options_t o;
+    static const char* const none[] = { "--no-config" };
+    static const char* const hi[]   = { "--no-config", "--shadow-quality", "high" };
+    static const char* const cl[]   = { "--no-config", "--shadow-quality", "classic" };
+    static const char* const bad[]  = { "--no-config", "--shadow-quality", "original" };
+    CHECK(parse(&o, 1, none) == OPENPETE_EXIT_OK && o.shadow_quality == OPENPETE_SHADOW_QUALITY_CLASSIC &&
+          !openpete_config_knob_pinned("shadow_quality"), "unset: %d", (int)o.shadow_quality);
+    CHECK(parse(&o, 3, hi) == OPENPETE_EXIT_OK && o.shadow_quality == OPENPETE_SHADOW_QUALITY_HIGH &&
+          openpete_config_knob_pinned("shadow_quality"), "typed high: %d", (int)o.shadow_quality);
+    CHECK(parse(&o, 3, cl) == OPENPETE_EXIT_OK && o.shadow_quality == OPENPETE_SHADOW_QUALITY_CLASSIC &&
+          openpete_config_knob_pinned("shadow_quality"), "typed classic: %d", (int)o.shadow_quality);
+    CHECK(parse(&o, 3, bad) != OPENPETE_EXIT_OK, "a word outside the list is refused");
+    CHECK(parse_cfg(&o, "shadow_quality = \"high\"\n", 0, NULL) == OPENPETE_EXIT_OK &&
+          o.shadow_quality == OPENPETE_SHADOW_QUALITY_HIGH &&
+          !openpete_config_knob_pinned("shadow_quality"), "config high: %d", (int)o.shadow_quality);
+    CHECK(parse_cfg(&o, "shadow_quality = \"round\"\n", 0, NULL) == OPENPETE_EXIT_OK &&
+          o.shadow_quality == OPENPETE_SHADOW_QUALITY_CLASSIC, "an unknown word from the config file gives the default");
+}
+
 /** @brief --texture-filter: nearest unset, both values from the command line and the config file, a bad value refused, and only the typed flag pinned, which is what ranks it over OPENPETE_TEXFILTER. */
 static void texture_filter_values(void) {
     openpete_options_t o;
@@ -638,6 +659,7 @@ int main(void) {
     resolved_env_fields();
     disc_cache_modes();
     texture_filter_values();
+    shadow_quality_values();
     effective_resolves_sentinels();
     tick_scale_range();
     mod_hot_reload_spellings();

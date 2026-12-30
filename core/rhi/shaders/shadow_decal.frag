@@ -303,6 +303,13 @@ bool footprint_near(float dT, vec3 p, float worldUp)
            p.z >= uf.foot_low.x && in_box(p.xy, uf.foot_box);
 }
 
+/* Whether p lies in the ellipse, seen from above; wa is its darkness there. */
+bool ell_on(vec3 p, out float wa)
+{
+    vec2 d = p.xy - uf.ell_at.xy;
+    return ell_weight(vec2(dot(uf.ell_inv.xy, d), dot(uf.ell_inv.zw, d)), uf.ell_at.zw, wa);
+}
+
 /* Term (B) but for the steepness: p under the ring and no lower than the fan
  * less the margin. wa is the anchor's weight at the receiver's (x, y). An
  * ellipse's prism has a level floor and roof, and its shadow fades out over the
@@ -311,8 +318,7 @@ bool footprint_near(float dT, vec3 p, float worldUp)
 bool footprint_holds(vec3 p, float worldUp, out float wa)
 {
     if (uf.foot_low.z > 0.5) {
-        vec2 d = p.xy - uf.ell_at.xy;
-        bool on = ell_weight(vec2(dot(uf.ell_inv.xy, d), dot(uf.ell_inv.zw, d)), uf.ell_at.zw, wa);
+        bool on = ell_on(p, wa);
         wa *= clamp(min(p.z - uf.foot_low.x, uf.hdr.x - worldUp) / uf.hdr.w, 0.0, 1.0);
         return on;
     }
@@ -334,16 +340,21 @@ vec3 world_at(vec2 s, float vz)
 
 /* The shadow on see-through ground: this fragment lies on the ground itself.
  * It takes the pixels whose opaque ground lies below the shadow's lowest height;
- * the hull's fragments take the others, so no pixel is darkened twice. */
+ * the hull's fragments take the others, so no pixel is darkened twice. An
+ * ellipse's shadow fades out on the opaque ground over the margin above that
+ * height, and this ground takes the rest of it. Its own fade begins at the reach. */
 void shade_ground(vec2 s, vec3 opaque)
 {
     float z = gl_FragCoord.z;
     vec3 p = world_at(s, (DEPTH_REVERSED ? 1.0 / z : 1.0 / (1.0 - z)) / (1.0 - GROUND_PULL));
     float w, ring, up = p.z + pc.cam_pos_up;
-    if (opaque.z >= uf.foot_low.x || up > uf.hdr.x || !in_box(p.xy, uf.foot_box)) discard;
-    bool on = uf.foot_low.z > 0.5 ? footprint_holds(p, up, w)
-                                  : foot_hit(p, w, ring) && p.z >= ring - uf.foot_low.w;
-    if (!on) discard;
+    if (up > uf.hdr.x || !in_box(p.xy, uf.foot_box)) discard;
+    if (uf.foot_low.z > 0.5) {
+        vec2 low = clamp((vec2(p.z + uf.foot_low.w, opaque.z) - uf.foot_low.x) / uf.hdr.w, 0.0, 1.0);
+        float roof = clamp((uf.hdr.x - up) / uf.hdr.w, 0.0, 1.0);
+        if (!ell_on(p, w)) discard;
+        w *= min(low.x, roof) * (1.0 - low.y);
+    } else if (opaque.z >= uf.foot_low.x || !foot_hit(p, w, ring) || p.z < ring - uf.foot_low.w) discard;
     outColor = vec4(uf.anchor_rgb.rgb * w, 1.0);
 }
 

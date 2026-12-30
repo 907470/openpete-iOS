@@ -46,10 +46,9 @@
 #include "game_layout.h"
 #include "openpete_pace_log.h"   /* OP_PACE_SPLIT_SCOPE - the guest call's split */
 #include "openpete_profile.h"   /* OP_PROF_ACCUM_SCOPE - fiber-hook cost split */
+#include "openpete_recomp_module.h"   /* a guest body is run through the module's dispatch */
 #include "openpete_thread_roles.h"
 
-extern void     func_8004F000(CPUState* cpu);   /* the real cross-fade renderer */
-extern void     func_8001C694(CPUState* cpu);   /* the real GS_ExitLevel screen */
 extern unsigned openpete_frame;
 
 /* D_800758B8: func_8001C694's case selector - 0 = the green-tinted grayscale
@@ -222,7 +221,7 @@ static int on_8004F000_crossfade(CPUState* cpu, uint32_t addr) {
 
     uint32_t startp = cpu->read_word(POLYBUF_CURSOR);
     { OP_PROF_FLAGS_ACCUM_SCOPE("transition.srend", OP_PROF_F_GUEST); OP_PACE_SPLIT_SCOPE(OP_PACE_SPLIT_GUEST);
-      func_8004F000(cpu); }                               /* real renderer (verdict + g_SonyImage) */
+      openpete_recomp_module_get()->dispatch(cpu, 0x8004F000u); }                               /* real renderer (verdict + g_SonyImage) */
     uint32_t endp = cpu->read_word(POLYBUF_CURSOR);
 
     /* Record the emitted polybuf range: feeds the OT-walk isolation filter
@@ -322,7 +321,7 @@ static int on_8001C694(CPUState* cpu, uint32_t addr) {
     }
 
     { OP_PROF_FLAGS_ACCUM_SCOPE("transition.srend", OP_PROF_F_GUEST); OP_PACE_SPLIT_SCOPE(OP_PACE_SPLIT_GUEST);
-      func_8001C694(cpu); }                               /* real renderer (case 1 nests func_8004F000) */
+      openpete_recomp_module_get()->dispatch(cpu, 0x8001C694u); }                               /* real renderer (case 1 nests func_8004F000) */
     s_in = 0;
     return 1;
 }

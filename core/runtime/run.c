@@ -53,6 +53,7 @@
 #include "openpete_rewind.h"
 #include "openpete_record.h"
 #include "openpete_native_render.h"
+#include "openpete_texture_filter.h"
 #include "openpete_build_id.h"
 #include "game_layout.h"
 #include "openpete_game_runtime.h"
@@ -74,7 +75,6 @@
 #include "../host/sfx_pack.h"
 #include "no_lod.h"
 #include "openpete_state.h"
-#include "openpete_fnv1a64.h"
 #include "openpete_psxtrace.h"
 #include "music_override.h"
 #include "openpete_memcard.h"
@@ -202,6 +202,33 @@ static atomic_int g_shutdown_requested = 0;
 
 /* Sets g_shutdown_requested; documented at the declaration. */
 void openpete_request_shutdown(void) { g_shutdown_requested = 1; }
+
+/* Set before g_shutdown_requested by openpete_request_shutdown_device_lost,
+ * so a reader that sees the request sees its cause. */
+static atomic_int g_device_lost = 0;
+
+/* Documented at the declaration in openpete.h. */
+void openpete_request_shutdown_device_lost(void)
+{
+    g_device_lost = 1;
+    openpete_request_shutdown();
+}
+
+/* Documented at the declaration in run_internal.h. */
+bool run_device_lost(void) { return g_device_lost != 0; }
+
+/** @brief Tell the player that a lost graphics device ended the run; does nothing for any other end.
+ *
+ * openpete_fatal_message blocks until its box is closed, so it is called
+ * once the host loop has ended or is given up. Under the thread split that is
+ * before the renderer's teardown, whose time is limited when the driver does
+ * not answer. */
+static void device_lost_tell(void)
+{
+    if (!run_device_lost()) return;
+    openpete_fatal_message(OP_E_GPU_LOST, "OpenPete lost the graphics card",
+                           "The graphics card stopped responding and the game was closed.");
+}
 
 /* Documented at the declaration in openpete.h. */
 void openpete_quit(void)
@@ -723,177 +750,6 @@ void openpete_state_regions_register(const OpenpeteStateRegion* regions,
     openpete_state_regions = regions;
     openpete_state_region_count = count;
     openpete_state_regions_table_hash = table_hash;
-}
-
-uint64_t gameplay_hash_compute_ex(uint64_t* out_per_region);
-/** @brief Compute the FNV-1a-64 hash over every registered gameplay-state region, and optionally one hash per region.
- *
- * Covers every region the per-game TU registered in openpete_state_regions.
- * Any change to gameplay state appears as a hash divergence at the first
- * tick the change reaches a registered region; the per-region hashes name
- * that region without a RAM dump. Indirect regions read their base pointer
- * from RAM and are skipped when it is NULL or its slot lies outside RAM;
- * END_PTR, COUNT and SENTINEL kinds clamp the hashed length to the live
- * part of the pool. Bytes at a region's mask offsets are excluded from both
- * the per-region and the total hash.
- * @param out_per_region NULL, or an array of at least
- *        openpete_state_region_count slots receiving each region's hash;
- *        0 marks a skipped region.
- * @return The total hash over all regions in registration order. */
-uint64_t gameplay_hash_compute_ex(uint64_t* out_per_region) {
-    uint64_t total = openpete_fnv1a64_init();
-    const uint8_t* ram = openpete_psx_get_ram();
-    const uint32_t RAM_BYTES = 2u * 1024u * 1024u;
-    for (size_t r = 0; r < openpete_state_region_count; r++) {
-        const OpenpeteStateRegion* reg = &openpete_state_regions[r];
-        if (out_per_region) out_per_region[r] = 0;
-        uint32_t base_off;
-        uint32_t live_len = reg->length;
-        const int is_indirect = (reg->kind == OPENPETE_REGION_INDIRECT_ARRAY
-                              || reg->kind == OPENPETE_REGION_INDIRECT_ARRAY_END_PTR
-                              || reg->kind == OPENPETE_REGION_INDIRECT_ARRAY_COUNT
-                              || reg->kind == OPENPETE_REGION_INDIRECT_ARRAY_SENTINEL);
-        uint32_t base_vaddr = 0;
-        /* Gameplay-state regions are canonical-2 MB by contract (regions
-         * registered via psx_runtime_register_region are presentation-
-         * only and explicitly excluded from the determinism gate).
-         * psx_runtime_canonicalize is `addr & 0x1FFFFF` in release; in
-         * debug it asserts the input doesn't fall in a registered
-         * region's band - catching a future state-region manifest
-         * mistake before it silently mirrors into g_ram. */
-        if (is_indirect) {
-            uint32_t ptr_off = psx_runtime_canonicalize(reg->start);
-            if (ptr_off + 4u > RAM_BYTES) continue;
-            base_vaddr =
-                  (uint32_t)ram[ptr_off]
-                | ((uint32_t)ram[ptr_off + 1] << 8)
-                | ((uint32_t)ram[ptr_off + 2] << 16)
-                | ((uint32_t)ram[ptr_off + 3] << 24);
-            if (base_vaddr == 0) continue;
-            base_off = psx_runtime_canonicalize(base_vaddr);
-        } else {
-            base_off = psx_runtime_canonicalize(reg->start);
-        }
-        if (reg->kind == OPENPETE_REGION_INDIRECT_ARRAY_END_PTR) {
-            uint32_t aux_off = psx_runtime_canonicalize(reg->aux);
-            if (aux_off + 4u <= RAM_BYTES) {
-                uint32_t end_vaddr =
-                      (uint32_t)ram[aux_off]
-                    | ((uint32_t)ram[aux_off + 1] << 8)
-                    | ((uint32_t)ram[aux_off + 2] << 16)
-                    | ((uint32_t)ram[aux_off + 3] << 24);
-                /* Allocator end-pointer < base means the pool is empty
-                 * (alloc_ptr reset to NULL). The deallocated residue
-                 * isn't game-readable; without this clamp we'd hash
-                 * stale bytes in [base..base+reg->length) that vary
-                 * across emulator runs without affecting game state. */
-                if (end_vaddr >= base_vaddr) {
-                    uint32_t live = end_vaddr - base_vaddr;
-                    if (live < live_len) live_len = live;
-                } else {
-                    live_len = 0;
-                }
-            }
-        } else if (reg->kind == OPENPETE_REGION_INDIRECT_ARRAY_COUNT) {
-            uint32_t aux_off = psx_runtime_canonicalize(reg->aux);
-            if (aux_off + 4u <= RAM_BYTES && reg->elem_size > 0u) {
-                uint32_t cnt =
-                      (uint32_t)ram[aux_off]
-                    | ((uint32_t)ram[aux_off + 1] << 8)
-                    | ((uint32_t)ram[aux_off + 2] << 16)
-                    | ((uint32_t)ram[aux_off + 3] << 24);
-                uint64_t live = (uint64_t)cnt * (uint64_t)reg->elem_size;
-                if (live < (uint64_t)live_len) live_len = (uint32_t)live;
-            }
-        } else if (reg->kind == OPENPETE_REGION_INDIRECT_ARRAY_SENTINEL) {
-            const uint32_t es = reg->elem_size;
-            const uint32_t s_off = reg->aux & 0xFFu;
-            const uint8_t  s_val = (uint8_t)((reg->aux >> 8) & 0xFFu);
-            if (es > 0u && s_off < es) {
-                uint32_t n = 0;
-                while ((uint64_t)(n + 1u) * es <= live_len &&
-                       base_off + (uint64_t)n * es + s_off < RAM_BYTES &&
-                       ram[base_off + n * es + s_off] != s_val)
-                    n++;
-                live_len = n * es;
-            }
-        }
-        uint32_t end = base_off + live_len;
-        if (end > RAM_BYTES) end = RAM_BYTES;
-        if (end <= base_off) continue;
-        size_t len = end - base_off;
-        const uint8_t* p = ram + base_off;
-        /* Mask-aware hash: for regions tagged with mask_offsets, skip
-         * the masked bytes during FNV update for BOTH the per-region
-         * and total hashes. Both absolute and per-element variants
-         * supported (see openpete_psx.h). When mask_count==0, falls
-         * through to the existing bulk-update fast path so non-masked
-         * regions retain identical hashes to pre-mask-aware code. */
-        if (reg->mask_count == 0) {
-            if (out_per_region) out_per_region[r] = openpete_fnv1a64(p, len);
-            total = openpete_fnv1a64_update(total, p, len);
-        } else {
-            const uint16_t* m  = reg->mask_offsets;
-            const uint16_t mc  = reg->mask_count;
-            const uint32_t es  = reg->elem_size; /* 0 if not per-element */
-            const int per_el   = (reg->mask_per_element != 0u && es != 0u);
-            uint64_t per = openpete_fnv1a64_init();
-            for (size_t i = 0; i < len; i++) {
-                uint32_t off = per_el ? (uint32_t)(i % es) : (uint32_t)i;
-                int masked = 0;
-                for (uint16_t mi = 0; mi < mc; mi++) {
-                    if ((uint32_t)m[mi] == off) { masked = 1; break; }
-                }
-                if (masked) continue;
-                per   ^= (uint64_t)p[i];
-                per   *= 0x100000001B3ULL;
-                total ^= (uint64_t)p[i];
-                total *= 0x100000001B3ULL;
-            }
-            if (out_per_region) out_per_region[r] = per;
-        }
-    }
-    return total;
-}
-
-#define OPENPETE_HASH_LOG_MAX_REGIONS 128
-
-/* Documented at the declaration in run_internal.h. */
-void gameplay_hash_log_emit_header(FILE* fp) {
-    fputs("frame,vbl,fnv1a64", fp);
-    /* One column per registered region, headed by its name. The
-     * harness uses these to pinpoint which region first diverged.
-     * Capped at OPENPETE_HASH_LOG_MAX_REGIONS to keep the per-frame
-     * line bounded; over the cap we still emit the total hash and
-     * skip extra columns (an error is logged). */
-    size_t n = openpete_state_region_count;
-    if (n > OPENPETE_HASH_LOG_MAX_REGIONS) {
-        OPL_ERROR_F("hash-log",
-                    "too many regions (%zu > %d); per-region columns truncated",
-                    n, OPENPETE_HASH_LOG_MAX_REGIONS);
-        n = OPENPETE_HASH_LOG_MAX_REGIONS;
-    }
-    for (size_t r = 0; r < n; r++) {
-        const char* name = openpete_state_regions[r].name;
-        fputc(',', fp);
-        /* Sanitize: strip commas / newlines defensively. */
-        for (const char* c = name; *c; c++) {
-            fputc((*c == ',' || *c == '\n' || *c == '\r') ? '_' : *c, fp);
-        }
-    }
-    fputc('\n', fp);
-}
-
-/* Documented at the declaration in run_internal.h. */
-void gameplay_hash_log_emit(FILE* fp, unsigned frame, int vbl, uint64_t total,
-                            const uint64_t* per_region) {
-    size_t n = openpete_state_region_count;
-    if (n > OPENPETE_HASH_LOG_MAX_REGIONS) n = OPENPETE_HASH_LOG_MAX_REGIONS;
-    fprintf(fp, "%u,%d,%016llx", frame, vbl, (unsigned long long)total);
-    for (size_t r = 0; r < n; r++) {
-        fprintf(fp, ",%016llx", (unsigned long long)per_region[r]);
-    }
-    fputc('\n', fp);
 }
 
 /* Implemented in core/psx/exe_loader.cpp. */
@@ -2526,6 +2382,7 @@ static int run_recomp_fiber(const openpete_options_t* opts) OP_REQUIRES(sim) {
     }
     rc = run_host_loop(opts);
     host_trace_finish();
+    device_lost_tell();
     openpete_ticker_stop();   /* the loop's threads are joined; nothing reads the clock now */
     return rc;
 }
@@ -2534,16 +2391,16 @@ static int run_recomp_fiber(const openpete_options_t* opts) OP_REQUIRES(sim) {
  * thread-affine, so the fiber must be created and switched on this one thread
  * for its whole life - which is why the loop moves wholesale rather than
  * having main drive parts of it. */
-static int  s_worker_rc;
-static const openpete_options_t* s_worker_opts;
+static int  s_worker_rc OP_GUARDED_BY(sim);
+static const openpete_options_t* s_worker_opts OP_GUARDED_BY(sim);
 
 /* PsyCross's GL context and the hidden window it was created on. A GL
  * context is current on one thread at a time: bring-up creates it current on
  * main, the worker takes it for the life of the host loop (psycross mode
  * rasterizes the OT and reads the present FBO back there), and main takes it
  * back for PsyX_Shutdown. Both NULL under null-GPU vk, which has no context. */
-static SDL_GLContext s_psyx_gl_ctx;
-static SDL_Window*   s_psyx_gl_win;
+static SDL_GLContext s_psyx_gl_ctx OP_GUARDED_BY(sim);
+static SDL_Window*   s_psyx_gl_win OP_GUARDED_BY(sim);
 
 /** @brief Body of the sim thread under the thread split: take the GL context and run the game loop until it exits.
  *
@@ -2618,6 +2475,7 @@ static void sim_liveness_check(sim_liveness_t* L)
                 "(heartbeat %d, request %llu ms ago%s): forcing exit", grace, hb,
                 (unsigned long long)(now - L->quit_req_ms),
                 SDL_GetAtomicInt(&g_sim_teardown) ? ", in teardown" : "");
+    device_lost_tell();
     openpete_log_file_sync();
     _exit(OPENPETE_EXIT_PANIC);
 }
@@ -2778,7 +2636,9 @@ static int run_split_threaded(const openpete_options_t* opts) OP_REQUIRES(sim)
     if (s_psyx_gl_ctx)
         SDL_GL_MakeCurrent(s_psyx_gl_win, s_psyx_gl_ctx);
     openpete_stall_monitor_stop();   /* its clock reads must not overlap SDL_Quit */
+    device_lost_tell();
     openpete_native_render_shutdown();
+    openpete_texture_filter_end();   /* the device is gone, and no compile runs any more */
     openpete_disc_cache_shutdown();
     PsyX_Shutdown();
     openpete_ticker_stop();   /* after the join: the pump read the clock until now */
@@ -3073,8 +2933,8 @@ static int run_on_sim(const openpete_options_t* opts) OP_REQUIRES(sim) {
 
 int openpete_run(const openpete_options_t* opts) {
     /* main reaches this through a function pointer, so `sim` is acquired
-     * here rather than in main. The time init group, the game layout and
-     * the registered disc builds are complete (the options parse re-read the clock's knobs; the game build
+     * here rather than in main. The time init group, the game layout, the
+     * recompiled module and the registered disc builds are complete (the options parse re-read the clock's knobs; the game build
      * was installed) and sealed before any thread that reads them starts.
      * The live OPENPETE_* rows take their values from the environment here,
      * after its last write (the full options parse) and before any thread
@@ -3084,6 +2944,7 @@ int openpete_run(const openpete_options_t* opts) {
     op_seal(time);
     op_seal(game_layout);
     op_seal(disc_builds);
+    op_seal(recomp);
     (void)knob_registry_seed_env();
     const int rc = run_on_sim(opts);
     op_role_boot_release();

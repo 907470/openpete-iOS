@@ -11,7 +11,7 @@
     "sha1": "9df489e2420988494691c9193fe74dec4b1dbfcd"
   },
   "project": "OpenPete",
-  "status": "playable",
+  "status": "released",
   "targets": [
     "Windows",
     "Linux"

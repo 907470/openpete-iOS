@@ -55,7 +55,9 @@ sprite-form name, and `<dir>/index.tsv` gets one line per file, the
 sprite-form name, a tab, and the block-form name of the upload it was
 dumped from. A re-dump into a folder that already holds files keeps the
 earlier lines whose file still exists, so the index covers every level
-dumped there, and a file another level's line names is never removed.
+dumped there, and a file another level's line names is never removed. An
+edited file is neither overwritten nor removed; the log names the first one
+found, and deleting the file has the original dumped again.
 Screen-space 2D draws are written with each texel replicated to square
 pixels, so a dump can be edited at its displayed aspect and dropped back
 in unchanged. World textures are written at 1:1.

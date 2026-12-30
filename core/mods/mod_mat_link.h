@@ -180,12 +180,13 @@ void openpete_mod_link_inspect(int contract, int profile, const uint32_t* spv, s
  * @param ctx The link context.
  * @param src The member's NUL-terminated source; NULL gives no-source.
  * @param src_path Its path; local includes resolve beside it.
+ * @param made The directory they resolve in last, or NULL.
  * @param compile The one-member compile, or NULL.
  * @param user Passed to @p compile.
  * @param log_path The file glslang failures are written to.
  * @param m The member, inspected by openpete_mod_link_inspect.
  * @return The verdict. */
-int openpete_mod_link_prepare(openpete_mod_link_ctx_t* ctx, const char* src, const char* src_path,
+int openpete_mod_link_prepare(openpete_mod_link_ctx_t* ctx, const char* src, const char* src_path, const char* made,
                               openpete_mod_link_compile_fn compile, void* user,
                               const char* log_path, openpete_mod_link_member_t* m);
 

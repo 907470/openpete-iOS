@@ -82,9 +82,12 @@ cannot be used, the picture is drawn as with `nearest`, and the menu says why:
 | **SWITCHED OFF** | The mod is there and not on. A mod switched on while playing is off again at the next start, unless your list of enabled mods names it. |
 | **NOT LOADED** | The mod is on and could not be loaded, for one because a mod that it needs is missing. The log says why. |
 | **NOT FOR THIS GAME** | The mod is for another Spyro game. |
-| **SHADER ERROR** | One of the mod's filters has a mistake. The log names the file and the line. |
+| **COMPILING** | The graphics driver is preparing the mod's filters. The picture stays as it was meanwhile, and the game goes on. The first time this can take up to about a minute on a small machine; later it is quick. After the start of the game everything is drawn as with `nearest` until then. What another mod paints on a character or on the ground follows a little later than the rest. |
+| **SHADER ERROR** | One of the mod's filters has a mistake, or the graphics driver does not accept it. The log says which, and names the file and the line of a mistake. |
+| **NOT ENOUGH MEMORY** | The graphics memory or the computer's memory ran out while the filters were prepared. Choose the filter again to try once more. |
 | **NO FILTER** | The mod is on and brings no texture filter, or its description of them has a mistake, which the log names. |
 | **STOPPED THE GAME** | The game or the computer stopped right after one of the mod's filters was drawn for the first time, so it is not drawn. Press {{ key("key:host.menu_select") }} <!-- id: key:host.menu_select --> or Cross on the row, or **Try it** in the dev overlay, to draw it in this session; if that goes well, it is drawn at the next start too. Other values and other mods can be chosen as always. |
+| **STOPPED THE GAME WITH** and a name | The same, but it happened with one surface that the named mod paints. That surface alone is drawn as with `nearest`, everything else with the filter. The same key, button or **Try it** draws it with the filter again. |
 | **SET BY** and a name | A mod changed the setting. It returns to **YOUR OWN** choice when that mod goes off, and what you choose here wins. |
 
 What `bilinear` does not change:
@@ -127,6 +130,23 @@ does the ground with `--terrain-cache 0`. In Spyro 2 the small picture of the
 level in the pause screen keeps the filter it was taken with until the next
 pause, and in Spyro 3 so does the picture in the middle of the options window
 until the game goes on. The native renderer only.
+
+## Shadows
+
+The original draws the shadow under Spyro as a few flat triangles, and close up
+it shows its corners. `high` draws a smooth ellipse that follows Spyro's pose,
+about as large and as dark. The shadows of the other characters stay as they
+are.
+
+| | |
+| --- | --- |
+| Settings menu | **SHADOWS**: **CLASSIC**, **HIGH** |
+| Dev overlay | **Shadow quality** |
+| Flag | `--shadow-quality classic\|high` <!-- id: knob:shadow_quality home --> |
+| Default | `classic` <!-- id: knob:shadow_quality --> |
+
+With either value a shadow falls on the ground alone, not on other characters
+or objects.
 
 ## Level of detail
 

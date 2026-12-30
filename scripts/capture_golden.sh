@@ -39,13 +39,17 @@ op_reference "$REFERENCE" || exit 64
 [[ "$REF_CAPTURE" == yes ]] || refuse "goldens of reference '$REFERENCE' cannot be captured any more"
 [[ -f "$BIOS" ]] || refuse "no SCPH-1001 BIOS at $BIOS (OPENPETE_BIOS)"
 [[ -f "$DISC" ]] || refuse "no disc at $DISC (OPENPETE_DISC)"
+[[ -d "$(dirname "$OUT")" ]] || mkdir -p "$(dirname "$OUT")"
+# One capture into a folder at a time, held until this one ends: the files of
+# two would mix.
+exec 7< "$(dirname "$OUT")"
+flock -n 7 || refuse "another capture into $(dirname "$OUT") is running"
 [[ ! -e "$OUT" ]] || refuse "$OUT exists and is never replaced; name a file in a new folder with --out"
 [[ -z "$(compgen -G "$OUT.*")" ]] || refuse "$OUT is gone but its sidecars are there, and none is replaced; name a file in a new folder with --out"
 BIN=third_party/reference/build/reference-capture
 [[ -x "$BIN" ]] || refuse "$BIN is not built (scripts/setup_reference.sh)"
 [[ "$("$BIN" --id)" == "$REF_ID" ]] || refuse "$BIN was built from other sources (id $("$BIN" --id), tree $REF_ID); run scripts/setup_reference.sh"
 
-mkdir -p "$(dirname "$OUT")"
 WORK="$(mktemp -d "$(dirname "$OUT")/.capture.XXXXXX")"
 trap 'rm -rf "${WORK:?}"' EXIT
 mkdir "$WORK/golden" "$WORK/in"
@@ -72,11 +76,35 @@ LIST_ARGS=()
 source scripts/lib/timing_gate.sh
 op_timing_gate "capture $GAME"
 NAME="$(basename "$OUT")"
-"$BIN" --bios "$BIOS" --disc "$REF_DISC" --out "$WORK/golden/$NAME" --regions "$WORK/in/regions.flat" --records "$FRAMES" \
-    --anchor-pc "$ANCHOR_PC" "${LIST_ARGS[@]}" \
-    "${CAPTURE_ARGS[@]}" > "$WORK/tty.txt" || { echo "[capture-golden] the capture failed; guest output:" >&2; tail -5 "$WORK/tty.txt" >&2; exit 1; }
+# The card and the movie are read from copies taken now, and the manifest holds
+# the copies' digests: the file a recipe names may change while the passes run.
+RUN_WITH=("${CAPTURE_ARGS[@]}") TAKEN=()
+for (( i = 0; i + 1 < ${#CAPTURE_ARGS[@]}; i++ )); do
+    case "${CAPTURE_ARGS[i]}" in --card-import|--bk2) ;; *) continue ;; esac
+    FROM="${CAPTURE_ARGS[i + 1]}" COPY="$WORK/in/taken${CAPTURE_ARGS[i]}"
+    # A card the recipe can write is written here, as the gate does.
+    [[ -f "$FROM" || "$FROM" != "${CARD1_FIXTURE:-}" ]] || ! declare -F card1_fixture_make >/dev/null || card1_fixture_make "$FROM"
+    [[ -f "$FROM" ]] || refuse "${CAPTURE_ARGS[i]}: $FROM is not there"
+    cp "$FROM" "$COPY"
+    RUN_WITH[i + 1]="$COPY"
+    TAKEN+=("--taken=${CAPTURE_ARGS[i]}=$COPY")
+done
+# A movie takes passes: each answers the pad by the VBLANK counts of the one
+# before, until none was answered wrong (tools/reference/movie.hpp). Two are
+# the rule; a game that takes another way for a wrong answer needs more.
+COUNTS=()
+[[ " ${CAPTURE_ARGS[*]} " != *" --bk2 "* ]] || COUNTS=(--bk2-counts "$WORK/in/counts.txt")
+for pass in 1 2 3 4 5 6 7 8; do
+    rc=0
+    "$BIN" --bios "$BIOS" --disc "$REF_DISC" --out "$WORK/golden/$NAME" --regions "$WORK/in/regions.flat" --records "$FRAMES" \
+        --anchor-pc "$ANCHOR_PC" "${LIST_ARGS[@]}" "${COUNTS[@]}" \
+        "${RUN_WITH[@]}" > "$WORK/tty.txt" || rc=$?
+    (( rc == 3 )) || break
+    echo "[capture-golden] pass $pass answered some polls with another VBLANK's row; the next one goes by its counts"
+done
+(( rc == 0 )) || { echo "[capture-golden] the capture failed (exit $rc); guest output:" >&2; tail -5 "$WORK/tty.txt" >&2; exit 1; }
 python3 tools/reference/golden_manifest.py write "$WORK/golden/$NAME" --reference "$REFERENCE" --id "$REF_ID" --game "$GAME" \
-    --records "$FRAMES" --anchor-pc "$ANCHOR_PC" "${LISTS[@]}" --bios "$BIOS" --disc "$DISC" -- "${CAPTURE_ARGS[@]}"
+    --records "$FRAMES" --anchor-pc "$ANCHOR_PC" "${LISTS[@]}" "${TAKEN[@]}" --bios "$BIOS" --disc "$DISC" -- "${CAPTURE_ARGS[@]}"
 [[ ! -e "$OUT" ]] || refuse "$OUT appeared during this capture (another one finished first); this one is dropped"
 # The golden itself last: its presence is what says the capture is complete.
 for f in "$WORK/golden/$NAME".*; do mv "$f" "$(dirname "$OUT")/"; done

@@ -20,6 +20,14 @@ static char s_dir[512];
 void* openpete_psx_to_host_span(uint32_t va, uint32_t n) { (void)va; (void)n; return NULL; }
 /** @brief Registry stub: one asset root. */
 int openpete_mods_asset_root_count(void) { return 1; }
+/** @brief Registry stub: the one root serves. */
+int openpete_mods_asset_root_serves(int i) { return i == 0; }
+/** @brief Registry stub: the file in the test directory, when it is there. */
+int openpete_mods_asset_find(int r, const char* rel, char* out, size_t cap) {
+    struct stat st;
+    snprintf(out, cap, "%s/%s", s_dir, rel);
+    return r == 0 && stat(out, &st) == 0 ? 0 : -1;
+}
 /** @brief Registry stub: the test directory, owned by mod "m". */
 const char* openpete_mods_asset_root(int i, const char** owner) { if (owner) *owner = "m"; return i == 0 ? s_dir : NULL; }
 /** @brief Registry stub: every mod is enabled. */
@@ -68,6 +76,15 @@ static int read_is(uint32_t sector, int n, size_t from)
     return 1;
 }
 
+/** @brief Return whether the overlay names a file among those it looks for. */
+static int looked_for(const char* rel)
+{
+    char at[64];
+    int hits = 0;
+    for (int i = 0; spyro1_mod_wad_level_file(i, at, sizeof at) == 0; i++) hits += strcmp(at, rel) == 0;
+    return hits == 1;
+}
+
 /** @brief Runs the cases.
  * @param argc Two: the program and a directory to work in.
  * @param argv The arguments.
@@ -84,6 +101,10 @@ int main(int argc, char** argv)
     s_levels[0].data = (wad_seg_t){ .present = 1, .start_sector = AT, .n_sectors = 3, .length = LEN, .live_root = -1 };
 #define CHECK(ok, what) do { if (!(ok)) { fprintf(stderr, "FAIL %s\n", what); fail = 1; } } while (0)
 
+    CHECK(looked_for("wad/level10.data.bin") && looked_for("wad/level10.ovl.bin") && looked_for("wad/level65.data.bin"),
+          "each level's two files are named");
+    CHECK(!looked_for("wad/level16.data.bin") && !looked_for("wad/level70.data.bin") && !looked_for("wad/level10.txt") &&
+          !looked_for("wad/level1.data.bin"), "and no other");
     CHECK(put(LEN) && read_is(0, 1, SEC_DATA) && read_is(1, 2, SEC_DATA + 100), "a whole file, its last sector partial");
     CHECK(put(LEN) && read_is(0, 1, SEC_DATA) && put(10) && read_is(1, 2, SEC_DATA + 100), "cut during the load");
     CHECK(put(LEN) && read_is(0, 1, SEC_DATA) && remove(s_file) == 0 && read_is(1, 2, SEC_DATA + 100),

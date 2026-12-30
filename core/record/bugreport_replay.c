@@ -24,6 +24,7 @@
 #include "openpete_psx.h"
 #include "openpete_recomp_module.h"
 #include "openpete_state.h"
+#include "openpete_state_hash.h"
 
 #include <SDL3/SDL.h>
 
@@ -290,6 +291,8 @@ static struct {
     /* hashes.csv: the header's region names and one row per frame. */
     char**   cols;
     int      ncols;           /* region columns after frame, vbl, total */
+    int      fnv;             /* the rows are FNV-1a-64 (schema 1 and 2), not XXH3-64 */
+    uint64_t* fnv_per;        /* nmap slots for this run's FNV-1a-64 row, NULL when fnv is 0 */
     uint64_t* rows;           /* (2 + 1 + ncols) per row: frame, vbl, total, regions */
     size_t   nrows;
     rp_col_t* map;            /* per region of this build */
@@ -1522,7 +1525,31 @@ static int rp_csv_row(char* line, uint64_t* out, int ncols)
     return 0;
 }
 
-/** @brief Read hashes.csv: the region names of its header and its rows.
+/** @brief Read the header line of hashes.csv: the hash algorithm, then the region names.
+ * @param hdr The line (modified), or NULL for an empty file.
+ * @return 0, or -1 (refused: an algorithm this build does not compute). */
+static int rp_read_header(char* hdr)
+{
+    char* save = NULL;
+    int k = 0;
+    for (char* t = hdr ? SDL_strtok_r(hdr, ",", &save) : NULL; t; t = SDL_strtok_r(NULL, ",", &save), k++) {
+        if (k == 2) {
+            R.fnv = !strcmp(t, GAMEPLAY_HASH_FNV);
+            if (!R.fnv && strcmp(t, GAMEPLAY_HASH_XXH3) != 0) {
+                rp_refuse("hashes.csv holds %s hashes, which this build does not compute", t);
+                return -1;
+            }
+        }
+        if (k < 3) continue;
+        char** c = (char**)realloc(R.cols, (size_t)(R.ncols + 1) * sizeof *c);
+        if (!c) break;
+        R.cols = c;
+        R.cols[R.ncols++] = SDL_strdup(t);
+    }
+    return 0;
+}
+
+/** @brief Read hashes.csv: the hash algorithm and region names of its header and its rows.
  * @return 0, or -1 (refused). */
 static int rp_read_hashes(void)
 {
@@ -1533,15 +1560,7 @@ static int rp_read_hashes(void)
     if (br_read_file(p, &d, &n) != 0) { rp_refuse("cannot read %s", p); return -1; }
     char* save = NULL;
     char* hdr = SDL_strtok_r((char*)d, "\r\n", &save);
-    char* hs = NULL;
-    int k = 0;
-    for (char* t = hdr ? SDL_strtok_r(hdr, ",", &hs) : NULL; t; t = SDL_strtok_r(NULL, ",", &hs), k++) {
-        if (k < 3) continue;
-        char** c = (char**)realloc(R.cols, (size_t)(R.ncols + 1) * sizeof *c);
-        if (!c) break;
-        R.cols = c;
-        R.cols[R.ncols++] = SDL_strdup(t);
-    }
+    if (rp_read_header(hdr) != 0) { free(d); return -1; }
     const size_t stride = 3u + (size_t)R.ncols;
     size_t cap = 0;
     for (char* line = SDL_strtok_r(NULL, "\r\n", &save); line; line = SDL_strtok_r(NULL, "\r\n", &save)) {
@@ -1569,6 +1588,7 @@ static int rp_map_columns(void)
 {
     R.nmap = openpete_state_region_count;
     R.map = (rp_col_t*)calloc(R.nmap ? R.nmap : 1, sizeof *R.map);
+    if (R.fnv) R.fnv_per = (uint64_t*)calloc(R.nmap ? R.nmap : 1, sizeof *R.fnv_per);
     int missing = 0;
     for (size_t r = 0; R.map && r < R.nmap; r++) {
         char nm[160];
@@ -1719,6 +1739,10 @@ void openpete_bugreport_replay_tick(unsigned frame, int vbl, uint64_t total, con
     if (!r) return;
     R.rows_compared++;
     if (R.div_frame) return;
+    if (R.fnv) {
+        total = gameplay_hash_compute_ex(R.fnv_per);
+        per = R.fnv_per;
+    }
     size_t k = 0;
     int differ = (int)(r[1] != (uint64_t)(int64_t)vbl);
     if (differ) k += (size_t)snprintf(R.div_regions, sizeof R.div_regions, "vbl");

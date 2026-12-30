@@ -14,6 +14,7 @@ static const char *const v_anchor[]   = { "top-left", "top-center", "top-right",
 static const char *const v_vprec[]    = { "subpixel", "integer", NULL };
 static const char *const v_texmap[]   = { "perspective", "affine", NULL };
 static const char *const v_texfilter[] = { "nearest", "bilinear", NULL };
+static const char *const v_shadowq[]  = { "classic", "high", NULL };
 static const char *const v_lod[]      = { "classic", "extended", NULL };
 static const char *const v_tervis[]   = { "game", "frustum", "filled", "auto", NULL };
 static const char *const v_cadence[]  = { "even", "fill", NULL };
@@ -58,6 +59,7 @@ static const cfg_knob_t g_schema[] = {
     { "lod_translucent_far", "--lod-translucent-far", NULL,              CFG_BOOL,   NULL,       NULL,       NULL,       0 },
     { "texture_mapping",  "--texture-mapping",  NULL,                    CFG_ENUM,   v_texmap,   NULL,       NULL,       0 },
     { "texture_filter",   "--texture-filter",   NULL,                    CFG_ENUM,   v_texfilter, NULL,      NULL,       0 },
+    { "shadow_quality",   "--shadow-quality",   NULL,                    CFG_ENUM,   v_shadowq,  NULL,       NULL,       0 },
     { "lod",              "--lod",              NULL,                    CFG_ENUM,   v_lod,      "--no-lod", "extended", 0 },
     { "fog",              "--fog",              NULL,                    CFG_ENUM,   v_fog,      NULL,       NULL,       0 },
     { "fog_scale",        "--fog-scale",        NULL,                    CFG_FLOAT,  NULL,       NULL,       NULL,       0 },
@@ -251,6 +253,7 @@ static const cfg_device_row_t g_device[] = {
     { "OPENPETE_PIPELINE_CACHE_COLD", CFG_DEVICE_FIXED },
     { "OPENPETE_TERRAIN_SECDELTA",    CFG_DEVICE_FIXED },
     { "OPENPETE_GPU_TIMERS",          CFG_DEVICE_FIXED },
+    { "OPENPETE_GPU_MARKS",           CFG_DEVICE_FIXED },
     { "OPENPETE_BUGREPORT_GPU",       CFG_DEVICE_FIXED },
     { "OPENPETE_RHI_BALLOON",         CFG_DEVICE_FIXED },
     { "OPENPETE_RHI_COMPUTE",         CFG_DEVICE_FIXED },

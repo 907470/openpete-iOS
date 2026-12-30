@@ -108,6 +108,7 @@ spyro-1	screenshot_overlays	debug
 spyro-1	sector_visibility	release	game,frustum,filled,auto
 spyro-1	sfx	release	
 spyro-1	sfxpack_dir	release	
+spyro-1	shadow_quality	release	classic,high
 spyro-1	skip_to_area	release	
 spyro-1	skip_to_cutscene	release	
 spyro-1	skip_to_level	release	
@@ -239,6 +240,7 @@ spyro-2	screenshot_overlays	debug
 spyro-2	sector_visibility	release	game,frustum,filled,auto
 spyro-2	sfx	release	
 spyro-2	sfxpack_dir	release	
+spyro-2	shadow_quality	release	classic,high
 spyro-2	skip_to_area	release	
 spyro-2	skip_to_cutscene	release	
 spyro-2	skip_to_level	release	
@@ -370,6 +372,7 @@ spyro-3	screenshot_overlays	debug
 spyro-3	sector_visibility	release	game,frustum,filled,auto
 spyro-3	sfx	release	
 spyro-3	sfxpack_dir	release	
+spyro-3	shadow_quality	release	classic,high
 spyro-3	skip_to_area	release	
 spyro-3	skip_to_cutscene	release	
 spyro-3	skip_to_level	release	

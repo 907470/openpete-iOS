@@ -151,7 +151,8 @@ extern "C" {
     X(audio,     19)    \
     X(shotpng,   20)   \
     X(updcheck,  21)   \
-    X(modprep,   22)
+    X(modprep,   22)   \
+    X(gpuloss,   23)
 
 typedef struct OP_CAPABILITY_TYPE("role") op_role_cap { char unused; } op_role_cap_t;
 
@@ -214,12 +215,16 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:music_stream_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the music unit test stands in for the sim thread */ \
     ROW("c:state_stores_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the state store unit test stands in for the sim thread */ \
     ROW("c:fb_snapshot_state_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the framebuffer picture unit test stands in for the sim thread */ \
+    ROW("c:state_hash_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the state hash unit test stands in for the sim thread */ \
     ROW("c:harness.c@F@scenario_main", "field:sched_config.scenario", "sim") /* thread-roles: the present-thread harness's scheduled thread 0 stands in for the sim thread */ \
     ROW("c:reextract.c@F@game_reextract_body", "arg:game_reextract_view_install", "sim") /* thread-roles: each game's sub-tick re-extract, run by the host loop */ \
     ROW("c:reextract_spyro23.c@F@game_reextract_body", "arg:game_reextract_view_install", "sim") /* thread-roles: the Spyro 2/3 sub-tick re-extract, run by the host loop */ \
     ROW("c:reextract.c@F@orch_epoch_commit", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_epoch_commit on sim */ \
     ROW("c:reextract.c@F@orch_capture_camera", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_camera on sim */ \
     ROW("c:reextract.c@F@orch_capture_range", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_range on sim */ \
+    ROW("c:reextract.c@F@orch_capture_sxy", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_sxy on sim */ \
+    ROW("c:reextract.c@F@orch_capture_recs", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 1 orchestrator entry, called through s_orch by spyro_native_canon_capture_recs on sim */ \
+    ROW("c:@F@game_interp_moby_key", "init:moby_game_t|direct:", "sim") /* thread-roles: the Spyro 1 interp_key of moby_game, called from the renderer walks on the thread holding sim */ \
     ROW("c:reextract_spyro23.c@F@orch_epoch_commit", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 2/3 orchestrator entry, called through s_orch by spyro_native_canon_epoch_commit on sim */ \
     ROW("c:reextract_spyro23.c@F@orch_capture_range", "init:game_orchestrator_t", "sim") /* thread-roles: Spyro 2/3 orchestrator entry, called through s_orch by spyro_native_canon_capture_range, which requires sim */ \
     ROW("c:@F@game_assets_run_inline", "direct:", "ingest") /* thread-roles: the asset extraction job's headless runner enters ingest for the job's span */ \
@@ -234,9 +239,13 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:moby.c@F@on_draw_simple", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:moby.c@F@on_draw_specular", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:crash.c@F@dump_thread", "arg:CreateThread", "crashdump") /* thread-roles: the dump_thread thread entry binds crashdump */ \
+    ROW("c:crash.c@F@exit_limit_main", "arg:SDL_CreateThreadRuntime", "crashdump") /* thread-roles: the exit_limit_main thread entry binds crashdump */ \
     ROW("c:crash_demo_woah.c@F@woah_load_main", "arg:SDL_CreateThreadRuntime", "crashdemo") /* thread-roles: the woah_load_main thread entry binds crashdemo */ \
     ROW("c:disc_cache.c@F@loader_main", "arg:SDL_CreateThreadRuntime|direct:", "disc") /* thread-roles: the loader_main thread entry binds disc */ \
     ROW("c:dispatch.c@F@stall_monitor_main", "arg:SDL_CreateThreadRuntime", "stall") /* thread-roles: the stall_monitor_main thread entry binds stall */ \
+    ROW("c:dispatch.c@F@word_gate", "direct:", "sim") /* thread-roles: called by the wrappers over the guest's loads and stores, which run on the game fiber */ \
+    ROW("c:dispatch.c@F@run_as", "direct:", "sim") /* thread-roles: runs an override arm or a guest body on the game fiber */ \
+    ROW("c:dispatch.c@F@rg_stores", "direct:", "sim") /* thread-roles: called by the wrappers over the guest's stores, which run on the game fiber */ \
     ROW("c:host_bugreport.c@F@bundle_worker", "arg:SDL_CreateThreadRuntime|direct:", "bugreport") /* thread-roles: the bundle_worker thread entry binds bugreport */ \
     ROW("c:host_bugreport.c@F@fatal_worker", "arg:SDL_CreateThreadRuntime", "bugreport") /* thread-roles: the fatal_worker thread entry binds bugreport */ \
     ROW("c:launcher.cpp@aN@F@job_main#*v#", "arg:SDL_CreateThreadRuntime", "launcher") /* thread-roles: the job_main thread entry binds launcher */ \
@@ -253,12 +262,21 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:present_ram_assert_test.c@F@present_stub_main", "arg:pthread_create", "present") /* thread-roles: the present-thread write refusal's unit test stands in for present_thread_main */ \
     ROW("c:mod_hostctl_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the host-control unit test stands in for the host loop's drain thread */ \
     ROW("c:mod_hostctl_save_test.c@F@cases_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the host-control unit test stands in for the host loop's drain thread */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_card_abort", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which asks where the reference gave a card transfer up */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_own_vsync", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, whose waits are compared */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_case", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_cdsync_own", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_cdsync_owed", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_read_slip", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_vblpos_store", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
+    ROW("c:psxtrace_schedule_test.c@F@run_vblpos_missed", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which writes the replay's summary */ \
     ROW("c:psxtrace_schedule_test.c@F@run_spu_transfer_case", "direct:", "sim") /* thread-roles: the replay schedule's unit test stands in for the sim thread, which polls the SPU transfer */ \
     ROW("c:cdrom_replay_test.c@F@run_streams", "direct:", "sim") /* thread-roles: the drive replay's unit test stands in for the sim thread, which starts the streams */ \
     ROW("c:runahead_arm_test.c@F@run_cases", "direct:", "sim") /* thread-roles: the runahead arming's unit test stands in for the sim thread, whose loop arms it */ \
     ROW("c:shadow_ground_test.c@F@run_cases", "direct:", "sim") /* thread-roles: the shadow ground's unit test stands in for the sim thread, which feeds the scene */ \
     ROW("c:knob_queue_test.c@F@drain_main", "arg:SDL_CreateThreadRuntime", "sim") /* thread-roles: the knob request queue's unit test stands in for the host loop's drain thread */ \
     ROW("c:record.c@F@rec_thread_main", "arg:SDL_CreateThreadRuntime", "record") /* thread-roles: the rec_thread_main thread entry binds record */ \
+    ROW("c:rhi_loss.c@F@ask_thread", "arg:SDL_CreateThreadRuntime", "gpuloss") /* thread-roles: the ask_thread thread entry binds gpuloss */ \
     ROW("c:rhi_vulkan.c@F@pcache_save_worker", "arg:SDL_CreateThreadRuntime|direct:", "pcache") /* thread-roles: the pcache_save_worker thread entry binds pcache */ \
     ROW("c:rhi_vulkan.c@F@pool_worker", "arg:SDL_CreateThreadRuntime", "compile") /* thread-roles: the pool_worker thread entry binds compile */ \
     ROW("c:rhi_vulkan.c@F@pool_worker_low", "arg:SDL_CreateThreadRuntime", "compile") /* thread-roles: the pool_worker_low thread entry binds compile */ \
@@ -325,16 +343,12 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:moby.c@F@moby_run_draw_shaded", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:moby.c@F@moby_run_draw_simple", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:moby.c@F@moby_simple_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
-    ROW("c:particle.c@F@dragonstar_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:particle.c@F@particle_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
-    ROW("c:particle.c@F@particle_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:particle.c@F@verify_enabled", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:player.c@F@player_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:player.c@F@player_verify_enabled", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:shadow.c@F@shadow_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
-    ROW("c:shadow_spyro.c@F@shadow_spyro_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:tracer.c@F@tracer_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
-    ROW("c:tracer.c@F@tracer_run_draw", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:tracers.c@F@msh_pre", "init:hook_bracket_desc", "sim") /* thread-roles: hook-bracket step, run inside its dispatch hook */ \
     ROW("c:bash_demo_egg.c@F@bash_demo_egg_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
     ROW("c:cheats.c@F@cheats_apply_options", "init:feature_module_t", "sim") /* thread-roles: feature module callback, run by the host loop on the thread holding sim */ \
@@ -429,6 +443,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     SEAL(time, "c:openpete_time.c@F@parse_slack_env") /* thread-roles: called by the two above */ \
     SEAL(time, "c:openpete_time.c@F@parse_census_env") /* thread-roles: called by the two above */ \
     SEAL(game_layout, "c:@F@openpete_game_runtime_register") /* thread-roles: copies the descriptor's layout */ \
+    SEAL(recomp, "c:@F@openpete_recomp_register") /* thread-roles: the process entry attaches the module before openpete_run */ \
     SEAL(disc_builds, "c:@F@openpete_disc_build_add_rows") /* thread-roles: the process entry registers every linked game's rows */ \
     SEAL(psk, "c:portal_sky_s23.c@F@psk_sched_init") /* thread-roles: creates the portal-sky lock and conditions before the worker */
 
@@ -437,6 +452,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
 #define OP_TSA_ACCESSOR_TABLE(ACCESSOR) \
     ACCESSOR("c:portal_sky_s23.c@F@psk_lock") /* thread-roles: acquires s_psk_lock through SDL_LockMutex */ \
     ACCESSOR("c:portal_sky_s23.c@F@psk_unlock") /* thread-roles: releases s_psk_lock through SDL_UnlockMutex */ \
+    ACCESSOR("c:rhi_loss.c@F@book_lock") /* thread-roles: acquires s_book_lock through SDL_LockMutex */ \
+    ACCESSOR("c:rhi_loss.c@F@book_unlock") /* thread-roles: releases s_book_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:disc_cache.c@F@dc_lock") /* thread-roles: acquires s_dc_lock through SDL_LockMutex */ \
     ACCESSOR("c:disc_cache.c@F@dc_unlock") /* thread-roles: releases s_dc_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:knob_request.c@F@kq_lock") /* thread-roles: acquires s_kq_lock through SDL_LockMutex */ \
@@ -475,6 +492,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:mod_filter_state.c@F@unlock") /* thread-roles: releases s_lock by clearing s_busy */ \
     ACCESSOR("c:mod_filter_store.c@F@store_lock") /* thread-roles: acquires s_store_lock by spinning on s_store_busy */ \
     ACCESSOR("c:mod_filter_store.c@F@store_unlock") /* thread-roles: releases s_store_lock by clearing s_store_busy */ \
+    ACCESSOR("c:nr_filter.c@F@plans_lock") /* thread-roles: acquires s_plan_lock by spinning on s_plan_busy */ \
+    ACCESSOR("c:nr_filter.c@F@plans_unlock") /* thread-roles: releases s_plan_lock by clearing s_plan_busy */ \
     ACCESSOR("c:mod_filter_mark.c@F@mark_lock") /* thread-roles: acquires s_mark_lock by locking s_mark_mx */ \
     ACCESSOR("c:mod_filter_mark.c@F@mark_unlock") /* thread-roles: releases s_mark_lock by unlocking s_mark_mx */ \
     ACCESSOR("c:mod_filter_mark.c@F@file_lock") /* thread-roles: acquires s_file_lock by locking s_file_mx */ \

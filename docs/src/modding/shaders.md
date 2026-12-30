@@ -67,7 +67,8 @@ that uses an id below 100 keeps its default too, unless its contract file
 declares that id. In a vertex stage the engine sets 0, 1 and 6.
 
 To ship without source, place `<path>.spv` where no source sits beside
-it, with a `<path>.spv.ihash` sidecar holding the interface hash of the
+it (a source that the mod's [prepare step](manifest.md#prepare) makes does not
+count), with a `<path>.spv.ihash` sidecar holding the interface hash of the
 SDK it was built against. The module is the one the engine built from the
 source: for `shaders/crt.frag` the file
 `.build/shaders/shaders_crt.frag.<16 digits>.spv`, with nothing else
@@ -171,7 +172,7 @@ Every selector key is optional; an omitted key matches everything:
 | `frag`, `vert` | Shader paths relative to the mod. A material with a `vert` stays unfiltered under a [texture filter](glossary.md#texture-filter), except on terrain, which always takes the engine's vertex stage; the log names it when the mod loads |
 | `channel` | `any`, `moby`, `terrain`, `player`, `flame`, `particle`, `sky`, `shadow`, `tracer`, `portal` |
 | `ident` | Channel-local identity: flame ribbon (0) or caps (1); particle `(kind << 8) \| sel` with kinds 0 quads, 1 lines, 2 glow rings, 3 sparkle flares, 4 sparkle lines, 5 dragon star (`OP_PART_*`; `sel` is the particle class of a quad or line on Spyro 1 and 0 for the other kinds; on Spyro 2 and 3 `sel` is reserved: a nonzero `sel` matches no draw and logs a warning at registration, and their quads and lines are reached by ident -1; the dragon star is Spyro 1 only); shadow caster kind; portal preview kind (Spyro 2 and 3 draw the background quad and the picture, no fogged dome); player kind, 0 Spyro, 1 his mirrored reflection on a reflective floor, 2 the part of him below the water surface while he swims (`OP_PLAYER_*`; 1 and 2 are Spyro 2 and 3 only); tracer producer, 0 ribbons, 1 meshes, 2 Zoe's zap (`OP_TRACER_*`; Spyro 1 draws ribbons only); on `moby`, the moby class |
-| `class` | Moby class |
+| `class` | Moby class. Without `channel` the row matches mobys only; an `ident` without `channel` matches every channel but terrain, whose faces have none |
 | `texture` | Terrain texture-record ID, 0 to 127 |
 | `level` | Level ID. Texture IDs are per level, so a `texture` row usually needs this |
 | `tier` | `"hp"` or `"lp"`; omit for both. Terrain only: a row with it never matches a moby |
@@ -376,7 +377,8 @@ error and reads the engine's data instead of yours.
 ### Texture filter
 
 Under a [texture filter](glossary.md#texture-filter) your material is
-filtered without a change. Everything it does runs once for each texel the
+filtered without a change; how a mod brings a filter of its own is on the page
+[Texture filters](texture-filters.md). Everything it does runs once for each texel the
 filter reads, on that texel, as with the filter off; the engine blends the
 results.
 

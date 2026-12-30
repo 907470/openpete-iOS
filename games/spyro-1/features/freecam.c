@@ -5,6 +5,7 @@
 
 #include "freecam_game.h"
 #include "openpete_freecam.h"         /* OPENPETE_FREECAM_SPEED_STEPS */
+#include "openpete_recomp_module.h"   /* a guest body is run through the module's dispatch */
 #include "psx_runtime_internal.h"     /* CPUState + its read/write callbacks */
 
 #include <stddef.h>
@@ -72,7 +73,6 @@ static void spyro1_draw_all(CPUState* cpu) {
     cpu->write_word(ADDR_CAMERA_UNK_POS_VEC_X, 0u);
 }
 
-extern void func_8003DFA4(CPUState* cpu);
 /** @brief Zeroes the player's velocity, acceleration and speed through the game's own reset.
  *
  * func_8003DFA4 is the routine pete.c calls to reset all momentum: it nulls
@@ -81,7 +81,7 @@ extern void func_8003DFA4(CPUState* cpu);
  * (m_Speed drives m_Acceleration, which drives the velocity), so clearing
  * only the vectors would let the old speed regenerate on the next tick.
  * @param cpu The guest CPU state. */
-static void spyro1_reset_momentum(CPUState* cpu) { func_8003DFA4(cpu); }
+static void spyro1_reset_momentum(CPUState* cpu) { openpete_recomp_module_get()->dispatch(cpu, 0x8003DFA4u); }
 
 /** @brief Reports whether the player can be placed and the pose read back.
  *
@@ -99,7 +99,6 @@ static int spyro1_player_placeable(CPUState* cpu) {
            cpu->read_word(G_CAMERA + 0x58u) == 0u;
 }
 
-extern void func_80034358(CPUState* cpu);
 /** @brief Places the camera behind the player as the loader does for a spawn without a fly-in.
  *
  * Reproduces LoadLevelScene's camera setup (loaders.c): copies the 0x18-byte
@@ -120,7 +119,7 @@ static void spyro1_place_camera(CPUState* cpu) {
     cpu->write_word(ADDR_CAM_PRESET_PLACED + 8u, 1536u);     /* m_Coords.radius */
     cpu->write_word(G_CAMERA + 0xD8u, ADDR_CAM_PRESET_PLACED); /* m_SphericalPreset */
     cpu->write_word(G_CAMERA + 0xD4u, cpu->read_word(G_SPYRO + 0x11Cu)); /* m_FocusRotation */
-    func_80034358(cpu);
+    openpete_recomp_module_get()->dispatch(cpu, 0x80034358u);
 }
 
 const freecam_game_desc spyro1_freecam_desc = {

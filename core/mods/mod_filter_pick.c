@@ -43,6 +43,7 @@ static void fill(openpete_texture_filter_table_t* t, const openpete_mod_filter_s
     }
     t->mod = m->mod;
     t->load = m->load;
+    if (m->dir) snprintf(t->dir, sizeof t->dir, "%s", m->dir);
 }
 
 void openpete_mod_filter_table_blank(openpete_texture_filter_table_t* out, const char* id) {
@@ -103,7 +104,7 @@ void openpete_mod_filter_labels(const openpete_mod_filter_source_mod_t* const* m
 }
 
 int openpete_mod_filter_table_same(const openpete_texture_filter_table_t* a, const openpete_texture_filter_table_t* b) {
-    if (a->by_mod != b->by_mod || a->mod != b->mod || a->load != b->load || strcmp(a->id, b->id) != 0 || a->filters != b->filters) return 0;
+    if (a->by_mod != b->by_mod || a->mod != b->mod || a->load != b->load || strcmp(a->id, b->id) != 0 || a->filters != b->filters || a->tried != b->tried) return 0;
     if (memcmp(a->channel, b->channel, sizeof a->channel) != 0 || a->widest != b->widest) return 0;
     for (int i = 0; i < a->filters; i++)
         if (a->filter[i] != b->filter[i]) return 0;
@@ -118,6 +119,7 @@ const char* openpete_mod_filter_state_words(openpete_mod_filter_state_t s) {
     case OPENPETE_MOD_FILTER_OTHER_GAME:    return "NOT FOR THIS GAME";
     case OPENPETE_MOD_FILTER_SHADER_ERROR:  return "SHADER ERROR";
     case OPENPETE_MOD_FILTER_STOPPED:       return "STOPPED THE GAME";
+    case OPENPETE_MOD_FILTER_STARVED:       return "NOT ENOUGH MEMORY";
     case OPENPETE_MOD_FILTER_NO_FILTER:     return "NO FILTER";
     default:                                return "";
     }

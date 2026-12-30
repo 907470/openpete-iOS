@@ -47,10 +47,6 @@
 #include "openpete_profile.h"   /* OP_PROF_ACCUM_SCOPE - fiber-hook cost split */
 #include "openpete_thread_roles.h"
 
-extern void     func_800573C8(CPUState* cpu);  /* RenderParticles  */
-extern void     func_800580F4(CPUState* cpu);  /* RenderGlows      */
-extern void     func_800584C4(CPUState* cpu);  /* RenderSparkles   */
-extern void     func_80058864(CPUState* cpu);  /* RenderDragonStar (free-a-dragon flash) */
 extern unsigned openpete_frame;
 
 /* ---- gamestate addresses (psx.map) --------------------------------------- */
@@ -2455,13 +2451,6 @@ static int pool_feed_ready(cut_held_sets_t* h, pool_copies_t* pc, render_path_t 
     return ok;
 }
 
-static void (*s_particle_realfn)(CPUState*);
-/** @brief Runs the guest particle renderer chosen by on_particle_renderer as the bracket's draw.
- *
- * @param cpu The guest CPU state.
- * @param addr The hooked address (unused). */
-static void particle_run_draw(CPUState* cpu, uint32_t addr) {
-    OP_ROLE_ASSERT(sim); (void)addr; s_particle_realfn(cpu); }
 /** @brief Stashes the g_Particles pool pointer before the guest particle renderer runs.
  *
  * g_Particles points at one pool the level loader sets per level and the
@@ -2479,7 +2468,7 @@ static void particle_pre(CPUState* cpu, int feed, int verify) {
 
 /** @brief Hooks one guest particle renderer: runs it once, captures its prims and feeds the native scene.
  *
- * Brackets realfn with hook_bracket_run on the shared latch, stashes the
+ * Brackets renderer with hook_bracket_run on the shared latch, stashes the
  * pool pointer before the draw, and notes the call in the path census.
  * With the feed or verify gate on and bytes emitted, captures the polybuf
  * range into s_prim; with the feed on and the render path enabled, feeds the
@@ -2488,23 +2477,22 @@ static void particle_pre(CPUState* cpu, int feed, int verify) {
  * pools too when dump_pools_too is set), and runs the matching A/B compare
  * up to 2000 times.
  * @param cpu The guest CPU state.
- * @param realfn The guest renderer.
+ * @param renderer The guest renderer's address.
  * @param tag "particles", "glows" or "sparkles"; the first letter selects
  *     the feed, compare and census slot.
  * @param path The render path the drawn interval is recorded under.
  * @param dump_pools_too 1 to print the pools with the first dump.
  * @return 0 when the bracket declines and the ordinary dispatch must run the
  *         renderer, 1 after the renderer ran here. */
-static int on_particle_renderer(CPUState* cpu, void (*realfn)(CPUState*), const char* tag,
+static int on_particle_renderer(CPUState* cpu, uint32_t renderer, const char* tag,
                                 render_path_t path, int dump_pools_too) OP_REQUIRES(sim) {
     const hook_bracket_desc desc = {
         .path = path, .prof_tag = "particle.srend",
-        .run = particle_run_draw, .verify_enabled = verify_enabled,
+        .verify_enabled = verify_enabled,
         .pre = particle_pre, .st = &s_particle_hb,
     };
-    s_particle_realfn = realfn;
     uint32_t startp, endp; int feed, verify;
-    if (!hook_bracket_run(cpu, 0u, &desc, &startp, &endp, &feed, &verify)) return 0;
+    if (!hook_bracket_run(cpu, renderer, &desc, &startp, &endp, &feed, &verify)) return 0;
 
     particle_path_census_note(cpu, tag[0], endp - startp);
 
@@ -2564,7 +2552,7 @@ static int on_particle_renderer(CPUState* cpu, void (*realfn)(CPUState*), const 
 static int on_800573C8_particles(CPUState* cpu, uint32_t addr) {
     OP_ROLE_ASSERT(sim);
     (void)addr;
-    const int took = on_particle_renderer(cpu, func_800573C8, "particles", RP_PARTICLES, 1);
+    const int took = on_particle_renderer(cpu, 0x800573C8u, "particles", RP_PARTICLES, 1);
     if (took) pool_capture(&s_part_held, &s_part_pc, s_part_pool, PART_POOL_BYTES, 0x20u, part_rec_live);
     return took;
 }
@@ -2577,7 +2565,7 @@ static int on_800573C8_particles(CPUState* cpu, uint32_t addr) {
 static int on_800580F4_glows(CPUState* cpu, uint32_t addr) {
     OP_ROLE_ASSERT(sim);
     (void)addr;
-    const int took = on_particle_renderer(cpu, func_800580F4, "glows", RP_GLOW, 0);
+    const int took = on_particle_renderer(cpu, 0x800580F4u, "glows", RP_GLOW, 0);
     if (took) pool_capture(&s_glow_held, &s_glow_pc, D_GLOWS, GLOW_POOL_BYTES, 0x24u, glow_rec_live);
     return took;
 }
@@ -2590,37 +2578,28 @@ static int on_800580F4_glows(CPUState* cpu, uint32_t addr) {
 static int on_800584C4_sparkles(CPUState* cpu, uint32_t addr) {
     OP_ROLE_ASSERT(sim);
     (void)addr;
-    const int took = on_particle_renderer(cpu, func_800584C4, "sparkles", RP_SPARKLE, 0);
+    const int took = on_particle_renderer(cpu, 0x800584C4u, "sparkles", RP_SPARKLE, 0);
     if (took) pool_capture(&s_spark_held, &s_spark_pc, G_SPARKLES, SPARK_POOL_BYTES, 0x18u, spark_rec_live);
     return took;
 }
 
-/** @brief Runs the guest dragon-rescue star renderer (func_80058864) as the hook bracket's draw.
- *
- * The star flash is a single-record effect outside the particle pools, so
- * it has its own hook, on_80058864_dragonstar, without the path census. The
- * hook runs this draw (g_HudOT prims for the PsyCross path), captures its
- * F3 prims for the A/B, and feeds the float star. Display-only. The star
- * shares RP_PARTICLES with the pool feeders, and the sub-tick re-extract
- * replays it only while that path is canon-drawn, so the hook records its
- * polybuf interval and marks the path whenever the native feed emitted: on
- * a tick where only the star draws, nothing else marks it, and the star
- * would show on canonical presents and vanish on the intermediates.
- * @param cpu The guest CPU state.
- * @param addr The hooked address (unused). */
-static void dragonstar_run_draw(CPUState* cpu, uint32_t addr) {
-    OP_ROLE_ASSERT(sim); (void)addr; func_80058864(cpu); }
-
 static hook_bracket_state s_dragonstar_hb;
 static const hook_bracket_desc k_dragonstar_bracket = {
     .path = RP_PARTICLES, .prof_tag = "particle.srend",
-    .run = dragonstar_run_draw, .verify_enabled = verify_enabled,
+    .verify_enabled = verify_enabled,
     .st = &s_dragonstar_hb, .flags = HB_NO_RENDER_PATHS,
 };
 
 /** @brief Dispatch hook for func_80058864: runs the star renderer once, captures its prims and feeds the float star.
  *
- * Brackets dragonstar_run_draw without --render-paths isolation. Notes the
+ * The star flash is a single-record effect outside the particle pools, so it
+ * has its own hook. The star shares RP_PARTICLES with the pool feeders, and the
+ * sub-tick re-extract replays it only while that path is canon-drawn, so the
+ * hook records its polybuf interval and marks the path whenever the native feed
+ * emitted: on a tick where only the star draws, nothing else marks it, and the
+ * star would show on canonical presents and vanish on the intermediates.
+ *
+ * Brackets the guest's draw without --render-paths isolation. Notes the
  * call in the path census as the star, captures the polybuf range when the
  * feed or verify gate is on, and after the feed marks RP_PARTICLES drawn
  * when the star emitted triangles, then copies the record for a held camera

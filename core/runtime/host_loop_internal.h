@@ -190,7 +190,8 @@ void host_ram_dump_if_due(host_session_t* S) OP_REQUIRES(sim);
 /** @brief Return the reason the run ends after this iteration, or NULL to continue.
  *
  * Precedence: the psxtrace verdict is observed first, so its log line is
- * emitted; a requested shutdown then overrides every reason ("user-quit");
+ * emitted; a requested shutdown then overrides every reason ("device-lost" when
+ * the graphics device was lost, else "user-quit");
  * then the psxtrace reason, the game returning, OPENPETE_SOAK_STOP
  * (soak_stop_reason), --frame-limit, --record-frames and
  * --max-runtime-seconds. The OPENPETE_SOAK_LEVEL_ROWS rows of the
