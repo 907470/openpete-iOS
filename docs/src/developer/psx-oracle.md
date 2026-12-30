@@ -955,7 +955,10 @@ to the gate, the verdict program or a caller (ctest `oracle_mutants`, label
 `tests/harness/oracle_program_mutants.py` (ctest `oracle_program_mutants`, the
 same label; a few minutes) compiles openpete without some of its own comparisons, all of
 a kind, those from one record on or a single one, and requires a short run of the
-game to fail, which no test of the scripts sees.
+game to fail, which no test of the scripts sees. A fault planted in the program
+prints a line when it acts, and a run counts only with that line and with the check that
+was named for it beforehand: a green run without the line shows a fault that never ran,
+not a gap in the gate.
 
 The ctest names are `psx_oracle_match` (Spyro 1), `psx_oracle_match_<game>` and
 `psx_oracle_match_<game>_<row>`, labels `slow;oracle` (`CMakeLists.txt`). On divergence openpete names the first divergent
