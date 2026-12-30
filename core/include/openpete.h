@@ -103,11 +103,11 @@ typedef enum {
 } openpete_texture_filter_t;
 
 /* The player's shadow (`--shadow-quality`). CLASSIC draws the game's own shape, a
- * fan of flat triangles. HIGH draws an ellipse fitted to the fan, without colour
- * steps. Display-only; the feeds read it, so a change shows from the next scene. */
+ * fan of flat triangles. HIGH rounds the fan's corners off and shades it without
+ * edges. Display-only; the feeds read it, so a change shows from the next scene. */
 typedef enum {
     OPENPETE_SHADOW_QUALITY_CLASSIC = 0,  /* default: the game's shape */
-    OPENPETE_SHADOW_QUALITY_HIGH,         /* a smooth ellipse */
+    OPENPETE_SHADOW_QUALITY_HIGH,         /* the fan with a smooth outline */
 } openpete_shadow_quality_t;
 
 /* Sector level-of-detail policy (`--lod classic|extended`). ORIGINAL is the

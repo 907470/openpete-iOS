@@ -2632,7 +2632,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             TIMEOUT 1800
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-        # the same rows with the shadow drawn as an ellipse
+        # the same rows with the shadow drawn with its smooth outline
         add_test(NAME shadow_player_subtick_high_${_subtick_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_subtick.sh
                          --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR} --quality=high)
@@ -2641,7 +2641,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             TIMEOUT 1800
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-        # the ellipse darkens the drawn ground about as much as the fan
+        # the smooth shadow darkens the drawn ground about as much as the fan
         add_test(NAME shadow_player_weight_${_subtick_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_weight.sh
                          --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR})

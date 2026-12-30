@@ -287,6 +287,6 @@ gnastys-loot-liquid-shadow|1759|2||1759,1760|--skip-to-level gnastys_loot --play
 # water. 1551 is a tick, 1500 and 1552 are intermediate legs.
 crystal-flight-flame|1499|200||1500,1551,1552
 # @high: the row under --shadow-quality high. peace-keepers-terrain-culling: the
-# player's ellipse down a hill whose drawn ground lies below the ground the game
+# player's shadow down a hill whose drawn ground lies below the ground the game
 # finds under him.
 peace-keepers-terrain-culling@high|2561|200||2561|--shadow-quality high

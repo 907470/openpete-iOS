@@ -236,7 +236,7 @@ static int plsh_strip_tick(CPUState* cpu, const ngte_view* v, const double TR[3]
     shadow_pose o;
     plsh_pose_set(cpu, cpu->read_word(st + PLSH_ROT), r, &o);
     const double z = (double)(int32_t)cpu->read_word(st + PLSH_POS + 8);
-    shadow_fan_set_ellipse(&s_fan, NULL, &o, (const double[2]){ z, z }, 1.0);
+    shadow_fan_set_outline(&s_fan, NULL, &o, (const double[2]){ z, z }, 1.0);
     for (int k = 0; k < PLSH_RING_N; k++) {
         double p[3]; plsh_ring_point(cpu, r[k], k, p);
         shadow_project(R, TR, v->ofx, v->ofy, v, p[0], p[1], p[2], &strip[k]);
@@ -263,7 +263,7 @@ static int plsh_strip_pair(CPUState* cpu, const ngte_view* v, const double TR[3]
     shadow_pose_ring(&a, &b, pp->alpha, w);
     double up[2];
     shadow_pose_heights(pp, PLSH_POS, up);
-    shadow_fan_set_ellipse(&s_fan, &a, &b, up, pp->alpha);
+    shadow_fan_set_outline(&s_fan, &a, &b, up, pp->alpha);
     for (int k = 0; k < PLSH_RING_N; k++)
         shadow_project(v->cam_M, TR, v->ofx, v->ofy, v, w[k][0], w[k][1], w[k][2], &strip[k]);
     return 1;

@@ -444,7 +444,7 @@ skelos-badlands-spit-interp|1610|2||1610,1612,1614
 # behind. Blessed pre-fix.
 glimmer-runahead-jump|1810|4||1810
 # @high: the row under --shadow-quality high. metropolis-ice-shadow: the player's
-# ellipse on see-through ice. autumn-plains-water-shadow: on moving
+# shadow on see-through ice. autumn-plains-water-shadow: on moving
 # water.
 metropolis-ice-shadow@high|1479|2||1479|--skip-to-level metropolis --player-pose 60752,107211,40000 --shadow-quality high
 autumn-plains-water-shadow@high|1389|2||1389|--skip-to-level autumn_plains --player-pose 91712,80872,26400 --shadow-quality high

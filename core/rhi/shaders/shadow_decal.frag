@@ -97,26 +97,16 @@ struct ShadowFan {
     vec4 foot_box;     /* the same round their wrel x, y */
     vec4 foot_low;     /* x = the lowest camera-relative height (B) takes, y = the
                         * world height of the fan's ground plane, z = 1 for the
-                        * ellipse in place of the ring, w above 0 where
+                        * smooth outline in place of the ring, w above 0 where
                         * SHADOW_GROUND triangles carry it over deeper ground:
                         * the world units they may lie below the ring */
-    vec4 ell_inv;      /* world x, y from the ellipse's centre to s, t, row by row */
-    vec4 ell_at;       /* its centre's x, y; the darkest point's s, t */
+    vec4 edge_inv;     /* world x, y from the anchor to the outline's plane s, t, row by row */
+    vec4 edge_at;      /* the anchor's x, y */
+    vec4 edge_r[4];    /* the outline's sixteen radii, point k at k sixteenths of a turn from s to t */
 };
 /* The scene's fans (OPENPETE_SHADOW_FANS); a hull triangle's koff names its own. */
 layout(std140, set = 2, binding = 0) uniform ShadowFans { ShadowFan fans[16]; };
 #define uf fans[int(vKoff + 0.5)]
-
-/* The ellipse's darkness at a point of its plane: 1 at the darkest point a, 0 at the
- * rim, linear along every line between them, so its mean is the ring's, 1/3,
- * wherever the darkest point stands. False outside. */
-bool ell_weight(vec2 st, vec2 a, out float wa)
-{
-    vec2 d = st - a;
-    float b = dot(a, d), c = 1.0 - dot(a, a);
-    wa = 1.0 - (b + sqrt(b * b + dot(d, d) * c)) / c;
-    return wa > 0.0;
-}
 
 layout(push_constant) uniform PC {
     float col0x, col0y, col0z;   /* camera rotation matrix columns (Q12 int16) */
@@ -303,22 +293,40 @@ bool footprint_near(float dT, vec3 p, float worldUp)
            p.z >= uf.foot_low.x && in_box(p.xy, uf.foot_box);
 }
 
-/* Whether p lies in the ellipse, seen from above; wa is its darkness there. */
-bool ell_on(vec3 p, out float wa)
+/* The smooth outline's radius at angle a, in sixteenths of a turn: the periodic cubic
+ * B-spline over the sixteen radii, a mean of the four nearest with weights of 0 or
+ * more. */
+float edge_radius(float a)
 {
-    vec2 d = p.xy - uf.ell_at.xy;
-    return ell_weight(vec2(dot(uf.ell_inv.xy, d), dot(uf.ell_inv.zw, d)), uf.ell_at.zw, wa);
+    float f = fract(a), g = 1.0 - f;
+    int k = int(floor(a)) + 32;
+    vec4 w = vec4(g * g * g, ((3.0 * f - 6.0) * f) * f + 4.0, ((3.0 * g - 6.0) * g) * g + 4.0, f * f * f) / 6.0;
+    float r = 0.0;
+    for (int i = 0; i < 4; i++) { int j = (k - 1 + i) & 15; r += w[i] * uf.edge_r[j >> 2][j & 3]; }
+    return r;
+}
+
+/* Whether p lies in the smooth outline, seen from above; wa is its darkness there:
+ * the fan's own, 1 at the anchor and 0 at the rim, linear along every line between
+ * them. */
+bool edge_on(vec3 p, out float wa)
+{
+    vec2 d = p.xy - uf.edge_at.xy;
+    vec2 st = vec2(dot(uf.edge_inv.xy, d), dot(uf.edge_inv.zw, d));
+    float len = length(st);
+    wa = len > 1e-3 ? 1.0 - len / max(edge_radius(atan(st.y, st.x) * (8.0 / 3.14159265)), 1e-3) : 1.0;
+    return wa > 0.0;
 }
 
 /* Term (B) but for the steepness: p under the ring and no lower than the fan
- * less the margin. wa is the anchor's weight at the receiver's (x, y). An
- * ellipse's prism has a level floor and roof, and its shadow fades out over the
+ * less the margin. wa is the anchor's weight at the receiver's (x, y). A smooth
+ * outline's prism has a level floor and roof, and its shadow fades out over the
  * margin before either; what (A) would add beside it on bent ground, where no
- * flat ellipse lies on the ground, is left out by its empty screen box. */
+ * flat shape lies on the ground, is left out by its empty screen box. */
 bool footprint_holds(vec3 p, float worldUp, out float wa)
 {
     if (uf.foot_low.z > 0.5) {
-        bool on = ell_on(p, wa);
+        bool on = edge_on(p, wa);
         wa *= clamp(min(p.z - uf.foot_low.x, uf.hdr.x - worldUp) / uf.hdr.w, 0.0, 1.0);
         return on;
     }
@@ -340,8 +348,8 @@ vec3 world_at(vec2 s, float vz)
 
 /* The shadow on see-through ground: this fragment lies on the ground itself.
  * It takes the pixels whose opaque ground lies below the shadow's lowest height;
- * the hull's fragments take the others, so no pixel is darkened twice. An
- * ellipse's shadow fades out on the opaque ground over the margin above that
+ * the hull's fragments take the others, so no pixel is darkened twice. A
+ * smooth shadow fades out on the opaque ground over the margin above that
  * height, and this ground takes the rest of it. Its own fade begins at the reach. */
 void shade_ground(vec2 s, vec3 opaque)
 {
@@ -352,7 +360,7 @@ void shade_ground(vec2 s, vec3 opaque)
     if (uf.foot_low.z > 0.5) {
         vec2 low = clamp((vec2(p.z + uf.foot_low.w, opaque.z) - uf.foot_low.x) / uf.hdr.w, 0.0, 1.0);
         float roof = clamp((uf.hdr.x - up) / uf.hdr.w, 0.0, 1.0);
-        if (!ell_on(p, w)) discard;
+        if (!edge_on(p, w)) discard;
         w *= min(low.x, roof) * (1.0 - low.y);
     } else if (opaque.z >= uf.foot_low.x || !foot_hit(p, w, ring) || p.z < ring - uf.foot_low.w) discard;
     outColor = vec4(uf.anchor_rgb.rgb * w, 1.0);

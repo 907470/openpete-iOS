@@ -1786,16 +1786,16 @@ static const knob_desc_t g_builtin[] = {
 
     { "shadow_quality", "Shadow quality", "Display", "--shadow-quality", NULL,
       "classic = Spyro's shadow as on the PSX, a few flat triangles with "
-      "corners; high = a smooth ellipse that follows Spyro's pose, about as "
-      "large and as dark.",
+      "corners; high = the same shape with its corners rounded and no edges "
+      "inside, about as dark.",
       KNOB_ENUM, KNOB_LIVE, ENUM_ROW(k_shadowq_names), 0, 0,
       shadowq_get, shadowq_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .opt_num = shadowq_opt,
       .replay = KNOB_REPLAY_RENDER, .effect = KNOB_EFFECT_PRESENTATION,
       .def_str = "classic",
       .help_arg = "MODE", .help_order = 327,
-      .help_text = "the shadow under Spyro: {def} (default = the PSX shape) | high (a\n"
-          "smooth ellipse that follows the pose). Native renderer only." },
+      .help_text = "the shadow under Spyro: {def} (default = the PSX shape) | high (the\n"
+          "same shape, smooth). Native renderer only." },
 
     { "lod", "LOD", "Display", "--lod", NULL,
       "classic = authentic PSX detail bands; extended = full detail at any "
@@ -3286,7 +3286,7 @@ static const knob_desc_t g_builtin_debug[] = {
     ENVROW_LIVE("SHADOW_PLAT_SLACK", "Debug", "48",
         "Platform-clause slack (default 48)."),
     ENVROW_LIVE("SHADOW_QUALITY", "Debug", "classic",
-        "Player shadow: classic, or high = a smooth ellipse on the ground."),
+        "Player shadow: classic, or high = its shape smooth on the ground."),
     ENVROW_LIVE("SHADOW_FOOTPRINT", "Debug", "1",
         "Player-shadow footprint term: the terrain under the ring below the caster "
         "(default 1); 0 leaves the fan's own surface under the depth rule."),

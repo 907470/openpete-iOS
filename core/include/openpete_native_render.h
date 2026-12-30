@@ -751,18 +751,18 @@ void openpete_native_set_vertex_precision(int integer_snap);
  * @return 1 for the integer grid, 0 for sub-pixel. */
 int openpete_native_get_vertex_precision(void);
 
-/** @brief Choose the shape of the player's shadow: the game's own, or a smooth ellipse.
+/** @brief Choose the shape of the player's shadow: the game's fan, or the fan with a smooth outline.
  *
  * Stores a wanted value from any thread; the feeds take it at the next
  * openpete_native_producer_knobs_latch. Logs the new setting. Renderer state only.
- * @param high Non-zero for the ellipse, zero for the game's shape. */
+ * @param high Non-zero for the smooth outline, zero for the game's fan. */
 void openpete_native_set_shadow_quality(int high);
 
 /** @brief Return the shadow quality the next latch applies, for the settings rows and the settings save.
- * @return 1 for the ellipse, 0 for the game's shape. */
+ * @return 1 for the smooth outline, 0 for the game's fan. */
 int openpete_native_get_shadow_quality(void);
 
-/** @brief Return whether the feeds draw the ellipse, as latched on the sim thread.
+/** @brief Return whether the feeds draw the smooth outline, as latched on the sim thread.
  * @return 1 when they do, else 0. */
 int openpete_native_shadow_quality_high(void) OP_REQUIRES_SHARED(sim);
 
@@ -1977,17 +1977,19 @@ typedef struct {
     float scr_box[4];     /* x0, y0, x1, y1 round the linked triangles' scr */
     float foot_box[4];    /* x0, y0, x1, y1 round their wrel */
     float foot_low[4];    /* [0]: the lowest wrel height (B) takes; [1]: the world
-                           * height of the fan's ground plane; [2]: 1 = the ellipse
-                           * below is drawn in place of the ring; [3]: above 0 =
+                           * height of the fan's ground plane; [2]: 1 = the smooth
+                           * outline below is drawn in place of the ring; [3]: above 0 =
                            * SHADOW_GROUND triangles carry the shadow wherever the
                            * opaque ground lies below [0], down to this many world
                            * units under the ring */
-    /* The ellipse on the ground: a camera-relative world (x, y) lies in it where
-     * (s, t) = ell_inv * ((x, y) - ell_at.xy) has s^2 + t^2 < 1. ell_inv is row by
-     * row; ell_at[2..3] are the s, t of the darkest point. Its shadow reaches from
-     * foot_low[0] up to caster_up and fades out over `below` before either. */
-    float ell_inv[4];
-    float ell_at[4];
+    /* The smooth outline on the ground: a camera-relative world (x, y) has the plane
+     * coordinates (s, t) = edge_inv * ((x, y) - edge_at.xy), edge_inv row by row, with
+     * ring point k at k sixteenths of a turn from s to t; edge_r holds the radii the
+     * curve runs over. Its shadow reaches from foot_low[0] up to caster_up and fades
+     * out over `below` before either. */
+    float edge_inv[4];
+    float edge_at[4];     /* the anchor's x, y; the rest unused */
+    float edge_r[16];
 } openpete_shadow_footprint;
 /* The fans one scene holds: one per player call the tick recorded. The decal's
  * uniform block is this array, inside the 16 KiB every device binds. */

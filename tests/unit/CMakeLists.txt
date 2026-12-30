@@ -3373,21 +3373,22 @@ endif()
 set_target_properties(ground_texels_test PROPERTIES C_STANDARD 11)
 add_test(NAME ground_texels_test COMMAND ground_texels_test)
 
-# shadow_ellipse_test - compiles shadow_ellipse.c and shadow_pose.c alone. The
-# player shadow's ellipse against rings of known shape, the ring's own turn, a
-# pair of ticks nearly half a turn apart and a turn past the byte's wrap.
-add_executable(shadow_ellipse_test shadow_ellipse_test.c
-    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_ellipse.c
+# shadow_outline_test - compiles shadow_outline.c and shadow_pose.c alone. The
+# player shadow's smooth outline against the ring it is read off, turned and wound
+# either way, its curve between neighbouring radii, its motion between two ticks
+# and a turn past the byte's wrap.
+add_executable(shadow_outline_test shadow_outline_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_outline.c
     ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_pose.c)
-target_include_directories(shadow_ellipse_test PRIVATE
+target_include_directories(shadow_outline_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
     ${CMAKE_SOURCE_DIR}/games/common
     ${CMAKE_SOURCE_DIR}/core/include/psxrt)
 if(NOT WIN32)
-    target_link_libraries(shadow_ellipse_test PRIVATE m)
+    target_link_libraries(shadow_outline_test PRIVATE m)
 endif()
-set_target_properties(shadow_ellipse_test PROPERTIES C_STANDARD 11)
-add_test(NAME shadow_ellipse_test COMMAND shadow_ellipse_test)
+set_target_properties(shadow_outline_test PROPERTIES C_STANDARD 11)
+add_test(NAME shadow_outline_test COMMAND shadow_outline_test)
 
 # mod_files_test - where a mod's files are looked for (core/mods/mod_files.c):
 # its folder before the files its prepare step made, for a path, for the asset

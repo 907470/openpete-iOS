@@ -134,9 +134,9 @@ until the game goes on. The native renderer only.
 ## Shadows
 
 The original draws the shadow under Spyro as a few flat triangles, and close up
-it shows its corners. `high` draws a smooth ellipse that follows Spyro's pose,
-about as large and as dark. The shadows of the other characters stay as they
-are.
+it shows its corners. `high` keeps the shape, which follows Spyro's pose, and
+rounds its corners off, about as large and as dark. The shadows of the other
+characters stay as they are.
 
 | | |
 | --- | --- |

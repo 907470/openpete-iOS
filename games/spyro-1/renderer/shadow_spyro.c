@@ -196,7 +196,7 @@ static int spsh_ring(CPUState* cpu, const shadow_pose_pair* pp, float w[16][3]) 
         shadow_pose_ring(&prev, &curr, pp->alpha, w);
         double up[2];
         shadow_pose_heights(pp, SPSH_POS, up);
-        shadow_fan_set_ellipse(&s_fan, &prev, &curr, up, pp->alpha);
+        shadow_fan_set_outline(&s_fan, &prev, &curr, up, pp->alpha);
         return 1;
     }
     uint8_t sh[SPSH_BLOCK_LEN], sp[SPSH_BLOCK_LEN];
@@ -207,7 +207,7 @@ static int spsh_ring(CPUState* cpu, const shadow_pose_pair* pp, float w[16][3]) 
     if (!spsh_pose(cpu, sh, sp, sp, s_fan.shrunk, &curr)) return 0;
     shadow_pose_ring(NULL, &curr, 1.0, w);
     const double z = (double)(int32_t)cpu->read_word(D_SPYROSHADOW + SPSH_POS + 8u);
-    shadow_fan_set_ellipse(&s_fan, NULL, &curr, (const double[2]){ z, z }, 1.0);
+    shadow_fan_set_outline(&s_fan, NULL, &curr, (const double[2]){ z, z }, 1.0);
     return 1;
 }
 

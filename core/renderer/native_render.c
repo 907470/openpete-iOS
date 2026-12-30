@@ -2210,7 +2210,7 @@ static _Atomic(int) s_perf_stats_want  = OPENPETE_PERF_FPS;
 static _Atomic(int) s_vsync_want       = 0;
 static int s_vsync = 0;   /* the device's vsync preference as last latched */
 static int s_hide_player = 0;  /* --hide-player: the feeders drop the player's draws */
-static int s_shadow_high OP_GUARDED_BY(sim) = 0;  /* --shadow-quality high: the feeders shape the player's shadow as an ellipse */
+static int s_shadow_high OP_GUARDED_BY(sim) = 0;  /* --shadow-quality high: the feeders draw the smooth shadows. thread-roles: written by the latch and read by the feeds, both on sim */
 static _Atomic(int) s_lod_trans_far = 0;  /* --lod-translucent-far: the moby near band at every distance */
 static int s_hide_hud = 0;     /* --hide-hud: the compose skips the HUD layers */
 static uint32_t s_hide_hud_layers;  /* HUD layer draws skipped under --hide-hud */
