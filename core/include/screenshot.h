@@ -75,6 +75,18 @@ int  openpete_write_png_rgba_stride(const char* path, const void* pixels, int w,
  *         or a write failure. */
 int  openpete_write_png_rgba(const char* path, const void* pixels, int w, int h);
 
+/** @brief Encode a top-down, packed RGBA8 buffer as the PNG openpete_write_png_rgba writes, into memory.
+ *
+ * Equal pixels give equal bytes, so a file can be compared with the image
+ * it was written from.
+ * @param pixels w*h*4 bytes, rows packed.
+ * @param w Width in pixels.
+ * @param h Height in pixels.
+ * @param len Receives the PNG's size in bytes, 0 on failure.
+ * @return The PNG, for the caller to free(), or NULL on a NULL argument, a
+ *         non-positive dimension or a failed allocation. */
+unsigned char* openpete_encode_png_rgba(const void* pixels, int w, int h, int* len);
+
 /** @brief Queue a top-down, packed RGBA8 buffer for PNG encoding and writing on the writer thread.
  *
  * The writer thread is created on the first call and runs the queued jobs

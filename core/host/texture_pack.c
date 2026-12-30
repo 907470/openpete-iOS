@@ -64,7 +64,7 @@ static void reg_unlock(void) OP_RELEASE_CAP(s_reg_lock) OP_NO_THREAD_SAFETY_ANAL
 #include <SDL3/SDL.h>  /* SDL_GetBasePath - same discovery music_override uses */
 #include "openpete_paths.h" /* the writable user pack root */
 #include "openpete_atomic_file.h" /* index.tsv: rewritten whole, renamed over */
-#include "screenshot.h"     /* openpete_write_png_rgba: the dump's PNGs */
+#include "screenshot.h"     /* openpete_encode_png_rgba: the dump's PNGs */
 #include "mod_vec.h"
 #include <dirent.h>
 
@@ -2906,6 +2906,7 @@ typedef struct {
     int bx, by, bw, bh;        /* cluster box, upload-relative texels */
     char sprite[96];           /* the file written for the box, sprite form */
     char block[96];            /* its block-form name: the index.tsv key */
+    uint64_t fhash;            /* hash of the dump's own bytes in that file; 0 = the file is not the dump's */
 } tp_union;
 static tp_union s_union[TP_UNION_SLOTS];
 
@@ -3006,21 +3007,71 @@ static void tp_index_write(const char *dir) OP_REQUIRES_CAP(s_dump_lock)
     (void)op_atomic_file_commit(&af);
 }
 
-/** @brief Remove a dumped sprite file unless a row of index.tsv names the same file after the label.
- *
- * The rows cover earlier sessions' clusters, which the cluster slots do not,
- * so a file another level's upload also holds survives.
- * @param dir The dump directory.
- * @param sprite The file name; "" is ignored. */
-static void tp_dump_remove(const char *dir, const char *sprite) OP_REQUIRES_CAP(s_dump_lock)
+/** @brief Log, once per process, that a file of the dump directory holds content the dump did not write and stays.
+ * @param path The file. */
+static void tp_dump_kept(const char *path) OP_REQUIRES_CAP(s_dump_lock)
 {
-    if (!sprite[0] || tp_index_names(sprite)) return;
-    char old[740];
-    snprintf(old, sizeof old, "%s/%s", dir, sprite);
-    remove(old);
+    static int logged OP_GUARDED_BY_CAP(s_dump_lock);
+    if (logged) return;
+    logged = 1;
+    OPL_WARN_F("texpack", "dump: %s is not as the dump writes it (edited?) and stays as it is, like every such "
+               "file in the folder; delete a file to have it dumped again", path);
 }
 
-/** @brief Delete a cluster's row, remove its file unless another row names it, and free its slot.
+/** @brief Write a PNG into the dump directory when no file has its name; an existing file is never written to.
+ * @param path The file.
+ * @param px RGBA8 pixels.
+ * @param W Their width.
+ * @param H Their height.
+ * @return The hash of the PNG when the file now holds it, from this call or
+ *         an earlier session's; 0 when the file holds other content or the
+ *         write failed. */
+static uint64_t tp_dump_file(const char *path, const unsigned char *px, int W, int H) OP_REQUIRES_CAP(s_dump_lock)
+{
+    int n = 0;
+    unsigned char *png = openpete_encode_png_rgba(px, W, H, &n);
+    if (!png) return 0;
+    char *old = NULL;
+    size_t old_n = 0;
+    const op_file_read_t st = op_file_read_whole(path, &old, &old_n);
+    int ours;
+    if (st == OP_FILE_ABSENT) {
+        ours = op_atomic_write_file_ex(path, png, (size_t)n, OP_ATOMIC_NOSYNC) == 0;
+    } else {
+        ours = st == OP_FILE_READ && old_n == (size_t)n && memcmp(old, png, old_n) == 0;
+        if (!ours) tp_dump_kept(path);
+    }
+    const uint64_t h = ours ? XXH3_64bits(png, (size_t)n) : 0;
+    free(old);
+    free(png);
+    return h;
+}
+
+/** @brief Retire the file and the index.tsv row a cluster has: the row goes, and the file with it when it is the dump's own and no other row names it.
+ *
+ * The rows cover earlier sessions' clusters, which the cluster slots do not,
+ * so a file another level's upload also holds survives. A file whose bytes
+ * are not those the dump wrote was edited: it stays, and so does its row.
+ * @param c The cluster; one without a file yet is left alone.
+ * @param dir The dump directory. */
+static void tp_dump_retire(const tp_union *c, const char *dir) OP_REQUIRES_CAP(s_dump_lock)
+{
+    tp_index_del(c->block);
+    if (!c->sprite[0] || tp_index_names(c->sprite)) return;
+    char path[740], *old = NULL;
+    size_t n = 0;
+    snprintf(path, sizeof path, "%s/%s", dir, c->sprite);
+    const op_file_read_t st = op_file_read_whole(path, &old, &n);
+    if (st == OP_FILE_READ && c->fhash && XXH3_64bits(old, n) == c->fhash) {
+        remove(path);
+    } else if (st != OP_FILE_ABSENT) {
+        tp_index_put(c->sprite, c->block);
+        tp_dump_kept(path);
+    }
+    free(old);
+}
+
+/** @brief Retire a cluster's file and row (tp_dump_retire) and free its slot.
  *
  * Freeing a slot mid-window is safe because every lookup scans the whole
  * TP_UNION_PROBE window instead of stopping at the first empty slot.
@@ -3028,8 +3079,7 @@ static void tp_dump_remove(const char *dir, const char *sprite) OP_REQUIRES_CAP(
  * @param dir The dump directory. */
 static void tp_union_drop(tp_union *c, const char *dir) OP_REQUIRES_CAP(s_dump_lock)
 {
-    tp_index_del(c->block);
-    tp_dump_remove(dir, c->sprite);
+    tp_dump_retire(c, dir);
     c->key = 0; c->sprite[0] = 0; c->block[0] = 0;
 }
 
@@ -3068,7 +3118,7 @@ static tp_union *tp_union_grow(const texture_pack_id *id, uint64_t key, const ch
     }
     *grew = 1;
     if (nhit == 0) {
-        if (freeslot) *freeslot = (tp_union){ key, r.x0, r.y0, id->box_w, id->box_h, "", "" };
+        if (freeslot) *freeslot = (tp_union){ key, r.x0, r.y0, id->box_w, id->box_h, "", "", 0 };
         return freeslot;                        /* NULL: neighbourhood full */
     }
     tp_union *u = hit[0];
@@ -3159,8 +3209,7 @@ static unsigned char *tp_dump_scale(unsigned char *px, int *W, int *H, int sx, i
 static void tp_dump_write(tp_union *u, const texture_pack_id *id, const char *dir, int category,
                           const unsigned char *px, int W, int H) OP_REQUIRES_CAP(s_dump_lock)
 {
-    tp_index_del(u->block);                     /* superseded smaller union */
-    tp_dump_remove(dir, u->sprite);
+    tp_dump_retire(u, dir);                     /* superseded smaller union */
     const uint16_t *up = openpete_vram_read() + (size_t)id->up_y * OPENPETE_VRAM_W + id->up_x;
     const uint64_t chash = tp_box_chash(up, OPENPETE_VRAM_W, id->bpp, u->bx, u->by, u->bw, u->bh);
     const char *label = tp_cat_slug(category);
@@ -3172,7 +3221,7 @@ static void tp_dump_write(tp_union *u, const texture_pack_id *id, const char *di
              (unsigned long long)id->phash, id->bpp);
     char path[740];
     snprintf(path, sizeof path, "%s/%s", dir, u->sprite);
-    (void)openpete_write_png_rgba(path, px, W, H);
+    u->fhash = tp_dump_file(path, px, W, H);
     tp_index_put(u->sprite, u->block);
     tp_index_write(dir);
 }

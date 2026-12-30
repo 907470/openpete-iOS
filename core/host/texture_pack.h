@@ -365,6 +365,11 @@ uint64_t texture_pack_id_hashkey(const texture_pack_id *id);
  * an absorbed one deletes it, and the file is rewritten through a renamed
  * temporary after each change. A superseded or absorbed cluster's file is
  * removed only when no row names a file equal to it after the label.
+ * The dump creates files and never writes to one that exists: a file whose
+ * bytes are not the PNG the dump makes for it (an edited one) is neither
+ * overwritten nor removed, keeps its row, and is named in the log once per
+ * process. A cluster that outgrows it is written beside it under its own
+ * name.
  * Alpha: a 0x0000 texel writes 0, an STP-set texel 128, any other 255. A
  * key whose 32-slot probe window is full writes nothing.
  *

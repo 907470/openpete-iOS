@@ -47,6 +47,12 @@ int openpete_write_png_rgba(const char* path, const void* pixels, int w, int h) 
     return openpete_write_png_rgba_stride(path, pixels, w, h, w * 4);
 }
 
+unsigned char* openpete_encode_png_rgba(const void* pixels, int w, int h, int* len) {
+    *len = 0;
+    if (!pixels || w <= 0 || h <= 0) return NULL;
+    return stbi_write_png_to_mem((const unsigned char*)pixels, w * 4, w, h, 4, len);
+}
+
 /* Asynchronous PNG writer: one worker thread drains a FIFO of encode-and-write
  * jobs, so the thread that read the pixels back never waits on the encoder or
  * the file system. A second FIFO holds requests whose image the display's
