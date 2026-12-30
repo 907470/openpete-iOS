@@ -835,7 +835,7 @@ ps_says "required = false after a failed step: enabled in the session" 'probe: e
 echo prepare-probe > "$PSM/enabled.txt"; ps_boot   # the failure again, which the enable has forgotten
 PS_FRAMES=150 ps_window none --devui-open 1
 ps_says "the Mods tab says why it runs without files" \
-    'row census: mod prepare-probe: Runs without its prepared files: the probe was told to fail'
+    'row census: mod prepare-probe: Runs without its files: the probe was told to fail'
 fi
 fi # part launcher
 

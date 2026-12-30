@@ -1000,6 +1000,34 @@ static void check_folders() {
     check(openpete_prep_remove(s_root.c_str(), "full-mod", "spyro-1") == 0, "and deleted");
 }
 
+/** @brief The sizes add up by mod and game, and count neither links nor what holds nothing. */
+static void check_sizes() {
+    using Sizes = std::map<std::string, uint64_t>;
+    const std::string root = s_dir + "/sizes";
+    const auto count = [](const std::string& dir) {
+        Sizes got;
+        openpete_prep_sizes(dir.c_str(), [](void* user, const char* mod, const char* game, uint64_t bytes) {
+            (*static_cast<Sizes*>(user))[std::string(mod) + "/" + game] += bytes;
+        }, &got);
+        return got;
+    };
+    check(count(root).empty(), "a store that is not there holds nothing");
+    put(root + "/a-mod/spyro-1/one/deep/er.bin", std::string(1000, 'x'));
+    put(root + "/a-mod/spyro-1/two/b.bin", std::string(24, 'x'));
+    put(root + "/a-mod/spyro-2/one/c.bin", std::string(7, 'x'));
+    put(root + "/b-mod/spyro-1/.lock", "");
+    put(root + "/stray.bin", std::string(50, 'x'));
+    const Sizes want = {{"a-mod/spyro-1", 1024}, {"a-mod/spyro-2", 7}};
+    check(count(root) == want, "sizes by mod and game");
+#ifndef _WIN32
+    std::error_code ec;
+    fs::create_directory_symlink(op_fs_path(root + "/a-mod/spyro-1"), op_fs_path(root + "/a-mod/spyro-2/link"), ec);
+    fs::create_directory_symlink(op_fs_path(root + "/a-mod"), op_fs_path(root + "/c-mod"), ec);
+    fs::create_symlink(op_fs_path(root + "/a-mod/spyro-1/two/b.bin"), op_fs_path(root + "/a-mod/spyro-2/one/link.bin"), ec);
+    check(!ec && count(root) == want, "a link adds nothing");
+#endif
+}
+
 /** @brief Run the checks, or a child's steps. */
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
@@ -1018,6 +1046,7 @@ int main(int argc, char** argv) {
     check_digest();
     check_failures();
     check_clean();
+    check_sizes();
     check_processes();
     check_unfinished();
     check_every_step("die");

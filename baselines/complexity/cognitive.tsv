@@ -2,7 +2,7 @@
 # tool: clang-tidy 14
 # options: Threshold=0 IgnoreMacros=true header-filter=.* cap=25
 # written-by: hook
-# head: ed6efd32d290b8f1ea3f4b0cd4150e340624edcc
+# head: c143c0e7ba47a332f025b550853c7bb438b372b8
 file	function	score	marked	accepted
 core/config/config.c	materialize	32	0	
 core/config/config.c	openpete_config_report	27	0	
@@ -59,7 +59,6 @@ core/rhi/smoketest.c	run_windowed	27	0
 core/runtime/run.c	run_host_init	80	0	
 core/runtime/run.c	run_on_sim	38	0	
 core/runtime/run.c	stamp_psx_pad_bindings	44	0	
-core/ui/devui.cpp	draw_mod_config_rows	76	0	
 core/ui/openpete_menu.c	openpete_menu_mouse_poll	49	0	
 core/ui/openpete_osd.c	openpete_osd_present_update	47	0	
 games/common/freecam_game.c	freecam_drive	37	0	

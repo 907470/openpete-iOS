@@ -52,9 +52,11 @@ extern "C" {
 #include "openpete_settings_save.h"
 #include "openpete_rebind.h"
 
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -1651,6 +1653,48 @@ static void devui_row_census(const knob_desc_t *k)
     if (k) devui_census(k->id, k->section);
 }
 
+/** @brief Report whether the OPENPETE_DEVUI_PRESS harness variable presses a control on this present.
+ *
+ * The variable holds "<n>:<id>[;...]": the control with that census id counts
+ * as pressed on the nth present that draws it, once. The id of a disabled
+ * control ends in " off", and pressing that asks the engine what the panel does
+ * not offer.
+ * @param id The control's census id. */
+static bool devui_pressed(const std::string &id)
+{
+    static thread_local const char *const script = op_envrow_get("OPENPETE_DEVUI_PRESS");
+    if (!script || !*script) return false;
+    static thread_local std::unordered_map<std::string, int> drawn;
+    const int n = ++drawn[id];
+    const std::string all = std::string(";") + script + ";";
+    if (all.find(";" + std::to_string(n) + ":" + id + ";") == std::string::npos) return false;
+    OPL_INFO_F("devui", "pressed by the harness: %s", id.c_str());
+    return true;
+}
+
+/** @brief Draw a button of a mod in the Mods tab, whose census id is "mod <mod> button <caption>", with " off" behind it while it is disabled.
+ *
+ * @param mod_id The mod.
+ * @param caption The button's text.
+ * @param on It can be pressed.
+ * @return Whether it was pressed, by the player or by devui_pressed. */
+static bool mod_button(const char *mod_id, const char *caption, bool on)
+{
+    const std::string id = std::string("mod ") + mod_id + " button " + caption;
+    devui_census((on ? id : id + " off").c_str(), "Mods");
+    if (!on) ImGui::BeginDisabled();
+    // host-control: exempt: a mod's files, no setting
+    const bool hit = ImGui::Button(caption);
+    if (!on) ImGui::EndDisabled();
+    return devui_pressed(on ? id : id + " off") || (on && hit);
+}
+
+/** @brief Log a line of a mod in the Mods tab (devui_census). */
+static void mod_census(const char *mod_id, const std::string &line)
+{
+    devui_census((std::string("mod ") + mod_id + " " + line).c_str(), "Mods");
+}
+
 /** @brief Draw one knob as a table row: label, then its type-specific value widget. */
 static void draw_row(knob_desc_t *k)
 {
@@ -1929,16 +1973,16 @@ struct mod_cfg_edit_value {
 
 struct mod_cfg_edit_state {
     char id[64];
-    int  n;
-    bool seeded;
-    std::vector<mod_cfg_edit_value> v;   /* one per [[config]] row */
+    /* One entry per [[config]] row. */
+    std::vector<mod_cfg_edit_value> v;     /* what the widgets show */
+    std::vector<mod_cfg_edit_value> base;  /* what the mod has, or gets once its files are there */
 };
 
 /* Deque, not vector: a slot pointer handed to the draw below must stay
  * valid when a later mod's panel appends its own slot. */
 static std::deque<mod_cfg_edit_state> s_cfg_edit;
 
-/** @brief Find the config edit buffer of a mod id, appending an unseeded one when none exists.
+/** @brief Find the config edit buffer of a mod id, appending an empty one when none exists.
  *
  * The returned pointer stays valid for the session because the slots live
  * in a deque. */
@@ -1949,37 +1993,127 @@ static mod_cfg_edit_state *cfg_edit_slot(const char *id)
     s_cfg_edit.emplace_back();
     mod_cfg_edit_state *slot = &s_cfg_edit.back();
     snprintf(slot->id, sizeof slot->id, "%s", id);
-    slot->n = 0;
-    slot->seeded = false;
     return slot;
 }
 
-/** @brief Fill a mod's edit buffer from the schema's current values, one entry per config row.
+/** @brief Read the value a config row stands at: the one that waits for the mod's files, else the running one.
  *
- * Rows the registry cannot return stay zeroed. Marks the buffer seeded with
- * the given row count. */
-static void cfg_seed(mod_cfg_edit_state *st, int mod_index, int rows)
+ * @param mod_index The mod.
+ * @param row The row.
+ * @param out Receives the value.
+ * @return Whether it waits. */
+static bool cfg_base_of(int mod_index, const openpete_mods_cfg_row_t &row, mod_cfg_edit_value *out)
 {
-    st->n = rows;
-    st->v.assign((size_t)(rows > 0 ? rows : 0), mod_cfg_edit_value{});
-    for (int r = 0; r < rows; r++) {
+    char text[sizeof out->s];
+    openpete_mods_cfg_edit_t e = {};
+    *out = {};
+    if (openpete_mods_cfg_pending(mod_index, row.key, &e, text, sizeof text)) {
+        out->i = e.ival;
+        out->d = e.fval;
+        snprintf(out->s, sizeof out->s, "%s", text);
+        return true;
+    }
+    out->i = row.ival;
+    out->d = row.fval;
+    snprintf(out->s, sizeof out->s, "%s", row.sval);
+    return false;
+}
+
+/** @brief Report whether two values of a config row's type are the same. */
+static bool cfg_same(char type, const mod_cfg_edit_value &a, const mod_cfg_edit_value &b)
+{
+    if (type == 's') return strcmp(a.s, b.s) == 0;
+    return type == 'd' ? a.d == b.d : a.i == b.i;
+}
+
+/** @brief Bring a config row's base up to date, and with it a value nobody has edited.
+ *
+ * @param st The mod's edit buffer, sized for its rows.
+ * @param r The row's index.
+ * @param type The row's type.
+ * @param now The value the row stands at. */
+static void cfg_follow(mod_cfg_edit_state *st, int r, char type, const mod_cfg_edit_value &now)
+{
+    if (cfg_same(type, now, st->base[r])) return;
+    if (cfg_same(type, st->v[r], st->base[r])) st->v[r] = now;
+    st->base[r] = now;
+}
+
+/** @brief Draw the widget of a text setting: a combo when the row lists its values, else a text field. */
+static void cfg_text_widget(const openpete_mods_cfg_row_t &row, mod_cfg_edit_value &v)
+{
+    if (!row.items || row.n_items <= 0) {
+        // host-control: exempt: a mod's config value, applied by the mod
+        ImGui::InputText(row.label, v.s, sizeof v.s);
+        return;
+    }
+    int idx = 0;
+    for (int k = 0; k < row.n_items; k++)
+        if (strcmp(row.items[k], v.s) == 0) idx = k;
+    // host-control: exempt: a mod's config value, applied by the mod
+    if (ImGui::Combo(row.label, &idx, row.items, row.n_items)) snprintf(v.s, sizeof v.s, "%s", row.items[idx]);
+}
+
+/** @brief Draw the widget of a number: a slider when the row has a range, else a field. */
+static void cfg_number_widget(const openpete_mods_cfg_row_t &row, mod_cfg_edit_value &v)
+{
+    const bool ranged = row.min < row.max;
+    if (row.type == 'i') {
+        int iv = (int)v.i;
+        // host-control: exempt: a mod's config value, applied by the mod
+        if (ranged ? slider_int_stepped(row.label, &iv, (int)row.min, (int)row.max) : ImGui::InputInt(row.label, &iv)) v.i = iv;
+        return;
+    }
+    float f = (float)v.d;
+    // host-control: exempt: a mod's config value, applied by the mod
+    if (ranged ? slider_float_stepped(row.label, &f, (float)row.min, (float)row.max, "%.3f") : ImGui::InputFloat(row.label, &f))
+        v.d = f;
+}
+
+/** @brief Draw the widget of a config row over its edit value: a checkbox, a slider or field, or a combo or text field. */
+static void cfg_widget(const openpete_mods_cfg_row_t &row, mod_cfg_edit_value &v)
+{
+    bool b = v.i != 0;
+    switch (row.type) {
+    case 'b':
+        // host-control: exempt: a mod's config value, applied by the mod
+        if (ImGui::Checkbox(row.label, &b)) v.i = b ? 1 : 0;
+        break;
+    case 's': cfg_text_widget(row, v); break;
+    case 'i':
+    case 'd': cfg_number_widget(row, v); break;
+    default: break;
+    }
+}
+
+/** @brief Hand every row of a mod's edit buffer to openpete_mods_cfg_apply. */
+static void cfg_apply(int mod_index, const char *mod_id, const mod_cfg_edit_state &st)
+{
+    std::vector<openpete_mods_cfg_edit_t> edits;
+    for (int r = 0; r < (int)st.v.size(); r++) {
         openpete_mods_cfg_row_t row;
         if (!openpete_mods_cfg_row(mod_index, r, &row)) continue;
-        st->v[r].i = row.ival;
-        st->v[r].d = row.fval;
-        snprintf(st->v[r].s, sizeof st->v[r].s, "%s", row.sval);
+        openpete_mods_cfg_edit_t e = {};
+        e.key = row.key;
+        e.type = row.type;
+        e.ival = st.v[r].i;
+        e.fval = st.v[r].d;
+        e.sval = st.v[r].s;
+        edits.push_back(e);
     }
-    st->seeded = true;
+    const int rc = openpete_mods_cfg_apply(mod_index, (int)edits.size(), edits.data());
+    if (rc >= 0)
+        OPL_INFO_F("devui", "mod %s: config %s", mod_id,
+                   rc == 0 ? "applied" : "queued until the mod's files are made");
 }
 
 /** @brief Draw a mod's [[config]] rows over its edit buffer, with Apply and Revert once edited.
  *
- * The buffer is reseeded when it is new or the row count changed. Rows are
- * grouped under separator headings by their group field; a bool, int, float
- * or string row uses a checkbox, an int or float slider (when min < max, else
- * a plain input), or a combo (string with an item list) or text field. Apply
- * hands every row to openpete_mods_cfg_apply; Revert reseeds from the
- * current values. Nothing reaches the mod before Apply. */
+ * Rows are grouped under separator headings by their group field. A row shows
+ * the value that waits for the mod's files, marked so, else the running one;
+ * one that nobody edited follows when that changes. Apply hands every row to
+ * openpete_mods_cfg_apply; Revert goes back to those values. Nothing reaches
+ * the mod before Apply. */
 // host-control: exempt: a mod's config values, applied by the mod
 static void draw_mod_config_rows(int mod_index,
                                  const openpete_mods_menu_info_t *mi)
@@ -1987,96 +2121,43 @@ static void draw_mod_config_rows(int mod_index,
     const int rows = openpete_mods_cfg_row_count(mod_index);
     if (rows <= 0) return;
     mod_cfg_edit_state *st = cfg_edit_slot(mi->id);
-    if (!st) return;
-    if (!st->seeded || st->n != rows) cfg_seed(st, mod_index, rows);
+    if ((int)st->v.size() != rows) {
+        st->v.assign((size_t)rows, mod_cfg_edit_value{});
+        st->base.assign((size_t)rows, mod_cfg_edit_value{});
+    }
 
     bool dirty = false;
     const char *open_group = "";
-    for (int r = 0; r < rows && r < (int)st->v.size(); r++) {
+    for (int r = 0; r < rows; r++) {
         openpete_mods_cfg_row_t row;
         if (!openpete_mods_cfg_row(mod_index, r, &row)) continue;
+        mod_cfg_edit_value now;
+        const bool waits = cfg_base_of(mod_index, row, &now);
+        cfg_follow(st, r, row.type, now);
         if (row.group[0] && strcmp(row.group, open_group) != 0) {
             ImGui::SeparatorText(row.group);
             open_group = row.group;
         }
         ImGui::PushID(row.key);
-        switch (row.type) {
-        case 'b': {
-            bool b = st->v[r].i != 0;
-            if (ImGui::Checkbox(row.label, &b)) st->v[r].i = b ? 1 : 0;
-            dirty |= (st->v[r].i != row.ival);
-            break;
-        }
-        case 'i': {
-            int iv = (int)st->v[r].i;
-            if (row.min < row.max) {
-                if (slider_int_stepped(row.label, &iv, (int)row.min,
-                                       (int)row.max))
-                    st->v[r].i = iv;
-            } else if (ImGui::InputInt(row.label, &iv)) {
-                st->v[r].i = iv;
-            }
-            dirty |= (st->v[r].i != row.ival);
-            break;
-        }
-        case 'd': {
-            float f = (float)st->v[r].d;
-            if (row.min < row.max) {
-                if (slider_float_stepped(row.label, &f, (float)row.min,
-                                         (float)row.max, "%.3f"))
-                    st->v[r].d = f;
-            } else if (ImGui::InputFloat(row.label, &f)) {
-                st->v[r].d = f;
-            }
-            dirty |= (st->v[r].d != row.fval);
-            break;
-        }
-        case 's': {
-            if (row.items && row.n_items > 0) {
-                int idx = 0;
-                for (int k = 0; k < row.n_items; k++)
-                    if (strcmp(row.items[k], st->v[r].s) == 0) idx = k;
-                if (ImGui::Combo(row.label, &idx, row.items, row.n_items))
-                    snprintf(st->v[r].s, sizeof st->v[r].s, "%s",
-                             row.items[idx]);
-            } else {
-                ImGui::InputText(row.label, st->v[r].s,
-                                 sizeof st->v[r].s);
-            }
-            dirty |= (strcmp(st->v[r].s, row.sval) != 0);
-            break;
-        }
-        }
+        cfg_widget(row, st->v[r]);
         if (row.help[0] &&
             ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
             ImGui::SetTooltip("%s", row.help);
+        if (waits) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(waiting)");
+            mod_census(mi->id, std::string("setting ") + row.key + " waits for its files");
+        }
         ImGui::PopID();
+        dirty |= !cfg_same(row.type, st->v[r], st->base[r]);
     }
 
     if (dirty) {
-        if (ImGui::Button("Apply")) {
-            std::vector<openpete_mods_cfg_edit_t> edits(
-                (size_t)(rows > 0 ? rows : 0));
-            int n = 0;
-            for (int r = 0; r < rows && r < (int)st->v.size(); r++) {
-                openpete_mods_cfg_row_t row;
-                if (!openpete_mods_cfg_row(mod_index, r, &row)) continue;
-                edits[n].key  = row.key;
-                edits[n].type = row.type;
-                edits[n].ival = st->v[r].i;
-                edits[n].fval = st->v[r].d;
-                edits[n].sval = st->v[r].s;
-                n++;
-            }
-            const int rc = openpete_mods_cfg_apply(mod_index, n, edits.data());
-            if (rc >= 0)
-                OPL_INFO_F("devui", "mod %s: config %s", mi->id,
-                           rc == 0 ? "applied" : "queued until the mod's files are made");
-        }
+        if (ImGui::Button("Apply")) cfg_apply(mod_index, mi->id, *st);
         ImGui::SameLine();
-        if (ImGui::Button("Revert")) cfg_seed(st, mod_index, rows);
+        if (ImGui::Button("Revert")) st->v = st->base;
         ImGui::SameLine();
-        ImGui::TextDisabled("(pending)");
+        ImGui::TextDisabled("(not applied)");
     }
 }
 
@@ -2283,9 +2364,11 @@ static void draw_mod_reload_pending(const openpete_mods_menu_info_t &mi)
 static void draw_mod_held(const openpete_mods_menu_info_t &mi)
 {
     if (!mi.held[0] && !mi.without[0]) return;
-    const std::string text = mi.held[0] ? mi.held : std::string("Runs without its prepared files: ") + mi.without;
+    const std::string text = mi.held[0] ? mi.held : std::string("Runs without its files: ") + mi.without;
+    std::string line = text;
+    line[0] = (char)toupper((unsigned char)line[0]);
     ImGui::Indent();
-    ImGui::TextWrapped("%s", text.c_str());
+    ImGui::TextWrapped("%s", line.c_str());
     ImGui::Unindent();
     devui_census((std::string("mod ") + mi.id + (mi.held[0] ? " held: " : ": ") + text).c_str(), "Mods");
 }
@@ -2312,45 +2395,238 @@ static void draw_mod_enable_box(const openpete_mods_menu_info_t &mi)
     mod_row_tooltip(&mi);
 }
 
-/** @brief Draw one mod's row: the enable checkbox, then its name or, for an enabled mod with controls, levels or bus links, a tree node holding them.
+/** @brief Write a size as a player reads one: whole MB, or GB with one digit. */
+static std::string size_text(uint64_t bytes)
+{
+    char buf[32];
+    const double mb = (double)bytes / 1048576.0;
+    if (mb >= 1024.0) snprintf(buf, sizeof buf, "%.1f GB", mb / 1024.0);
+    else if (mb >= 1.0) snprintf(buf, sizeof buf, "%.0f MB", mb);
+    else snprintf(buf, sizeof buf, "less than 1 MB");
+    return buf;
+}
+
+/** @brief Say what is being done for a mod's files.
  *
- * The node holds the mod's config rows, its bracketed UI body, its custom-level
- * rows and its bus and service lines; the boot reveal opens it. A pending
- * deferred reload and the reason a mod may not enter add a line each under the row.
+ * @param f The mod's files, with a step.
+ * @return The line for its row. */
+static std::string mod_step_text(const openpete_mods_files_t &f)
+{
+    const std::string other = f.other, label = f.label[0] ? std::string(": ") + f.label : "";
+    switch (f.step) {
+    case OPENPETE_MODS_STEP_CHECKING:
+        return other.empty() ? "Checking the disc and the mod" : "Checking the disc for " + other;
+    case OPENPETE_MODS_STEP_WAITING:
+        return f.stuck ? "Waiting for " + other + ", which does not stop. Start the game again to end it."
+                       : "Waiting until " + other + " has its files";
+    case OPENPETE_MODS_STEP_MAKING:
+        return (other.empty() ? std::string("Making files") : "Making the files of " + other) + label;
+    case OPENPETE_MODS_STEP_COMPILING: return "Compiling shaders";
+    case OPENPETE_MODS_STEP_STOPPING:  return "Stopping";
+    default:                           return "";
+    }
+}
+
+/** @brief Draw what is being done for a mod's files below its row: a line of text and a bar, which moves to and fro while the end is unknown.
+ *
+ * A step that waits has no bar.
+ * @param mi The mod's menu info.
+ * @param f The mod's files. */
+static void draw_mod_step(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f)
+{
+    if (f.step == OPENPETE_MODS_STEP_NONE) return;
+    const std::string text = mod_step_text(f);
+    ImGui::Indent();
+    ImGui::TextWrapped("%s", text.c_str());
+    mod_census(mi.id, "step: " + text);
+    if (f.step != OPENPETE_MODS_STEP_WAITING) {
+        const ImVec2 size(ImGui::GetFontSize() * 20.0f, 0.0f);
+        if (f.total) {
+            const float part = f.done >= f.total ? 1.0f : (float)((double)f.done / (double)f.total);
+            ImGui::ProgressBar(part, size);
+            mod_census(mi.id, "bar: " + std::to_string((int)(part * 4.0f) * 25) + "%");
+        } else {
+            ImGui::ProgressBar(-1.0f * (float)ImGui::GetTime(), size, "");
+            mod_census(mi.id, "bar: no end known");
+        }
+    }
+    ImGui::Unindent();
+}
+
+/** @brief Draw the lines below a mod's row about settings that wait for its files, and about a change that was dropped.
+ *
+ * @param mi The mod's menu info.
+ * @param f The mod's files. */
+static void draw_mod_change(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f)
+{
+    std::string text;
+    if (f.pending == 1) text = "1 setting is saved when the files are ready";
+    else if (f.pending) text = std::to_string(f.pending) + " settings are saved when the files are ready";
+    else if (f.dropped[0]) text = std::string("The last change was not made: ") + f.dropped;
+    if (text.empty()) return;
+    ImGui::Indent();
+    ImGui::TextWrapped("%s", text.c_str());
+    ImGui::Unindent();
+    mod_census(mi.id, "change: " + text);
+}
+
+/** @brief Draw Delete for stored files, with the reason in its tooltip while it is off.
+ *
+ * @param s The stored files.
+ * @param why Why they stay, or NULL when they may go. */
+static void draw_stored_delete(const openpete_mods_stored_t &s, const char *why)
+{
+    if (mod_button(s.id, "Delete", !why && !s.deleting)) (void)openpete_mods_stored_delete(s.id, s.game);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", why ? why : "The mod makes them again when it is switched on.");
+}
+
+/** @brief Draw the block of a mod's node about the files it makes: their size, Rebuild, Delete, Open folder, and those the mod's own folder replaces.
+ *
+ * @param mi The mod's menu info.
+ * @param f The mod's files.
+ * @param all What is stored, or NULL before it is counted. */
+static void draw_mod_files(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f,
+                           const std::vector<openpete_mods_stored_t> *all)
+{
+    const openpete_mods_stored_t *mine = nullptr;
+    for (size_t i = 0; all && i < all->size(); i++)
+        if ((*all)[i].loaded == 1 && strcmp((*all)[i].id, mi.id) == 0) mine = &(*all)[i];
+    if (!f.prepares && !mine) return;
+    const std::string text = "Made from your disc: " +
+                             (!all ? std::string("counting") : mine ? size_text(mine->bytes) : std::string("none"));
+    ImGui::SeparatorText("Files");
+    ImGui::TextUnformatted(text.c_str());
+    mod_census(mi.id, text);
+    const bool idle = f.step == OPENPETE_MODS_STEP_NONE;
+    if (mod_button(mi.id, "Rebuild", f.prepares && idle)) (void)openpete_mods_prepare_rebuild(mi.id);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("Make the files again.");
+    if (mine) {
+        ImGui::SameLine();
+        draw_stored_delete(*mine, f.in_use ? "In use until you quit. To delete them, switch the mod off and start the game again."
+                                  : !idle  ? "Not while they are being made."
+                                           : nullptr);
+        ImGui::SameLine();
+        if (mod_button(mi.id, "Open folder", true)) (void)openpete_mods_stored_open(mine->id, mine->game);
+        if (mine->why[0]) ImGui::TextWrapped("%s", mine->why);
+    }
+    if (!f.overridden) return;
+    const std::string own = std::to_string(f.overridden) + (f.overridden == 1 ? " file is" : " files are") + " replaced by the mod's own:";
+    ImGui::TextWrapped("%s", own.c_str());
+    ImGui::Indent();
+    ImGui::TextDisabled("%s", f.own);
+    ImGui::Unindent();
+    std::string names = f.own;
+    std::replace(names.begin(), names.end(), '\n', ' ');
+    mod_census(mi.id, own + " " + names);
+}
+
+/** @brief Draw what a mod's node holds: its config rows, its UI body, its levels, the files it makes, and its bus and service lines. */
+static void draw_mod_node(int i, const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f,
+                          const std::vector<openpete_mods_stored_t> *stored, const openpete_mods_snap_t *snap)
+{
+    draw_mod_config_rows(i, &mi);
+    if (mi.enabled && mi.has_ui) draw_mod_section_bracketed(i, mi.id, false, false);
+    if (mi.enabled && mod_owns_custom_levels(mi.id)) draw_custom_level_rows(mi.id);
+    draw_mod_files(mi, f, stored);
+    if (mi.enabled) draw_mod_links(snap, mi.id);
+}
+
+/** @brief Draw one mod's row: the enable checkbox, or Cancel while its files are made, then its name or, when it has controls, a tree node holding them (draw_mod_node).
+ *
+ * A mod that is off has a node only when it makes files, since a setting can be
+ * what keeps it off. The boot reveal opens the node. What is done for its files, a
+ * change, a pending deferred reload and the reason a mod may not enter add
+ * lines under the row.
  * @param i The mod's loader index.
  * @param mi The mod's menu info.
+ * @param stored What is stored, or NULL before it is counted.
  * @param snap The membership snapshot loaded for this present, or NULL. */
 static void draw_mod_row(int i, const openpete_mods_menu_info_t &mi,
-                         const openpete_mods_snap_t *snap)
+                         const std::vector<openpete_mods_stored_t> *stored, const openpete_mods_snap_t *snap)
 {
-    draw_mod_enable_box(mi);
+    openpete_mods_files_t f = {};
+    (void)openpete_mods_files(i, &f);
+    if (f.cancellable || f.step == OPENPETE_MODS_STEP_STOPPING) {
+        if (mod_button(mi.id, "Cancel", f.cancellable && f.step != OPENPETE_MODS_STEP_STOPPING))
+            (void)openpete_mods_prepare_cancel(mi.id);
+    } else {
+        draw_mod_enable_box(mi);
+        mod_census(mi.id, "checkbox");
+    }
     ImGui::SameLine();
 
-    const bool has_levels = mod_owns_custom_levels(mi.id);
     const bool has_links = openpete_mods_snap_bus_links(snap, mi.id, nullptr, 0) +
                            openpete_mods_snap_svc_links(snap, mi.id, nullptr, 0) > 0;
-    if (!mi.enabled || !(mi.has_ui || mi.has_cfg || has_levels || has_links)) {
-        ImGui::AlignTextToFramePadding();
-        if (mi.enabled)
-            ImGui::TextUnformatted(mi.name);
-        else
-            ImGui::TextDisabled("%s", mi.name);
-        mod_row_tooltip(&mi);
-    } else {
+    const bool controls = mi.enabled && (mi.has_ui || mi.has_cfg || has_links || mod_owns_custom_levels(mi.id));
+    if (!mi.enabled) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    bool open = false;
+    if (controls || f.prepares) {
         if (s_boot_reveal) ImGui::SetNextItemOpen(true);
-        const bool open = ImGui::TreeNodeEx(mi.name, ImGuiTreeNodeFlags_SpanAvailWidth);
-        mod_row_tooltip(&mi);
-        if (open) {
-            draw_mod_config_rows(i, &mi);
-            if (mi.has_ui)
-                draw_mod_section_bracketed(i, mi.id, false, false);
-            if (has_levels) draw_custom_level_rows(mi.id);
-            draw_mod_links(snap, mi.id);
-            ImGui::TreePop();
-        }
+        open = ImGui::TreeNodeEx(mi.name, ImGuiTreeNodeFlags_SpanAvailWidth);
+    } else {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(mi.name);
+    }
+    if (!mi.enabled) ImGui::PopStyleColor();
+    mod_row_tooltip(&mi);
+    if (f.prepares || f.step != OPENPETE_MODS_STEP_NONE) {
+        draw_mod_step(mi, f);
+        draw_mod_change(mi, f);
+    }
+    if (open) {
+        draw_mod_node(i, mi, f, stored, snap);
+        ImGui::TreePop();
     }
     draw_mod_reload_pending(mi);
     draw_mod_held(mi);
+}
+
+/** @brief Write a game's id as a player reads it: "spyro-2" as "Spyro 2". */
+static std::string game_text(const char *game)
+{
+    std::string t = game;
+    for (char &c : t)
+        if (c == '-') c = ' ';
+    if (!t.empty()) t[0] = (char)toupper((unsigned char)t[0]);
+    return t;
+}
+
+/** @brief Draw a node with the stored files that no loaded mod's row shows: those of mods that are not installed, and those for other games.
+ *
+ * @param stored What is stored, or NULL before it is counted. */
+static void draw_other_stored(const std::vector<openpete_mods_stored_t> *stored)
+{
+    /* The sizes come a few presents after the reveal at boot, so it is kept until the node draws. */
+    static thread_local bool s_reveal;
+    s_reveal |= s_boot_reveal;
+    uint64_t sum = 0;
+    int n = 0;
+    for (size_t i = 0; stored && i < stored->size(); i++)
+        if ((*stored)[i].loaded != 1) {
+            sum += (*stored)[i].bytes;
+            n++;
+        }
+    if (!n) return;
+    if (s_reveal) ImGui::SetNextItemOpen(true);
+    s_reveal = false;
+    if (!ImGui::TreeNode("##stored", "Files of other mods and games: %s", size_text(sum).c_str())) return;
+    for (const openpete_mods_stored_t &s : *stored) {
+        if (s.loaded == 1) continue;
+        ImGui::PushID(s.id);
+        ImGui::PushID(s.game);
+        draw_stored_delete(s, nullptr);
+        ImGui::SameLine();
+        const std::string text = std::string(s.id) + ", " + game_text(s.game) + ": " + size_text(s.bytes) +
+                                 (s.loaded < 0 ? " (mod not installed)" : "");
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(text.c_str());
+        mod_census(s.id, "stored: " + text);
+        if (s.why[0]) ImGui::TextWrapped("%s", s.why);
+        ImGui::PopID();
+        ImGui::PopID();
+    }
+    ImGui::TreePop();
 }
 
 /** @brief Draw one row per mod refused at load whose id passes the filter: a cleared, disabled checkbox, the id, and the reason.
@@ -2420,6 +2696,18 @@ static void draw_material_overlaps()
     ImGui::TreePop();
 }
 
+/** @brief Read what mods have stored, for one pass of the Mods tab.
+ *
+ * @param rows Receives it.
+ * @return Whether it has been counted. */
+static bool stored_read(std::vector<openpete_mods_stored_t> &rows)
+{
+    rows.resize(64);
+    const int n = openpete_mods_stored(rows.data(), (int)rows.size());
+    rows.resize((size_t)std::clamp(n, 0, 64));
+    return n >= 0;
+}
+
 /** @brief Draw the Mods tab: a status line with the Open folder button at its right end, then one row per loaded mod that passes the filter.
  *
  * The status line says no mod is installed (the folder button shows where
@@ -2431,9 +2719,9 @@ static void draw_material_overlaps()
  * body, its level rows and one line per bus and export, read from the
  * membership snapshot loaded once for the pass; a pending deferred reload
  * adds a line under its row.
- * Mods refused at load follow, each with its reason, then the material
- * overlaps and the memory summary while no filter hides every mod. With no
- * mod installed or refused only the status line draws. */
+ * Mods refused at load follow, each with its reason, then the stored files no
+ * row shows, the material overlaps and the memory summary while no filter hides every mod. With no
+ * mod installed or refused only the status line and the stored files draw. */
 static void draw_mods_section(const ImGuiTextFilter &filter)
 {
     const int n = openpete_mods_count();
@@ -2454,7 +2742,12 @@ static void draw_mods_section(const ImGuiTextFilter &filter)
     else
         ImGui::TextDisabled("%d loaded, %d enabled", n, enabled);
     draw_mods_folder_button(right);
-    if (none) return;
+    std::vector<openpete_mods_stored_t> stored;
+    const bool counted = stored_read(stored);
+    if (none) {
+        draw_other_stored(counted ? &stored : nullptr);
+        return;
+    }
     ImGui::Separator();
 
     /* One snapshot for the whole pass: every mod's bus and service lines
@@ -2465,11 +2758,12 @@ static void draw_mods_section(const ImGuiTextFilter &filter)
         if (!openpete_mods_menu_info(i, &mi)) continue;
         if (!mod_row_matches(filter, &mi)) continue;
         ImGui::PushID(mi.id);
-        draw_mod_row(i, mi, snap);
+        draw_mod_row(i, mi, counted ? &stored : nullptr, snap);
         ImGui::PopID();
     }
     draw_refused_mod_rows(filter);
     if (shown == 0 && filter.IsActive()) return;
+    draw_other_stored(counted ? &stored : nullptr);
     draw_material_overlaps();
     draw_mods_memory_summary(n);
 }

@@ -71,7 +71,7 @@
 #             Applies on every game; the player's enable, Cancel, Apply and
 #             Rebuild, edits, and a step that does not stop on Spyro 1.
 # The last two take one part alone as NAME.PART: prepare_step.boot, .store, .files,
-# .tool, .launcher; prepare_session.enable, .apply, .waits, .files, .edits, .optional,
+# .tool, .launcher; prepare_session.enable, .apply, .waits, .files, .edits, .optional, .menu,
 # .kept. The legs of the other games are in boot and enable.
 # No section reads a $WORK file another section writes. matrix and
 # timeline use Spyro 1's corpus (its fixtures, level names and golden),
@@ -106,9 +106,9 @@ done
 case "$SECTION" in
     ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare|filters) ;;
     prepare_step|prepare_step.boot|prepare_step.store|prepare_step.files|prepare_step.tool|prepare_step.launcher) ;;
-    prepare_session|prepare_session.enable|prepare_session.apply|prepare_session.waits|prepare_session.files|prepare_session.edits|prepare_session.optional|prepare_session.kept) ;;
+    prepare_session|prepare_session.enable|prepare_session.apply|prepare_session.waits|prepare_session.files|prepare_session.edits|prepare_session.optional|prepare_session.menu|prepare_session.kept) ;;
     *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl, prepare, filters," \
-            "prepare_step[.boot|.store|.files|.tool|.launcher] or prepare_session[.enable|.apply|.waits|.files|.edits|.optional|.kept])" >&2
+            "prepare_step[.boot|.store|.files|.tool|.launcher] or prepare_session[.enable|.apply|.waits|.files|.edits|.optional|.menu|.kept])" >&2
        exit 64 ;;
 esac
 # section_on <name>: true when the run includes that section, or a part of it.

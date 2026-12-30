@@ -1590,3 +1590,36 @@ int openpete_prep_remove(const char* root, const char* mod_id, const char* game)
     names.erase(std::remove(names.begin(), names.end(), ".lock"), names.end());
     return listed && names.empty() ? 0 : -1;
 }
+
+namespace {
+
+/** @brief Add up the sizes of the files below a directory; a link counts nothing and is not followed. */
+uint64_t tree_bytes(const std::string& dir) {
+    uint64_t sum = 0;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(op_fs_path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code one;
+        if (it->symlink_status(one).type() != fs::file_type::regular || one) continue;
+        const uint64_t size = (uint64_t)it->file_size(one);
+        if (!one) sum += size;
+    }
+    return sum;
+}
+
+/** @brief List the directories in a directory, links left out. */
+std::vector<std::string> dirs_in(const std::string& dir) {
+    std::vector<std::string> names, dirs;
+    (void)list_dir(dir, names);
+    for (const std::string& name : names)
+        if (kind_of(dir + "/" + name) == Kind::Dir) dirs.push_back(name);
+    return dirs;
+}
+
+}  // namespace
+
+void openpete_prep_sizes(const char* root, openpete_prep_size_fn row, void* user) {
+    const std::string base = root;
+    for (const std::string& mod : dirs_in(base))
+        for (const std::string& game : dirs_in(base + "/" + mod))
+            if (const uint64_t bytes = tree_bytes(base + "/" + mod + "/" + game)) row(user, mod.c_str(), game.c_str(), bytes);
+}

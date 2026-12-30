@@ -438,7 +438,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # edits 230 s at load 30; optional 87 s, kept 204 s at load 35. Each TIMEOUT is at least twice that.
     foreach(_part_to prepare_step.boot:360 prepare_step.store:180 prepare_step.files:600 prepare_step.tool:240 prepare_step.launcher:420
             prepare_session.enable:600 prepare_session.apply:600 prepare_session.waits:420 prepare_session.files:420
-            prepare_session.edits:600 prepare_session.optional:300 prepare_session.kept:600)
+            prepare_session.edits:600 prepare_session.optional:300 prepare_session.menu:600
+            prepare_session.kept:600)
         string(REPLACE ":" ";" _part_to "${_part_to}")
         list(GET _part_to 0 _part)
         list(GET _part_to 1 _to)

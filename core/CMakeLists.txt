@@ -246,6 +246,7 @@ add_library(openpete_core STATIC
     mods/mod_prepare.c
     mods/mod_prepare_store.cpp
     mods/mod_prepare_run.c
+    mods/mod_prepare_shelf.c
     mods/mod_prepare_task.c
     mods/mod_prepare_end.c
     mods/mod_games.c

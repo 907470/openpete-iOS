@@ -247,6 +247,7 @@ static int fold(const openpete_mod_prepare_api_t* api, openpete_mod_t* self, uin
         if (api->cancelled(self) || api->read_sectors(self, api->game_id(self), lba, BATCH, raw) != 0) return -1;
         for (uint32_t i = 0; i < BATCH * SECTOR; i++) sum[i] = (uint8_t)(sum[i] * 31u + raw[i]);
         api->progress(self, lba + BATCH, SECTORS, "reading the disc");
+        if (lba / BATCH == SECTORS / BATCH / 2) probe_hold("half");
     }
     return 0;
 }

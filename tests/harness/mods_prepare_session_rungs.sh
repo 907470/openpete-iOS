@@ -6,7 +6,7 @@
 # stop, the end of the game during a step, the Mods tab's Apply with settings
 # that change, go back or cannot be prepared, Rebuild, edits of the sources,
 # and files that are written all the time.
-# Its parts (enable, apply, waits, files, edits, optional, kept) share nothing and may run side by side.
+# Its parts (enable, apply, waits, files, edits, optional, menu, kept) share nothing and may run side by side.
 #
 # Windowed on a private display, as a player's session is: a mod that is off
 # at the start is loaded there only, and ticks take their real time, so a step
@@ -665,6 +665,134 @@ ps_says "a listed file that keeps changing: the new code runs" 'probe: NEWCODE'
 pss_count "and it is given up once" 'enters without prepared files: something keeps changing' 1
 
 fi # part optional
+
+if part_on menu; then
+
+# pss_tab <VBLs> <presses, or "">: a session with the Mods tab open, whose buttons are pressed as OPENPETE_DEVUI_PRESS says.
+pss_tab() { OPENPETE_DEVUI_PRESS="$2" pss_run "$1" --devui-open 1; }
+# pss_row / pss_no_row <label> <regex>: a line of the fixture's row that the tab drew, and its absence.
+pss_row()    { ps_says "$1" "row census: mod prepare-probe $2 drawn in Mods"; }
+pss_no_row() { ps_silent "$1" "row census: mod prepare-probe $2 drawn in Mods"; }
+# pss_told <label> <text> <n>: that many notices of that text, and none of another.
+pss_told() {
+    local all; all="$(grep -c 'prepare-probe: notice: ' "$PSL")"
+    pss_count "$1" "prepare-probe: notice: $2\$" "$3"
+    [ "$all" = "$3" ] || bad "$1: $all notices in all, want $3"
+}
+# pss_first <label> <regex> <regex>: the first line that matches the one comes before that of the other.
+pss_first() {
+    local a b; a="$(grep -nEm1 "$2" "$PSL" | cut -d: -f1)" b="$(grep -nEm1 "$3" "$PSL" | cut -d: -f1)"
+    if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then ok "$1"; else bad "$1: lines ${a:-none} and ${b:-none}"; fi
+}
+
+say "prepare step in the Mods tab: a step with an end, and its files"
+pss_mods menu-ready; pss_disc
+rm -rf "$(ps_store)"
+( ps_wait "$PS_HOLD/half-started-*"; sleep 2; touch "$PS_HOLD/go" ) &
+PREPARE_PROBE_HOLD="half:$PS_HOLD" OPENPETE_MODS_TOGGLE=20:prepare-probe:p pss_tab 700 "60:mod prepare-probe button Delete off"
+ps_want "one step" runs=1 records=1
+pss_row "the bar stands at the half" 'bar: 50%'
+pss_row "the line has the mod's own words" 'step: Making files: reading the disc'
+pss_first "Cancel stands where the checkbox was" 'prepare-probe checkbox drawn' 'prepare-probe button Cancel drawn'
+pss_row "nothing is stored before" 'Made from your disc: none'
+pss_row "the size is there after" 'Made from your disc: (less than 1|[0-9]+) MB'
+pss_row "files in use cannot be deleted" 'button Delete off'
+pss_no_row "at no time" 'button Delete'
+ps_says "and the engine refuses it too" 'prepare-probe: its files are in use and stay'
+if [ -n "$(find "$(ps_store)" -name fold.bin)" ]; then ok "they are there"; else bad "the files of a running mod are gone"; fi
+pss_told "one notice" 'FILES READY' 1
+
+say "prepare step in the Mods tab: Cancel"
+pss_mods menu-cancel; pss_disc
+ps_mode wait
+OPENPETE_MODS_TOGGLE=20:prepare-probe:p pss_tab 500 "40:mod prepare-probe button Cancel"
+ps_want "the button ends the step" runs=1 records=0 abandoned=0
+pss_row "a step without a known end has a bar" 'bar: no end known'
+ps_says "the button was pressed" 'pressed by the harness: mod prepare-probe button Cancel'
+ps_silent "the mod does not enter" 'probe: entered'
+pss_count "nothing is told of a cancel" 'prepare-probe: notice: ' 0
+
+say "prepare step in the Mods tab: Rebuild and Delete"
+pss_mods menu-delete; pss_disc
+PSD="$PSR/data/openpete/prepared"
+for m in gone-mod lost-mod; do
+    mkdir -p "$PSD/$m"; cp -r "$(ps_store)" "$PSD/$m/spyro-2"
+    for d in "$PSD/$m/spyro-2"/[0-9a-f]*-[0-9]*/; do head -c 3000000 /dev/zero > "$d/more.bin"; done
+done
+pss_tab 600 "30:mod prepare-probe button Rebuild;60:mod prepare-probe button Delete;30:mod gone-mod button Delete;30:mod lost-mod button Delete"
+ps_want "Rebuild makes the files again" runs=1 records=1
+pss_told "one notice for it" 'FILES READY' 1
+pss_row "the size of what there was" 'Made from your disc: (less than 1|[0-9]+) MB'
+ps_says "Delete was pressed" 'pressed by the harness: mod prepare-probe button Delete'
+pss_row "none after Delete" 'Made from your disc: none'
+if [ -z "$(find "$PSR/data/openpete/prepared/prepare-probe" -name '*.bin' 2> /dev/null)" ]; then ok "the files are gone"; else bad "Delete left files"; fi
+ps_says "a mod that is not installed has a row" 'row census: mod gone-mod stored: gone-mod, Spyro 2: [0-9]+ MB \(mod not installed\)'
+if [ -z "$(find "$PSD/gone-mod" "$PSD/lost-mod" -type f ! -name .lock)" ]; then ok "two Deletes at once take the files of both"
+else bad "two Deletes at once left $(find "$PSD/gone-mod" "$PSD/lost-mod" -type f ! -name .lock | sed "s,$PSD/,," | head -2 | tr '\n' ' ')"; fi
+
+say "prepare step in the Mods tab: a setting that waits, and one that is dropped"
+pss_on menu-setting
+printf '\n[[config]]\nkey = "gen.scale"\ntype = "int"\ndefault = 1\nmin = 1\nmax = 100\nlabel = "Scale"\n' >> "$PSP/mod.toml"
+ps_boot
+pss_go 2
+PREPARE_PROBE_HOLD="step:$PS_HOLD" \
+    OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.fail=1:p,300:prepare-probe:gen.scale=5:p,320:prepare-probe:gen.fail=0:p pss_tab 900 ""
+pss_row "it says that a setting waits" 'change: 1 setting is saved when the files are ready'
+pss_row "a dropped one leaves its reason" 'change: The last change was not made: the probe was told to fail'
+pss_row "the row of a setting is marked" 'setting gen.scale waits for its files'
+pss_count "a notice for the bad end" 'prepare-probe: 1 setting\(s\) not saved' 1
+pss_told "and one for the good end" 'FILES READY' 1
+pss_pair "the next one is taken" 2 5
+
+say "prepare step in the Mods tab: a file of the player's own"
+pss_on menu-own
+printf '[gen]\nassets = 1\n' > "$PSP/config.toml"
+mkdir -p "$PSP/assets/sfx/own"; echo own > "$PSP/assets/sfx/own/probe.wav"
+pss_tab 400 ""
+pss_row "the row names it" '1 file is replaced by the mod.s own: assets/sfx/own/probe.wav '
+
+say "prepare step in the Mods tab: a step that does not stop"
+pss_mods menu-stuck; pss_disc
+ps_mode hang
+cp -r "$PSP" "$PSM/second-probe"
+sed -i -e 's/^id .*/id      = "second-probe"/' -e 's/^\[prepare\]/[prepare]\nrequired = false/' "$PSM/second-probe/mod.toml"
+rm -f "${PSM:?}/second-probe/config.toml"
+OPENPETE_MODS_TOGGLE=20:prepare-probe:p,60:prepare-probe:c,64:second-probe:p pss_tab 700 ""
+ps_want "it is given up, and nothing runs beside it" runs=1 abandoned=1 active_max=1
+pss_row "the row says that it stops" 'step: Stopping'
+ps_says "another mod's row names it" 'row census: mod second-probe step: Waiting until Prepare Probe has its files drawn'
+ps_says "one that may run without files enters" 'mod:second-probe.*probe: entered, dir NULL'
+ps_says "and says so" 'second-probe: notice: ON WITHOUT ITS FILES'
+
+# pss_keys <ms> <key>...: a script that taps the keys, 400 ms apart, from that time after the start.
+pss_keys() {
+    local at="$1" k; shift
+    for k in "$@"; do printf '%sms keydown %s\n%sms keyup %s\n' "$at" "$k" "$((at + 100))" "$k"; at=$((at + 400)); done > "$PSM/../keys"
+}
+say "prepare step in the pause menu"
+pss_mods menu-pause; pss_disc
+pss_keys 4000 Up Up Up Right Right
+PREPARE_PROBE_HOLD="half:$PS_HOLD" OPENPETE_MODS_TOGGLE=20:prepare-probe:p OPENPETE_MENU_DEMO=1 \
+    OPENPETE_MOUSE_INJECT="$PSM/../keys" pss_run 900
+ps_says "the row shows how far the step is" 'cursor: \[MOD FILES\] = 50 OF 100'
+ps_says "a press asks" 'set: \[MOD FILES\] = CANCEL\?'
+ps_want "a second one cancels" runs=1 records=0
+ps_silent "the mod does not enter" 'probe: entered'
+
+say "prepare step: what the menus cost without one"
+pss_mods menu-off
+OPENPETE_MENU_DEMO=1 pss_run 300
+ps_want "a mod that has a step and is off: one copy at the start" menu_copies=1 store_counts=0
+pss_mods menu-idle
+rm -rf "${PSP:?}"
+pss_keys 3000 Up Up Up
+OPENPETE_MENU_DEMO=1 OPENPETE_MOUSE_INJECT="$PSM/../keys" pss_run 600
+ps_want "no mod has a step: nothing is copied and nothing counted" menu_copies=0 store_counts=0
+ps_says "the pause menu goes from ADVANCED" 'cursor: \[ADVANCED\]'
+ps_says "to FREECAM" 'cursor: \[FREECAM\]'
+ps_silent "without a row for files" 'MOD FILES'
+
+fi # part menu
 
 if part_on kept; then
 

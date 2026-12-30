@@ -201,6 +201,83 @@ int openpete_mods_prepare_cancel(const char* id);
  * @return 0, or -1 when the request could not be queued. */
 int openpete_mods_prepare_rebuild(const char* id);
 
+/** What is being done for the files a mod makes from the player's disc. */
+typedef enum openpete_mods_step {
+    OPENPETE_MODS_STEP_NONE = 0,
+    OPENPETE_MODS_STEP_CHECKING,  /**< The disc and the mod's files are read, or its turn comes soon. */
+    OPENPETE_MODS_STEP_WAITING,   /**< Another mod's step runs; one runs at a time. */
+    OPENPETE_MODS_STEP_MAKING,    /**< The mod's own code runs. */
+    OPENPETE_MODS_STEP_COMPILING, /**< Its shaders are compiled. */
+    OPENPETE_MODS_STEP_STOPPING,  /**< Cancelled; the mod's code has not returned yet. */
+} openpete_mods_step_t;
+
+/** The files a mod makes, for a menu: a copy, as of the last tick boundary. */
+typedef struct openpete_mods_files {
+    int                  prepares;    /**< It has a step that makes files. */
+    openpete_mods_step_t step;
+    int                  cancellable; /**< openpete_mods_prepare_cancel ends it; 0 while only another mod waits for these files. */
+    int                  stuck;       /**< It waits for a step that was given up and has not ended. */
+    uint64_t             done, total; /**< How far the step is; total 0 when that is unknown. */
+    char                 label[96];   /**< The mod's own text for what it does, "" for none. */
+    char                 other[64];   /**< The mod whose files are waited for or made, "" for its own. */
+    int                  pending;     /**< Settings that are saved once the files for them are there. */
+    int                  present;     /**< It has files, whether it is on or not. */
+    int                  in_use;      /**< It has been started: its files stay until the game ends. */
+    int                  overridden;  /**< How many of them files in the mod's own folder replace. */
+    char                 own[256];    /**< Those, one a line, as many as fit. */
+    char                 dropped[512];/**< Why the last change was dropped, "" for none; gone at the next try. */
+} openpete_mods_files_t;
+
+/** @brief Copy what is known of the files a loaded mod makes.
+ *
+ * Any thread may call it.
+ * @param i Index into the loaded mod table.
+ * @param out Receives it.
+ * @return 1, or 0 for an index out of range. */
+int openpete_mods_files(int i, openpete_mods_files_t* out);
+
+/** @brief Find a mod whose step a menu can cancel.
+ *
+ * Any thread may call it.
+ * @param others Receives how many more there are, or NULL.
+ * @return The index of the first one, or -1. */
+int openpete_mods_files_working(int* others);
+
+/** The files stored for one mod and game. */
+typedef struct openpete_mods_stored {
+    char     id[64];
+    char     game[32];
+    uint64_t bytes;
+    int      loaded;   /**< -1 when no such mod is installed, 1 when it is loaded and this is the running game, else 0. */
+    int      deleting;
+    char     why[128]; /**< Why the last deletion left something, "" for nothing. */
+} openpete_mods_stored_t;
+
+/** @brief List what mods have stored, of every game.
+ *
+ * A menu calls it on each present while it shows the list, which keeps the list
+ * current. Any thread may call it.
+ * @param rows Receives up to @p cap rows, sorted by mod and game.
+ * @param cap The rows @p rows holds.
+ * @return Their number in all, or -1 before they are counted. */
+int openpete_mods_stored(openpete_mods_stored_t* rows, int cap);
+
+/** @brief Delete the files stored for a mod and game, at the next tick boundary.
+ *
+ * Any thread may call it.
+ * Refused for the running game while the mod is started or is being started; the
+ * refusal is logged.
+ * @param id The mod, installed or not.
+ * @param game The game.
+ * @return 0, or -1 when the request could not be queued. */
+int openpete_mods_stored_delete(const char* id, const char* game);
+
+/** @brief Show the folder with the files stored for a mod and game in the system's file manager.
+ * @param id The mod.
+ * @param game The game.
+ * @return 0, or -1 when there is none or it could not be opened. */
+int openpete_mods_stored_open(const char* id, const char* game);
+
 /** @brief Report whether the code of a prepare step that was given up still runs.
  *
  * Its thread lives until the process ends, which then has to go through
@@ -895,6 +972,17 @@ int openpete_mods_cfg_row(int mod_index, int row,
  *         the edits being saved, -1 for an index out of range, n <= 0, NULL edits, or a failed write. */
 int openpete_mods_cfg_apply(int mod_index, int n,
                             const openpete_mods_cfg_edit_t* edits);
+
+/** @brief Copy the value a mod's setting gets once its files are there.
+ *
+ * Any thread may call it.
+ * @param i Index into the loaded mod table.
+ * @param key The dotted key.
+ * @param out Receives the value; its sval points to @p text, its key to @p key.
+ * @param text Receives a text value.
+ * @param cap Size of @p text.
+ * @return 1, or 0 when the setting has its value. */
+int openpete_mods_cfg_pending(int i, const char* key, openpete_mods_cfg_edit_t* out, char* text, size_t cap);
 
 struct openpete_mod_ui;
 /** @brief Draw mod i's ui_status lines and run its UI section body with the overlay's widget table.

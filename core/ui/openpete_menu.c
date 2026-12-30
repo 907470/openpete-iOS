@@ -31,13 +31,14 @@
 #include <ctype.h>
 #include <math.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
 /* --- rows ---------------------------------------------------------------- */
 enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SSAA,
        ROW_WOBBLE, ROW_PIXEL, ROW_TEXMAP, ROW_TEXFILTER, ROW_SHADOWS, ROW_DITHER, ROW_LOD, ROW_FOG,
-       ROW_FREECAM, ROW_ADVANCED, ROW_QUIT,
+       ROW_FREECAM, ROW_MODFILES, ROW_ADVANCED, ROW_QUIT,
        ROW_COUNT,
        /* MODSEL/MODEN are parked past ROW_COUNT: hidden from display +
         * navigation, but their plumbing stays live and compiled - the case
@@ -47,7 +48,7 @@ enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SS
 
 static const char* const ROW_LABEL[ROW_COUNT] = {
     "DISPLAY", "ASPECT", "FPS", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
-    "PIXELATION", "TEX MAPPING", "TEX FILTER", "SHADOWS", "DITHER", "LOD", "FOG", "FREECAM",
+    "PIXELATION", "TEX MAPPING", "TEX FILTER", "SHADOWS", "DITHER", "LOD", "FOG", "FREECAM", "MOD FILES",
     "ADVANCED", "EXIT GAME",
 };
 
@@ -81,6 +82,7 @@ ROW_SURFACE[ROW_MODEN + 1] = {
     [ROW_LOD]     = { "menu.lod",        "lod",              "CLASSIC OR FULL DETAIL AT ANY DISTANCE",  1 },
     [ROW_FOG]     = { "menu.fog",        "fog",              "DISTANCE FOG",                            1 },
     [ROW_FREECAM] = { "menu.freecam",    "freecam",          "FLY THE CAMERA FREELY",                   0 },
+    [ROW_MODFILES] = { "menu.modfiles",  NULL,               "MAKING FILES FOR A MOD",                  0 },
     [ROW_ADVANCED] = { "menu.advanced",  NULL,               "MORE SETTINGS AND CONTROLS",              0 },
     [ROW_QUIT]    = { "menu.quit",       NULL,               "QUIT THE GAME",                           0 },
     [ROW_COUNT]   = { NULL,              NULL,               NULL,                                      0 },
@@ -289,6 +291,68 @@ static char* capitals(char* text) {
     return text;
 }
 
+/* MOD FILES stands in the list only while a mod's step can be cancelled, and
+ * says how far the first one is. A press asks, a second one cancels, as EXIT
+ * does; an answer meant for one mod never reaches the next. The list keeps its
+ * height when the row comes or goes. */
+static atomic_int s_modfiles_asked;   /* the mod it asked about, as index + 1; 0 for none */
+
+/** @brief Report whether a row is left out of the list now: MOD FILES without a step. */
+static int row_hidden(int row) { return row == ROW_MODFILES && openpete_mods_files_working(NULL) < 0; }
+
+/** @brief Take the cursor off a row that has left the list, to the one below it.
+ * @return 1 when it moved. */
+static int cursor_settle(void) {
+    if (!row_hidden(s_cursor)) return 0;
+    s_cursor++;
+    s_modfiles_asked = 0;
+    return 1;
+}
+
+/** @brief Spell how far the first mod's step is, for the narrow value column.
+ *
+ * The menu's font has no percent sign in Spyro 2 and 3.
+ * @param buf Receives a number.
+ * @param buflen Its size.
+ * @return The text. */
+static const char* modfiles_value(char* buf, int buflen) {
+    openpete_mods_files_t f;
+    const int i = openpete_mods_files_working(NULL);
+    if (!openpete_mods_files(i, &f)) return "";
+    if (s_modfiles_asked == i + 1) return "CANCEL?";
+    if (f.step == OPENPETE_MODS_STEP_WAITING) return "WAITING";
+    if (f.step == OPENPETE_MODS_STEP_COMPILING) return "SHADERS";
+    if (f.total) {
+        snprintf(buf, (size_t)buflen, "%d OF 100", f.done >= f.total ? 100 : (int)((double)f.done * 100.0 / (double)f.total));
+        return buf;
+    }
+    return f.step == OPENPETE_MODS_STEP_MAKING ? "WORKING" : "CHECKING";
+}
+
+/** @brief Write the hint of MOD FILES: what a press does, the mod, and how many more there are.
+ * @param buf Receives it.
+ * @param buflen Its size.
+ * @return @p buf, or "" without a step. */
+static const char* modfiles_hint(char* buf, int buflen) {
+    openpete_mods_menu_info_t mi;
+    int others = 0;
+    const int i = openpete_mods_files_working(&others);
+    if (!openpete_mods_menu_info(i, &mi)) return "";
+    const int n = snprintf(buf, (size_t)buflen, "%s %s", s_modfiles_asked == i + 1 ? "PRESS AGAIN TO STOP" : "PRESS TO CANCEL",
+                           mi.name);
+    if (others && n < buflen) snprintf(buf + n, (size_t)(buflen - n), ". %d MORE WAIT%s", others, others == 1 ? "S" : "");
+    return capitals(buf);
+}
+
+/** @brief Ask about, then make, the cancel of the first mod's step. */
+static void modfiles_press(void) {
+    const int i = openpete_mods_files_working(NULL);
+    const int asked = atomic_exchange(&s_modfiles_asked, i + 1);
+    if (i < 0 || asked != i + 1) return;
+    s_modfiles_asked = 0;
+    (void)openpete_mods_prepare_cancel(openpete_mods_id(i));
+}
+
 /** @brief Spell the texture filter in force: a built-in's name, or what the menu shows for a mod. */
 static const char* texfilter_label(char* buf, int buflen) {
     char now[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
@@ -374,6 +438,7 @@ static const char* value_str(int row, char* buf, int buflen) {
     case ROW_LOD: return s_lod_idx ? "EXTENDED" : "CLASSIC";
     case ROW_FOG:      return s_fog_labels[fog_idx_from_live()];
     case ROW_FREECAM:  return on_off(s_freecam_idx);
+    case ROW_MODFILES: return modfiles_value(buf, buflen);
     case ROW_ADVANCED: return "";   /* centered: the label IS the row */
     case ROW_QUIT:     return "";   /* centered: the label IS the row */
     case ROW_MODSEL: {
@@ -809,6 +874,7 @@ int openpete_menu_toggle(void) {
         s_texmap_idx  = openpete_native_get_texture_mapping();   /* M-overlay row moves it */
         s_dither_idx  = openpete_native_get_dither();            /* M-overlay row moves it */
         s_quit_armed  = 0;   /* never re-open onto a primed EXIT */
+        s_modfiles_asked = 0;
         menu_mouse_snap();   /* a press before this open is not a click */
         log_state("opened");
     } else {
@@ -820,7 +886,7 @@ int openpete_menu_toggle(void) {
 
 int openpete_menu_is_open(void) { return s_open; }
 
-int openpete_menu_cursor(void) { return s_cursor; }
+int openpete_menu_cursor(void) { return row_hidden(s_cursor) ? s_cursor + 1 : s_cursor; }
 
 void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     if (!out) return;
@@ -844,8 +910,10 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
      * rather than what sizes the rows: while it is slack the rows draw at
      * row_cap exactly. The pitch divides a fixed block height over the rows
      * above EXIT, so a further row tightens the list instead of running into
-     * the hint line under it. */
-    const float spacing   = 0.6188f / (float)(ROW_QUIT - 1);   /* row-to-row, 1.39 x row_cap at 16 rows above EXIT */
+     * the hint line under it. A row that is left out has no place: its y is
+     * outside the window, where neither the pointer nor a glyph comes. */
+    const int   without   = row_hidden(ROW_MODFILES);
+    const float spacing   = 0.6188f / (float)(ROW_QUIT - without - 1);   /* row-to-row, 1.39 x row_cap at 16 rows above EXIT */
     const float top_pad   = 0.055f;   /* panel top -> title top, panel bottom -> EXIT bottom */
     const float title_gap = 0.070f;   /* title top -> first row (larger header needs more) */
     out->title_cap_h = title_cap;
@@ -854,7 +922,8 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     out->row_h       = spacing;        /* (selection bar removed; kept ≈ line pitch) */
     const float first = out->panel_y0 + top_pad + title_cap + title_gap + row_cap * 0.5f;
     for (int i = 0; i < N; i++)
-        out->row_y[i] = first + spacing * (float)i;
+        out->row_y[i] = first + spacing * (float)(i > ROW_MODFILES ? i - without : i);
+    if (without) out->row_y[ROW_MODFILES] = -1.0f;
     /* EXIT acts, it doesn't set: it leaves the settings block and anchors to
      * the panel's bottom edge at the same inset the title keeps from the top,
      * so the block reads as framed rather than trailing off. Its ink bottom,
@@ -892,7 +961,7 @@ const char* openpete_menu_title(void) { return "SETTINGS"; }
 
 const char* openpete_menu_row_label(int row) {
     if (row == ROW_QUIT && s_quit_armed) return "REALLY EXIT?";
-    return (row >= 0 && row < ROW_COUNT) ? ROW_LABEL[row] : "";
+    return (row >= 0 && row < ROW_COUNT && !row_hidden(row)) ? ROW_LABEL[row] : "";
 }
 
 const char* openpete_menu_row_hint(int row, char* buf, int buflen) {
@@ -902,7 +971,7 @@ const char* openpete_menu_row_hint(int row, char* buf, int buflen) {
         if (openpete_texture_filter_try(0)) texfilter_ask(buf, buflen);
         if (buf[0]) return capitals(buf);
     }
-    return ROW_SURFACE[row].hint;
+    return row == ROW_MODFILES ? modfiles_hint(buf, buflen) : ROW_SURFACE[row].hint;
 }
 
 int openpete_menu_row_centered(int row) {
@@ -918,20 +987,24 @@ unsigned openpete_menu_wobble_phase(void) { return s_tick; }
 
 void openpete_menu_nav(int dy) {
     if (!s_open) return;
-    s_cursor = wrap_idx(s_cursor + (dy > 0 ? 1 : -1), ROW_COUNT);
+    (void)cursor_settle();
+    do s_cursor = wrap_idx(s_cursor + (dy > 0 ? 1 : -1), ROW_COUNT);
+    while (row_hidden(s_cursor));
+    s_modfiles_asked = 0;
     s_quit_armed = 0;   /* leaving the row (or arriving) always re-arms safe */
     log_state("cursor");
 }
 
 void openpete_menu_set_cursor(int row) {
-    if (!s_open || row < 0 || row >= ROW_COUNT || row == s_cursor) return;
+    if (!s_open || row < 0 || row >= ROW_COUNT || row == s_cursor || row_hidden(row)) return;
     s_cursor = row;
+    s_modfiles_asked = 0;
     s_quit_armed = 0;
     log_state("cursor");
 }
 
 void openpete_menu_adjust(int dx) {
-    if (!s_open) return;
+    if (!s_open || cursor_settle()) return;   /* the press was meant for the row that has gone */
     const int step = (dx > 0 ? 1 : -1);
     switch (s_cursor) {
     case ROW_DISPLAY:
@@ -980,6 +1053,10 @@ void openpete_menu_adjust(int dx) {
         log_state("set");
         apply_row(ROW_ADVANCED, step);
         return;
+    case ROW_MODFILES:
+        modfiles_press();
+        log_state("set");
+        return;
     /* Action rows have no value to cycle - left/right are inert on them.
      * openpete_menu_activate() is the only way in, so a stray Right on the
      * way down the list does not arm EXIT. */
@@ -999,7 +1076,7 @@ int openpete_menu_confirm(void) {
 }
 
 void openpete_menu_activate(void) {
-    if (!s_open) return;
+    if (!s_open || cursor_settle()) return;
     if (!openpete_menu_row_centered(s_cursor)) return;   /* value rows: no-op */
     if (s_cursor == ROW_QUIT && s_quit_armed < 2) s_quit_armed++;   /* first press arms, second fires */
     apply_row(s_cursor, +1);
