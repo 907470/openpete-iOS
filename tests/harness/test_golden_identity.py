@@ -30,6 +30,7 @@ RECORDS = 40
 ARGS = ["--entry-pc", "0x80010000", "--vsync-pc", "0x80010100"]
 RECIPE = """REFERENCE={reference}
 GOLDEN="{golden}"
+PINS="$(dirname "{golden}")/pins.sha256"
 FRAMES=40
 DISC="{disc}"
 MANIFEST="games/spyro-1/manifest/gameplay_state_regions.toml"
@@ -87,6 +88,11 @@ class GoldenIdentity(unittest.TestCase):
         subprocess.run([ROOT / "tools/reference/golden_manifest.py", "write", self.golden, "--reference", "ares", "--id", self.id,
                         "--game", game, "--records", str(records), "--anchor-pc", "0x80010200", "--bios", self.bios, "--disc", self.disc, "--", *ARGS],
                        check=True, capture_output=True)
+        self.pin(game)
+
+    def pin(self, game: str = "spyro-1") -> None:
+        """Give the golden's manifest, as it is now, the line the gate asks for."""
+        subprocess.run([ROOT / "tools/oracle_goldens.py", "pin", game, self.golden, self.dir / "pins.sha256"], check=True)
 
     def side(self, suffix: str, text: str) -> None:
         """Write one sidecar of the golden."""
@@ -263,8 +269,13 @@ class GoldenIdentity(unittest.TestCase):
             args = ["x", action, str(golden or self.golden), "--reference", "ares", "--id", self.id, "--game", "spyro-1", "--records", str(RECORDS),
                     "--anchor-pc", "1", *(["--bios", str(self.bios)] if bios else []), "--disc", str(self.disc), "--", *more]
             with unittest.mock.patch.object(sys, "argv", args):
+                if action == "write":
+                    return golden_manifest.main()
+                oracle_goldens.pin("spyro-1", golden or self.golden, self.dir / "pins.sha256")   # the digest is another test's
+                sys.argv[2:2] = ["--pins", str(self.dir / "pins.sha256")]
                 return golden_manifest.main()
 
+        import oracle_goldens
         self.assertEqual((run("write"), run("verify")), (0, 0))
         for option in ("--disc", "--bios", "--records", "--disc=x"):
             self.assertEqual((run("write", option, "x"), run("verify", option, "x")), (1, 1), option)
@@ -303,7 +314,7 @@ class GoldenIdentity(unittest.TestCase):
         self.assertEqual(golden_manifest.unlike(odd, argparse.Namespace(capture_args=[], bios=None, id=self.id)), [f"{odd.name}: not there"])
         self.assertEqual(run("write", golden=odd), 1)
 
-    def capture(self, recorder: str, args: str, out: str = "set/g.bin") -> subprocess.CompletedProcess:
+    def capture(self, recorder: str, args: str, out: str = "set/g.bin", more: tuple = ()) -> subprocess.CompletedProcess:
         """Run the real capture script in a checkout of links, with a shell script in place of the recorder, and return the finished process.
 
         RECORDER runs with $OUT, the golden's path, and $PASS, the number of the pass; it finds the golden of this test in $WHOLE."""
@@ -329,8 +340,23 @@ for f in "$WHOLE" "$WHOLE.gte" "$WHOLE.vsync"; do cp "$f" "$OUT${{f#"$WHOLE"}}";
         recipe = self.dir / "capture.conf"
         recipe.write_text(RECIPE.format(reference="ares", golden=self.dir / out, disc=self.disc, args=args, anchor="0x80010200"))
         env = {k: v for k, v in os.environ.items() if k not in ("OPENPETE_DISC", "BASH_ENV")}
-        return subprocess.run([tree / "scripts/capture_golden.sh", "--game", "spyro-1", "--recipe", recipe], env=dict(env, OPENPETE_BIOS=str(self.bios)),
+        return subprocess.run([tree / "scripts/capture_golden.sh", "--game", "spyro-1", "--recipe", recipe, *more], env=dict(env, OPENPETE_BIOS=str(self.bios)),
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_a_capture_writes_its_line(self) -> None:
+        """What is captured where the recipe looks has its line, in place of the one before; a capture elsewhere leaves the lines alone and says so."""
+        import oracle_goldens
+        (self.dir / "set").mkdir()
+        pins = self.dir / "set/pins.sha256"
+        pins.write_text("0" * 64 + "  spyro-1/g\n" + "1" * 64 + "  spyro-1/other\n")
+        before = pins.read_text()
+        run = self.capture("", "--vsync-pc 1", more=("--out", str(self.dir / "aside/g.bin")))
+        self.assertEqual((run.returncode, "the gate refuses it" in run.stdout, pins.read_text()), (0, True, before), run.stdout)
+        run = self.capture("", "--vsync-pc 1")
+        self.assertEqual(run.returncode, 0, run.stdout)
+        held = oracle_goldens.read_pins(pins)
+        self.assertEqual((held["spyro-1/other"], sorted(held)), ("1" * 64, ["spyro-1/g", "spyro-1/other"]))
+        self.assertIsNone(oracle_goldens.pinned("spyro-1", self.dir / "set/g.bin", pins))
 
     def test_capture_takes_its_inputs_first(self) -> None:
         """A capture reads copies of the card and the movie, takes as many as eight passes, and its manifest names the copies' digests."""
@@ -441,6 +467,40 @@ echo other > {card}; rm -f {movie}
         self.assertEqual(run.returncode, code, run.stdout)
         self.assertIn(reason, run.stdout)
         self.assertNotIn("STUB RAN", run.stdout)
+
+    def test_another_recording_under_the_same_name(self) -> None:
+        """A recording made the same way, whole and with its own manifest, is refused while the committed digest is the other's, wherever it lies; so is one without a line."""
+        pins = self.dir / "pins.sha256"
+        line = pins.read_text()
+        self.side("gte", "# psxtrace-gte 1 build=%s\n" % self.id + "".join("%d 0 0 0 0 2\n" % n for n in range(RECORDS)))
+        self.manifest()
+        self.assertNotEqual(pins.read_text(), line)
+        pins.write_text(line)
+        self.refused("it is another recording")
+        pins.write_text(line.replace("spyro-1/golden", "spyro-2/golden"))
+        self.refused("has no line for spyro-1/golden")
+        pins.unlink()
+        self.refused("has no line for spyro-1/golden")
+
+    def test_each_golden_has_its_line(self) -> None:
+        """The committed digests are those of the goldens the recipes and the sessions name, each once, and no other; what this machine has is what they say."""
+        import oracle_goldens
+        import oracle_rows
+        named, sets = {}, {game: oracle_goldens.own_set(game, "soak") for game in ("spyro-2", "spyro-3")}
+        for kind, name in oracle_rows.listed():
+            game, _, row = name.partition("/")
+            if kind == "recipe":
+                recipe = f"games/{game}/oracle{'' if row == 'demo' else '-' + row}.conf"
+                said = subprocess.run(["bash", "-c", 'source "$1" && echo "$GOLDEN"', "x", recipe], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+                named[oracle_goldens.pin_name(game, said)] = ROOT / said
+            elif kind == "session":
+                named[name] = sets[game] / row / f"psxtrace-{row}.bin"
+        self.assertEqual(sorted(named), sorted(oracle_goldens.read_pins(oracle_goldens.PINS)))
+        here = [(name, path) for name, path in named.items() if Path(f"{path}.json").is_file()]
+        for name, path in here:
+            self.assertIsNone(oracle_goldens.pinned(name.partition("/")[0], path, oracle_goldens.PINS))
+        self.assertTrue(oracle_goldens.PINS.read_text().startswith(oracle_goldens.HEAD))
+        print(f"goldens here, each as its line says: {len(here)}")
 
     def test_whole_golden_runs(self) -> None:
         """The unspoiled golden passes every check and openpete is started."""

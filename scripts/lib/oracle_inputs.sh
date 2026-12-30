@@ -84,7 +84,8 @@ op_oracle_outputs() {
 
 # op_golden_accepted GAME TRACE: whether the golden is the one that was
 # captured, by its manifest: every file, the anchor, the capture's options and
-# address lists, the disc and the BIOS. Reads the recipe's variables and what
+# address lists, the disc and the BIOS, and whether that manifest is the committed
+# one (PINS, baselines/oracle/goldens.sha256). Reads the recipe's variables and what
 # op_reference left (REFERENCE, REF_ID).
 op_golden_accepted() {
     local game="$1" trace="$2" lists=() bios dir f rc=0
@@ -98,7 +99,7 @@ op_golden_accepted() {
     if op_reference_lists "$game" "$dir" "${CAPTURE_ARGS[@]}"; then
         for f in "${REF_LISTS[@]}"; do lists+=(--list "$f"); done
         python3 tools/reference/golden_manifest.py verify "$trace" --reference "$REFERENCE" --id "$REF_ID" --game "$game" \
-            --records "$FRAMES" --anchor-pc "$ANCHOR_PC" "${lists[@]}" "${bios[@]}" --disc "$DISC" -- "${CAPTURE_ARGS[@]}" || rc=1
+            --records "$FRAMES" --anchor-pc "$ANCHOR_PC" --pins "${PINS:-baselines/oracle/goldens.sha256}" "${lists[@]}" "${bios[@]}" --disc "$DISC" -- "${CAPTURE_ARGS[@]}" || rc=1
     else
         rc=1
     fi
@@ -110,7 +111,7 @@ op_golden_accepted() {
 # accepted. Returns 64 when it is not there, 2 when it is not the one that was
 # captured, or not with this checkout; stderr says which.
 op_recipe_golden() (
-    GOLDEN="" DISC="" FRAMES="" ANCHOR_PC="" REFERENCE="" CAPTURE_ARGS=()
+    GOLDEN="" PINS="" DISC="" FRAMES="" ANCHOR_PC="" REFERENCE="" CAPTURE_ARGS=()
     # shellcheck disable=SC1090
     source "$2" >/dev/null || exit 2
     # shellcheck source=scripts/lib/reference.sh

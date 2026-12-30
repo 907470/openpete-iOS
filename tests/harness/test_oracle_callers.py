@@ -480,6 +480,7 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
             held = json.loads(whole)
             del held["files"][path.name]
             manifest.write_text(json.dumps(held))
+            self.pin()
             code, printed, _ = self.run_gate(self.healthy())
             self.assertEqual((code, says in printed), (2, True), printed)
             path.write_text(text)
@@ -683,6 +684,7 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
                 continue
             # A manifest that names the option and not the file it makes.
             kept.write_text(json.dumps({**whole, "capture_args": [*whole["capture_args"], flag, "1"]}))
+            self.pin()
             code, printed, _ = self.run_gate(self.healthy(), more=f"CAPTURE_ARGS+=({flag} 1)\n")
             self.assertEqual((code, f"are missing: {self.golden}.{side}" in printed), (2, True), f"{flag}: {printed}")
             # Nobody is told to delete a recording.

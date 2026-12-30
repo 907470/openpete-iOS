@@ -25,7 +25,7 @@ wrong() { printf '[psx-oracle] %s\n[psx-oracle] verdict: FAIL (not judged)\n' "$
 # shellcheck source=scripts/lib/oracle_inputs.sh
 source scripts/lib/oracle_inputs.sh
 _game="$1" _program="$2" _golden="$3" _code="$4" _log="$5"
-FRAMES="" ANCHOR_PC="" MODE_RT_CLEARED_MIN="" READS_RT_CLEAR_MAX="" CONSTANT_REGIONS_REASON="" REFERENCE="" REFERENCE_CLOCK="" CARD1_FIXTURE="" MOVIE="" REPLAY="" CAPTURE_ARGS=()
+FRAMES="" ANCHOR_PC="" MODE_RT_CLEARED_MIN="" READS_RT_CLEAR_MAX="" CONSTANT_REGIONS_REASON="" REFERENCE="" REFERENCE_CLOCK="" CARD1_FIXTURE="" MOVIE="" REPLAY="" PINS="" CAPTURE_ARGS=()
 declare -A CONSTANT_REGION_REASON=()
 [[ -f "games/$_game/oracle.conf" ]] || wrong "no recipe: games/$_game/oracle.conf"
 # shellcheck disable=SC1090

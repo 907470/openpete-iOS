@@ -135,7 +135,9 @@ sidecar with another id. `<golden>.json` holds what the id does not cover:
 the anchor, the capture's options, the machine's configuration and the
 SHA-256 of every file, the BIOS, the disc's data, an imported card, a movie
 and, for `--vblpos`, the two address lists of `tools/psxtrace_selfentry.py`. The gate refuses a golden
-that differs from it.
+that differs from it. Which manifest a golden has, `baselines/oracle/goldens.sha256` says, one line
+a golden: another recording under the same name is refused until its line is in the change that
+needed it. `scripts/capture_golden.sh` writes the line of a golden captured where its recipe looks.
 
 `tools/reference/build.sh` refuses a checkout that is not exactly the pinned
 commit with the patch, before the first compile and after the last. The
