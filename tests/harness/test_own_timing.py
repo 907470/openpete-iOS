@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import own_timing  # noqa: E402
 
 ROWS = 2500
-ENDED = "log: said 0 error(s) and 1 warning(s)\nopenpete-exit: reason=frame-limit frames=2500 key=2508 key_kind=vbl ms=1 code=0\n"
+ENDED = "audio: feed: pushed=9 held=0 overflow=0 consumed=8 periods=1\nlog: said 0 error(s) and 1 warning(s)\nopenpete-exit: reason=frame-limit frames=2500 key=2508 key_kind=vbl ms=1 code=0\n"
 
 
 class Digests(unittest.TestCase):

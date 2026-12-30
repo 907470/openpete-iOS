@@ -16,7 +16,9 @@
 #              where openpete's own timing runs, which the oracle's rows replace.
 #
 # A connected pad never reaches the game (--input-lock 1): it stores where a stick
-# rests, and that differs from pad to pad.
+# rests, and that differs from pad to pad. The sound is on, as a player has it, and goes to
+# a device that takes the samples and keeps none; a run whose device took none is red. A
+# Windows exe runs without sound, which its verdict names.
 #
 # The oracle holds a program to the reference console with the console's
 # clock put in place of its own (tests/harness/check_psx_oracle.sh). This run
@@ -26,7 +28,7 @@
 #
 # Instrument: --gameplay-hash-log, one row a wait for the VBLANK, with its count and a hash
 # of each region of the oracle's manifest, to the VBLANK of the last record of
-# the oracle's recording of the same demo. It does not see the sound, the GTE's commands
+# the oracle's recording of the same demo. It does not see what the sound is, the GTE's commands
 # or the order in which the disc is read.
 #
 # Pass: both programs end by themselves with code 0, both files hold the
@@ -58,8 +60,6 @@ wrong() { echo "[own-timing] verdict=FAIL: $1" >&2; exit 2; }
 # shellcheck source=scripts/lib/oracle_inputs.sh
 source scripts/lib/oracle_inputs.sh
 export OPENPETE_VIBRATION=0
-# No sound device: one that this machine cannot open is an error in the run's log.
-export ALSOFT_DRIVERS=null
 # The player's memory cards are never opened: runs boot on scratch cards.
 source scripts/lib/scratch_cards.sh
 # shellcheck source=scripts/lib/mem_claim.sh
@@ -86,6 +86,7 @@ op_oracle_environment
 op_oracle_flags "${FLAGS[@]}"
 (( ! ${#ALLOWED[@]} )) || wrong "a knob is allowed here: ${ALLOWED[*]}"
 [[ -z "$MODULE" ]] || WITH+=("module $MODULE")
+[[ "$OWN_PROGRAM" != *.exe ]] || WITH+=("no sound")
 (( ! ${#WITH[@]} )) || echo "[own-timing] with: ${WITH[*]}"
 [[ "$DEMO_VBLS" =~ ^[1-9][0-9]*$ ]] || { echo "[own-timing] the recipe of $GAME has no DEMO_VBLS" >&2; exit 2; }
 DISC="${OPENPETE_DISC:-$DISC}"
@@ -118,7 +119,13 @@ play() {
     [[ "$name" != program ]] || flags=("${FLAGS[@]}")
     [[ "$name" != program || -z "$MODULE" ]] || module="$(realpath "$MODULE")"
     rm -f "${csv:?}" "${OUT:?}/$name.log"
+    # Never this machine's device: one that cannot be opened is an error in the run's log.
+    local mute=0
+    printf '[wave]\nfile = /dev/null\n' > "$OUT/alsoft.conf"
+    export ALSOFT_DRIVERS=wave ALSOFT_CONF="$OUT/alsoft.conf"
     if [[ "$program" == *.exe ]]; then
+        export ALSOFT_DRIVERS=null
+        mute=1
         disc="$(wslpath -w "$(realpath "$disc")")"
         csv="$(wslpath -w "$OUT")\\$name.csv"
         [[ -z "$module" ]] || module="$(wslpath -w "$module")"
@@ -127,7 +134,7 @@ play() {
     # Through WSL no OPENPETE_ variable reaches a Windows program by itself.
     # The helper adds the card and scratch folders, translated.
     wslenv_forward OPENPETE_VIBRATION=0 ${3:+"$3"}
-    op_mem_run env "${WSLENV_ARGS[@]}" "$program" --headless --no-config --mute 1 --input-lock 1 --vibration 0 --disc "$disc" \
+    op_mem_run env "${WSLENV_ARGS[@]}" "$program" --headless --no-config --mute $mute --input-lock 1 --vibration 0 --disc "$disc" \
         "${RUN_ARGS[@]}" --frame-limit "$((DEMO_VBLS + 1))" --gameplay-hash-log "$csv" "${flags[@]}" >"$OUT/$name.log" 2>&1 </dev/null || rc=$?
     echo "$rc" > "$OUT/$name.code"
     (( rc == 0 )) || { echo "[own-timing] $GAME: $program ended with code $rc" >&2; tail -5 "$OUT/$name.log" >&2; }

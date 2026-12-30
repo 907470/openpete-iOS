@@ -45,12 +45,13 @@ SOUND = "tools/reference/sidecar_check.py"
 MANIFEST = "tools/reference/golden_manifest.py"
 CAPTURE = "scripts/capture_golden.sh"
 RUNNER = "tools/run_to_its_end.py"
-TESTS = ("test_oracle_verdict.py", "test_golden_identity.py", "test_soak_row.py", "test_own_timing.py", "test_oracle_rows.py", "test_oracle_callers.py")
+TESTS = ("test_oracle_verdict.py", "test_golden_identity.py", "test_soak_row.py", "test_own_timing.py", "test_oracle_rows.py", "test_live_pad.py", "test_oracle_callers.py")
 ROWS, SOAK, SOAK_ROW = "tools/oracle_rows.py", "tests/harness/soak_oracle.sh", "scripts/soak_oracle_row.py"
 CARDS, SCENES = "tests/harness/check_card_boot.sh", "tests/harness/check_cutscene_audio.sh"
 TIMING, TIMES, ALL = "scripts/check_own_timing.sh", "tools/own_timing.py", "scripts/check_psx_oracle_all.sh"
 HEAD, HOLD, LOOP = "tests/harness/check_cd_head.sh", "tests/harness/check_vbl_hold.sh", "tests/harness/check_loop_trace.sh"
 PACKAGE = "scripts/check_dist_first_boot.sh"
+PAD, LEGS = "tests/harness/live_pad.py", "tests/harness/check_rebind.sh"
 
 # (name, file, text, replacement)
 BY_HAND = [
@@ -147,6 +148,12 @@ BY_HAND = [
     ("the package's module is whichever ran", PLAIN, '[[ -z "$_module" ]] || MODULE="$(sha256sum < "$_module" | cut -c1-64)"', 'MODULE="$MODULE_RAN"'),
     ("the package's module need not be named", PLAIN, '[[ "$MODULE" != - ]] || wrong "no module lies', 'MODULE="$MODULE_RAN"; true || wrong "no module lies'),
     ("a package that was not run outweighs one that failed", PACKAGE, "64) (( worst )) || worst=64 ;;", "64) worst=64 ;;"),
+    ("a pad the game reset passes", PAD, "if any(map(int, staged.groups()[1:])):", "if int(staged[2]) or int(staged[4]):"),
+    ("a pad held back passes", PAD, "if any(map(int, staged.groups()[1:])):", "if int(staged[2]) or int(staged[3]):"),
+    ("the pad's buffer is compared to the stream's middle", PAD, "int(staged[1]) < start + len(want)", "int(staged[1]) < len(want)"),
+    ("a stick skips a byte", PAD, "for first, last, _ in runs()), 32767]", "for first, last, byte in runs() if byte != 77), 32767]"),
+    ("a list of legs set apart by a tab plays none", LEGS, 'LEGS=" ${LEGS[*]} "', 'LEGS=" ${REBIND_LEGS:-$ALL_LEGS} "'),
+    ("no leg at all passes", LEGS, '(( judged )) ||', "true ||"),
     ("the gate's file may leave a check out", ROWS, 'whole = said.get("owed") and said.get("owed") == said.get("ran")', "whole = True"),
     ("the gate's findings are not looked at", ROWS, "if verdict == want and whole and not texts:", "if verdict == want and whole:"),
     ("a short run passes for a whole one", ROWS, "if verdict == want and whole", 'if verdict in (want, "TRUNCATED") and whole'),
@@ -174,7 +181,10 @@ BY_HAND = [
     ("own timing against a program ends green", TIMING, 'PY\npython3 tools/oracle_rows.py close "$ORACLE_RUN"', 'PY\npython3 tools/oracle_rows.py close "$ORACLE_RUN" || true'),
     ("own timing drops the program's code", TIMING, 'echo "$rc" > "$OUT/$name.code"', 'echo 0 > "$OUT/$name.code"'),
     ("own timing clears a folder that holds the reference", TIMING, '    [[ -z "$(ls -A "$OUT")" ]] ||', "    true ||"),
-    ("own timing opens the sound device", TIMING, "export ALSOFT_DRIVERS=null\n", ""),
+    ("own timing opens the machine's sound device", TIMING, "export ALSOFT_DRIVERS=wave ALSOFT_CONF", "export ALSOFT_CONF"),
+    ("a Windows program opens the sound device", TIMING, "        export ALSOFT_DRIVERS=null\n", ""),
+    ("own timing plays without sound", TIMING, "    local mute=0\n", "    local mute=1\n"),
+    ("own timing's sound may reach no device", TIMES, 'None if "no sound" in given else', "None if True else"),
     ("own timing's red run leaves nothing", TIMING, "if (( rc == 2 )); then", "if false; then"),
     ("own timing holds no build", TIMING, 'op_build_read_lock "$OWN_PROGRAM" own-timing || exit 75', "true"),
     ("own timing takes any variable", TIMING, "op_oracle_environment\n", "", ),

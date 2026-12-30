@@ -122,6 +122,11 @@ def ended(log, code):
     return None if said == ["0"] else f"the program says it wrote {' and '.join(said) or 'nothing about its'} error(s)"
 
 
+def silent(log):
+    """Return what is wrong when no sound device took a sample of the run whose log is at LOG, or None."""
+    return None if re.search(r"audio: feed: pushed=[1-9]\d* .* consumed=[1-9]", Path(log).read_text(errors="replace")) else "no sound device took a sample of the run"
+
+
 def unfit(path, least):
     """Return why the run at PATH is no whole demo, or None: it reaches VBLANK LEAST, and no block holds one state throughout."""
     with open(path, encoding="ascii", newline="") as f:
@@ -147,7 +152,8 @@ def judge(folder, path, least, given):
     try:
         said |= {name: digest_of(folder / f"program.{name}") for name in ("csv", "log")}
         run = read_run(folder / "program.csv")
-        found = [why for why in (ended(folder / "program.log", int((folder / "program.code").read_text())), unfit(folder / "program.csv", least)) if why]
+        found = [why for why in (ended(folder / "program.log", int((folder / "program.code").read_text())), unfit(folder / "program.csv", least),
+                                 None if "no sound" in given else silent(folder / "program.log")) if why]
         other = differences(read_file(path), run)
     except (OSError, ValueError, Unreadable) as e:
         found.append(str(e))

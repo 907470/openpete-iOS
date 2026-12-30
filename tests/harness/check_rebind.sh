@@ -15,8 +15,8 @@
 # press buttons through the capture. A script time is a pump iteration, which headless
 # is one VBL, so record N-1 is the VBL of script line N.
 #
-#   pad       the default bindings under a stream that uses every button,
-#             trigger and stick value (tests/harness/live_pad.py;
+#   pad       the default bindings under a stream that uses every button
+#             and trigger and moves each stick axis to every byte it has (tests/harness/live_pad.py;
 #             OPENPETE_PAD_STREAM). Pass: each VBLANK of it holds the bytes
 #             the DualShock's buttons and the measured stick table give, and
 #             the game's own pad buffer held them.
@@ -94,8 +94,8 @@ OUT="${REBIND_OUT:-${TMPDIR:-/tmp}/openpete-check-rebind}"
 mkdir -p "$OUT"
 MARKER='# >>> openpete managed settings - written by the in-game menus <<<'
 ALL_LEGS=" pad capture key swap restore refuse hold cancel fail replay record control "
-LEGS=" ${REBIND_LEGS:-$ALL_LEGS} "
-[[ "$LEGS" == *[![:space:]]* ]] || { echo "[rebind] REBIND_LEGS names no leg"; exit 1; }
+read -r -d '' -a LEGS <<< "${REBIND_LEGS:-$ALL_LEGS}" || true
+LEGS=" ${LEGS[*]} "
 for leg in $LEGS; do [[ "$ALL_LEGS" == *" $leg "* ]] || { echo "[rebind] no leg $leg"; exit 1; }; done
 want() { [[ "$LEGS" == *" $1 "* ]]; }
 
@@ -103,9 +103,10 @@ HAND='# hand-written settings, kept byte for byte by every save
 fov = 0
 '
 
-fails=0
+fails=0 judged=0
 verdict() { # verdict LEG PASS|FAIL|VACUOUS detail...
     local leg="$1" res="$2"; shift 2
+    judged=$((judged + 1))
     printf '[rebind] %-12s %s  %s\n' "$leg" "$res" "$*"
     case "$res" in PASS) ;; VACUOUS) [[ "$fails" == 0 ]] && fails=-1 ;; *) fails=1 ;; esac
 }
@@ -493,6 +494,7 @@ if want control; then
 fi
 
 echo "[rebind] outputs in $OUT"
+(( judged )) || { echo "[rebind] FAIL: no leg ran"; exit 1; }
 case "$fails" in
     0)  echo "[rebind] PASS"; exit 0 ;;
     -1) echo "[rebind] VACUOUS"; exit 2 ;;

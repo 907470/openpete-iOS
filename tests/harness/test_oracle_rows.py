@@ -21,6 +21,7 @@ import oracle_rows as rows  # noqa: E402
 import own_timing  # noqa: E402
 
 GATE = "tests/harness/check_psx_oracle.sh"
+SOUND = "audio: feed: pushed=9 held=0 overflow=0 consumed=8 periods=1\n"
 # What an instrument says -> what the run returns; None is an instrument that says nothing.
 ENDS = {"PASS": 0, "FAIL": 2, "VACUOUS": 3, "SKIP": 64, None: 2}
 
@@ -384,7 +385,7 @@ class Wrappers(unittest.TestCase):
         self.program.unlink()
         self.assertEqual(self.run_it(*check, "--row=ending")[0], 64)
 
-    def own_timing(self, code=0, log="", env=None, args=("stored",), demo=None, options=(), more=(), run=None):
+    def own_timing(self, code=0, log="", env=None, args=("stored",), demo=None, options=(), more=(), run=None, sound=True):
         """Run check_own_timing.sh on a made-up demo of 30 rows whose program ends with CODE and prints LOG."""
         game = self.tree / "games/spyro-2"
         (game / "manifest").mkdir(exist_ok=True)
@@ -394,20 +395,26 @@ class Wrappers(unittest.TestCase):
         stored = game / "manifest/own-timing.txt"
         stored.write_text("".join(f"{name} {value}\n" for name, value in own_timing.read_run(self.tree / "whole.csv").items()))
         (self.tree / "demo.csv").write_text(demo or whole)
-        (self.tree / "demo.log").write_text(log or "log: said 0 error(s) and 1 warning(s)\nopenpete-exit: reason=frame-limit frames=30 key=31 key_kind=vbl ms=1 code=0\n")
+        (self.tree / "demo.log").write_text(SOUND + (log or "log: said 0 error(s) and 1 warning(s)\nopenpete-exit: reason=frame-limit frames=30 key=31 key_kind=vbl ms=1 code=0\n") if sound else log)
         program(self.program, f'env | grep ^ALSOFT_ > sound\necho "$*" > given\nwhile [ $# -gt 0 ]; do [ "$1" != --gameplay-hash-log ] || cp demo.csv "$2"; shift; done\ncat demo.log\nexit {code}\n')
         return self.run_it("scripts/check_own_timing.sh", *options, run or self.program, *args, "spyro-2", *more, env=env)
 
     def test_own_timing(self):
         """check_own_timing.sh: green for the stored run alone, played to its end by a program that ended well and logged no error."""
         self.assertEqual(self.own_timing()[0], 0)
-        self.assertEqual((self.tree / "sound").read_text(), "ALSOFT_DRIVERS=null\n")
+        # The sound is on and goes to a device that keeps nothing; a run whose device took none is red.
+        given, sound = (self.tree / "given").read_text(), (self.tree / "sound").read_text()
+        self.assertEqual(("--mute 0" in given, "ALSOFT_DRIVERS=wave" in sound, "/alsoft.conf" in sound), (True,) * 3, given + sound)
         self.assertEqual(list((self.tree / "tmp").glob("own-timing.*")), [])
         off = (self.tree / "whole.csv").read_text().replace("\n17,17,11,11\n", "\n17,17,11,12\n")
         code, printed = self.own_timing(demo=off)
         self.assertEqual((code, "from rows 1 30 on" in printed, "1 regions differ: g_Pad" in printed), (2, True, True), printed)
         left = [str(p) for p in (self.tree / "tmp").glob("own-timing.*/program.log")]
         self.assertEqual([p.rpartition("/")[0] in printed for p in left], [True], printed)
+        healthy = "log: said 0 error(s) and 1 warning(s)\nopenpete-exit: reason=frame-limit frames=30 key=31 key_kind=vbl ms=1 code=0\n"
+        for none in ("", "audio: feed: no frame pushed or consumed (device none)\n", SOUND.replace("consumed=8", "consumed=0")):
+            code, printed = self.own_timing(log=none + healthy, sound=False)
+            self.assertEqual((code, "no sound device took a sample" in printed), (2, True), printed)
         ended = "openpete-exit: reason=frame-limit frames=30 key=31 key_kind=vbl ms=1 code=0\n"
         for how in ({"code": 3}, {"log": ended}, {"log": "log: said 2 error(s) and 0 warning(s)\n" + ended}, {"log": "log: said 0 error(s) and 0 warning(s)\n"},
                     {"env": {"OPENPETE_PSXTRACE_CLOCK_REPLAY": "1"}}, {"env": {"OPENPETE_LOG": "x"}},
@@ -454,7 +461,7 @@ class Wrappers(unittest.TestCase):
         program(exe, 'echo "$*" > given\nenv | grep -E "^(ALSOFT_|WSLENV=)" > sound\nexit 1\n')
         self.own_timing(options=("--module", "spyro2.so"), env=path, run=exe)
         given, sound = (self.tree / "given").read_text(), (self.tree / "sound").read_text()
-        self.assertEqual((f"--recomp-module W:{module}" in given, "--disc W:" in given, "ALSOFT_DRIVERS=null" in sound, "ALSOFT_DRIVERS/w" in sound), (True,) * 4, given + sound)
+        self.assertEqual((f"--recomp-module W:{module}" in given, "--disc W:" in given, "--mute 1" in given, "ALSOFT_DRIVERS=null" in sound, "ALSOFT_DRIVERS/w" in sound), (True,) * 5, given + sound)
         self.assertEqual(self.own_timing(options=("--module", "none.so"))[0], 64)
         for wrong in (("--module",), ("--modul", "spyro2.so")):
             self.assertEqual(self.own_timing(options=wrong)[0], 2, wrong)
