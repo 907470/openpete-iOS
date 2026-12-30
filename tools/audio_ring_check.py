@@ -202,7 +202,7 @@ def correlate(mono, exp, pos, margin=2048):
 
 
 class Ref:
-    """A reference capture (scripts/capture_reference_trace.sh with
+    """A reference capture (scripts/capture_golden.sh by a recipe with
     the spuwrite .spuq kind, the watched stream word and --spu-dump)."""
 
     def __init__(self, trace):

@@ -390,14 +390,6 @@ echo other > {card}; rm -f {movie}
                     self.manifest()
             path.unlink()
 
-    def test_names(self) -> None:
-        """A golden is named by its game, its reference's folder and its session, wherever the session's folder lies."""
-        import oracle_goldens
-        for path, name in (("g/spyro-1/demo.bin", "spyro-1/demo"), ("g/spyro-1/ares/demo.bin", "spyro-1/ares/demo"),
-                           ("g/spyro-1/ares/0123abcd/demo.bin", "spyro-1/ares/demo"), ("g/spyro-1/ares/scratch/demo.bin", "spyro-1/demo"), ("scratch/demo.bin", "spyro-1/demo"),
-                           ("g/spyro-1/soak/a-s0/trace.bin", "spyro-1/soak/a-s0"), ("/mirror/spyro-1/a-s0/trace.bin", "spyro-1/soak/a-s0")):
-            self.assertEqual(oracle_goldens.name_of("spyro-1", path), name)
-
     def test_own_set(self) -> None:
         """The recipes name the set of this checkout's recorder, by its id, as the tests that read one do."""
         import oracle_goldens
@@ -407,34 +399,9 @@ echo other > {card}; rm -f {movie}
             self.assertEqual(ROOT / named, oracle_goldens.own_set(game, "psxtrace-demo-20k.bin"))
             self.assertRegex(named, "/ares/[0-9a-f]{8}/")
 
-    def test_pins(self) -> None:
-        """A golden no script captures again is held to its pinned digest: every file, the card, and that a pin is there."""
+    def test_a_discs_digest(self) -> None:
+        """A disc's digest covers its tracks, also under a cue that names them otherwise."""
         import oracle_goldens
-        card = self.dir / "card"
-        card.write_bytes(b"card")
-
-        def run(verb: str, *extra: str) -> int:
-            """Run a command of oracle_goldens.py on the golden and return its exit code."""
-            with unittest.mock.patch.object(sys, "argv", ["x", verb, "spyro-1", str(self.golden), *extra]):
-                return oracle_goldens.main()
-
-        with unittest.mock.patch.object(oracle_goldens, "PINS", self.dir / "pins"):
-            self.assertEqual(run("check", f"card={card}"), 2)
-            self.assertEqual((run("pin", f"card={card}"), run("check", f"card={card}"), run("check")), (0, 0, 2))
-            card.write_bytes(b"other")
-            self.assertEqual((run("check", f"card={card}"), run("pin", f"card={card}")), (2, 2))
-            card.write_bytes(b"card")
-            self.side("srand", "psxtrace-srand 1 build=%s\n0 0 5 0x1f\n# calls=1 records=40\n" % self.id)
-            self.assertEqual(run("check", f"card={card}"), 2)
-
-    def test_what_a_pin_covers(self) -> None:
-        """A pin covers every kind of sidecar, a disc's digest its tracks, and no unsound golden is pinned."""
-        import oracle_goldens
-        import sidecar_check
-        for kind in sorted({k.split()[0] for k in sidecar_check.FORMS} | {"cdctl", "card1.mcd"}):
-            was = oracle_goldens.digest(self.golden, [])
-            self.side(kind, Path(f"{self.golden}.{kind}").read_text() + "x" if Path(f"{self.golden}.{kind}").exists() else "x")
-            self.assertNotEqual(oracle_goldens.digest(self.golden, []), was, kind)
         was = oracle_goldens.disc_digest(self.disc)
         (self.dir / "disc.bin").write_bytes(b"other")
         self.assertNotEqual(oracle_goldens.disc_digest(self.disc), was)
@@ -443,28 +410,6 @@ echo other > {card}; rm -f {movie}
         was = oracle_goldens.disc_digest(self.disc)
         (self.dir / "disc.bin").write_bytes(b"a third")
         self.assertNotEqual(oracle_goldens.disc_digest(self.disc), was)
-        with unittest.mock.patch.object(oracle_goldens, "PINS", self.dir / "pins"), \
-                unittest.mock.patch.object(sys, "argv", ["x", "pin", "spyro-1", str(self.golden)]):
-            self.assertEqual(oracle_goldens.main(), 2)
-            self.assertFalse((self.dir / "pins").exists())
-
-    def test_a_session_is_pinned_whole(self) -> None:
-        """A session's pin covers its folder: the recipe and the movie's flags too, but no log of a run."""
-        import oracle_goldens
-        folder = self.dir / "spyro-1/soak/a-s0"
-        folder.mkdir(parents=True)
-        for name in ("trace.bin", "trace.bin.gte", "recipe.conf", "rec.bk2.args", "rec.log"):
-            (folder / name).write_text(name)
-        def digest() -> str:
-            """Return the session's digest."""
-            return oracle_goldens.digest(folder / "trace.bin", [])
-        was = digest()
-        (folder / "rec.log").write_text("another")
-        self.assertEqual(digest(), was)
-        for name in ("recipe.conf", "rec.bk2.args", "trace.bin.gte"):
-            (folder / name).write_text("another")
-            self.assertNotEqual(digest(), was, name)
-            (folder / name).write_text(name)
 
     def test_unsound_trace_is_not_accepted(self) -> None:
         """No manifest is written over a trace with a record twice, or .gte rows that are not one per record."""
@@ -531,18 +476,6 @@ echo other > {card}; rm -f {movie}
         self.assertIn(f"this recipe's set lies in {archive}. It belongs in {self.dir.resolve()}: move what is there into a folder of its own first", run)
         self.assertIn("copy over no file and delete none", run)
         self.assertNotIn("capture one", run)
-
-    def test_earlier_recording_under_a_capturable_recipe(self) -> None:
-        """A recording of the earlier reference named for a recipe of this one is a wrong path: no set is offered for it."""
-        self.archived()
-        earlier = self.dir / "other.bin"
-        earlier.write_bytes(trace((ROOT / "tests/harness/reference-head.txt").read_text().strip()))
-        run = self.gate(path=earlier)
-        self.assertEqual(run.returncode, 2, run.stdout)
-        self.assertIn(f"the path is wrong: {earlier} is a recording of the earlier reference", run.stdout)
-        self.assertIn(f"this recipe's golden is {self.golden}", run.stdout)
-        for never in ("lies in", "copy the set", "capture one", "STUB RAN"):
-            self.assertNotIn(never, run.stdout)
 
     def test_missing_golden_the_archive_holds(self) -> None:
         """A missing golden is refused with the place of its set when the archive has it."""
@@ -670,13 +603,9 @@ echo other > {card}; rm -f {movie}
         self.refused("disc: the golden has")
 
     def test_unknown_reference(self) -> None:
-        """A recipe naming a reference the table does not hold is refused."""
-        self.refused("names no reference 'nobody'", reference="nobody")
-
-    def test_frozen_reference_is_not_captured(self) -> None:
-        """A missing golden of a frozen reference is reported, not captured."""
-        self.golden.unlink()
-        self.refused("cannot be captured any more", 64, reference="earlier")
+        """A recipe that names a reference this checkout does not build, or none, is refused."""
+        self.refused("builds no reference 'nobody'", reference="nobody")
+        self.refused("builds no reference ''", reference="")
 
 
 if __name__ == "__main__":

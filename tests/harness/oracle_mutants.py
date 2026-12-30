@@ -37,7 +37,6 @@ import oracle_verdict  # noqa: E402
 
 JUDGE = "tools/oracle_verdict.py"
 LISTS = "tools/oracle_tolerated.py"
-PINS = "tools/oracle_goldens.py"
 GATE = "tests/harness/check_psx_oracle.sh"
 REPLAY = "tools/oracle_replay.py"
 INPUTS = "scripts/lib/oracle_inputs.sh"
@@ -249,8 +248,6 @@ BY_HAND = [
     ("a short run owes nothing", LISTS, "if records is None or settled(cls, r, records)]", "if records is None]"),
     ("unnamed causes pass", LISTS, "if c == UNNAMED or not", "if not"),
     ("unknown causes may rise", LISTS, "if count > limits.get(name, 0) and not more:", "if False:"),
-    ("golden pins not compared", PINS, "        if pins.get(name) != found:", "        if name not in pins:"),
-    ("golden without a pin passes", PINS, "        if pins.get(name) != found:", "        if name in pins and pins[name] != found:"),
     ("an unsound capture is accepted", "tools/reference/golden_manifest.py", "        if unsound:", "        if False:"),
     ("a tick of 0 is accepted", SOUND, "or when < tick:", "or when < min(tick, 0):"),
     ("a gap in the numbers is accepted", SOUND, "        if gapless and number != len(seen):", "        if False:"),
@@ -296,19 +293,17 @@ BY_HAND = [
     ("the package owes no clock replay", PLAIN, '[[ "$REFERENCE_CLOCK" != 1 ]] ||', 'true ||'),
     ("the package owes filled sectors", PLAIN, "sector_filled=-", "sector_filled=walked"),
     ("soak loses a signal", "tests/harness/soak_oracle.sh", "        case $rc in 0|1|2|3|64) ;; *) rc=1 ;; esac\n", ""),
-    ("livepad runs on", "tests/harness/check_livepad.sh", '[[ "$REF_CAPTURE" == yes ]] || {', "true || {"),
     ("octal limits pass", GATE, "^(0|[1-9][0-9]{0,8})$", "^[0-9]+$"),
     ("control characters pass", GATE, '    [[ "$_a" != *[[:cntrl:]]* ]] ||', "    true ||"),
     ("a short golden passes", GATE, 'if [[ "$TRACE_RECORDS" != "$RECORDS" ]]; then', "if false; then"),
     ("a golden without its GTE sidecar passes", GATE, 'if [[ ! -f "$TRACE.gte" ]]; then', "if false; then"),
-    ("frozen goldens are not checked", INPUTS, '    if [[ "$REF_CAPTURE" != yes ]]; then', '    if [[ "$REF_CAPTURE" != yes ]]; then return 0; fi\n    if false; then'),
     ("an archived set counts unread", GATE, '2>&1)" && return 0\n', '2>&1)" || true; return 0\n'),
-    ("the earlier recording is offered a set", GATE, 'if [[ "$REF_CAPTURE" == yes && "$GOLDEN_BUILD" == ', 'if [[ "$REF_CAPTURE" == none && "$GOLDEN_BUILD" == '),
     ("a connected pad reaches the run on its own timing", "scripts/check_own_timing.sh", "--input-lock 1 --vibration", "--vibration"),
     ("a connected pad reaches the package's run", "scripts/check_dist_first_boot.sh", "--headless --input-lock 1 ", "--headless "),
     ("the scratch card is as read-only as its fixture", GATE, '    chmod u+w "$CARD_DIR/card1.mcr"', '    true'),
     ("runahead is held to the plain row's numbers", GATE, '[[ "$_runahead" == 0 ]] || _replay+=', '[[ "$_runahead" == 0 ]] || true || _replay+='),
-    ("a copy's numbers go by its folder", GATE, 'if [[ "$REFERENCE" != earlier ]]; then\n    _replay=', 'if false; then\n    _replay='),
+    ("a copy's numbers go by its folder", GATE, 'replay.txt}:$REFERENCE/$(basename "$TRACE" .bin)', 'replay.txt}:$(basename "$(dirname "$TRACE")")/$(basename "$TRACE" .bin)'),
+    ("a recipe may name any reference", "scripts/lib/reference.sh", '[[ "$1" == ares ]] ||', 'true ||'),
     ("a capture replaces sidecars", CAPTURE, '[[ -z "$(compgen -G "$OUT.*")" ]] ||', "true ||"),
     ("a capture mixes with another", CAPTURE, 'flock -n 7 ||', "true ||"),
     ("a capture reads the files themselves", CAPTURE, '    RUN_WITH[i + 1]="$COPY"\n', ""),

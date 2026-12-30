@@ -17,7 +17,7 @@
 # of another build fails the row, since the gate refuses it.
 #
 # Not judged, an open finding: how long a seek takes before the run. openpete's
-# time is a formula fitted to an earlier reference; ares differs from it in
+# time is a formula fitted to the earlier reference; ares differs from it in
 # both directions, on Spyro 3 openpete takes 397 to 440 ms where ares takes 272
 # to 382 (20,000 to 80,000 LBA), on Spyro 1 551 where ares takes 781 to 787
 # (80,000 to 160,000 LBA). Which is nearer to a console is not known

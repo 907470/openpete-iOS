@@ -51,7 +51,6 @@ CALLERS = {
     "tests/harness/check_subtick_ram_guard.sh": ({0}, "verdict=$rc"),
     "tests/harness/check_cd_head.sh": ({4}, "the replay ended with $rc, for any other"),
     "tests/harness/check_vbl_hold.sh": ({0, 2}, "0 for the dry leg, 2 for the held one"),
-    "tests/harness/check_livepad.sh": ({0, 2}, "its own report; the gate's verdict file names what else is wrong"),
     "scripts/container.sh": ({0}, "fail on any other"),
     "tests/harness/oracle_program_mutants.py": ({0, 2, 4}, "4 or 0 for the built program, 2 for each mutant"),
     "tests/harness/test_golden_identity.py": (set(), "a test of the gate"),
@@ -472,7 +471,7 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         self.manifest()
         manifest = Path(f"{self.golden}.json")
         whole = manifest.read_text()
-        self.assertEqual((code, "holds 40 records, expected 41" in printed), (2, True), printed)
+        self.assertEqual((code, "holds 40 records, the recipe " in printed), (2, True), printed)
         for side, says in (("gte", "has no .gte sidecar"), ("vsync", f"are missing: {self.golden}.vsync")):
             path = Path(f"{self.golden}.{side}")
             text = path.read_text()
@@ -483,16 +482,6 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
             code, printed, _ = self.run_gate(self.healthy())
             self.assertEqual((code, says in printed), (2, True), printed)
             path.write_text(text)
-
-    def test_frozen_golden_needs_its_pin(self):
-        """A golden of the reference no script runs any more is refused when it is not the pinned one."""
-        earlier = (ROOT / "tests/harness/reference-head.txt").read_text().split()[0]
-        self.golden.write_bytes(identity.trace(earlier))
-        for side in ("vsync", "gte"):
-            path = Path(f"{self.golden}.{side}")
-            path.write_text(path.read_text().replace(self.id, earlier))
-        code, printed, _ = self.run_gate(oracle_fake.healthy(golden=str(self.golden), build=earlier, module=str(self.module))[1], reference="earlier")
-        self.assertEqual((code, "is not the one that was captured" in printed), (2, True), printed)
 
     def test_evidence_is_the_runs_own(self):
         """What another run writes at the caller's path while this one runs is not judged: this one says nothing of a run."""
@@ -586,57 +575,21 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         (tree / f"games/{game}").mkdir(parents=True, exist_ok=True)
         return tree
 
-    def frozen(self):
-        """Make the golden one of the reference no script runs any more, pinned with a card and a movie; return
-        (tree, recipe lines, the files that are pinned)."""
-        self.id = (ROOT / "tests/harness/reference-head.txt").read_text().split()[0]
-        self.golden.write_bytes(identity.trace(self.id))
-        self.side("vsync", "psxtrace-vsync 3 build=%s\n0 0 0 5 6 100 200 1\n# calls=1 records=40\n" % self.id)
-        self.side("gte", "# psxtrace-gte 1 build=%s\n" % self.id + "".join("%d 0 0 0 0 1\n" % n for n in range(identity.RECORDS)))
-        for side, row in (("vblpos", "0 0 5 irq 0x1 - 0 0x1 0 1 100"), ("spuq", "0 0 5 setkey 0x1 0x2 100 1 1"), ("spureg", "0 0 5 0 kon 0x1 0x2 - 100")):
-            self.side(side, "psxtrace-%s 1 build=%s\n%s\n# rows=1 records=40\n" % (side, self.id, row))
-        card, movie = self.dir / "card.mcd", self.dir / "movie.bk2"
-        card.write_bytes(bytes(131072))
-        movie.write_bytes(b"movie")
-        Path(f"{movie}.args").write_text("--no-card2\n")
-        tree = self.tree("spyro-2")
-        subprocess.run([tree / "tools/oracle_goldens.py", "pin", "spyro-2", self.golden, f"card={card}", f"movie={movie}", f"movie-flags={movie}.args"], check=True)
-        return tree, f'CARD1_FIXTURE="{card}"\nMOVIE="{movie}"\n', [card, movie, Path(f"{movie}.args"), Path(f"{self.golden}.gte"), self.golden]
-
-    def test_frozen_golden(self):
-        """A pinned golden runs, and is refused once any file it is pinned with has changed."""
-        tree, more, files = self.frozen()
-        run = lambda **k: self.run_gate(self.healthy("card"), more=more, game="spyro-2", reference="earlier", cwd=tree, **k)  # noqa: E731
-        code, printed, _ = run()
-        self.assertEqual(code, 0, printed)
-        for path in files:
-            was = path.read_bytes()
-            path.write_bytes(was[:-1] + b"\1" if path == self.golden else was[:-1] + b"x")
-            code, printed, _ = run()
-            self.assertEqual((code, "its files are not the pinned ones" in printed), (2, True), f"{path}: {printed}")
-            path.write_bytes(was)
-
-    def test_record_count_escape(self):
-        """A record count of the caller's own is told, and the run is ALTERED."""
-        tree, more, _ = self.frozen()
-        code, printed, result = self.run_gate(self.healthy("card"), more=more + "FRAMES=41\n", game="spyro-2", reference="earlier", cwd=tree,
-                                              env={"OPENPETE_ORACLE_RECORDS": "40"})
-        self.assertEqual((code, result["allowed"]), (5, ["OPENPETE_ORACLE_RECORDS=40, the recipe says 41"]), printed)
-
     def test_which_list(self):
-        """A stock row takes the golden's list, a clock row the one ending in -clock or none, a golden of another reference its own."""
-        tree, more, _ = self.frozen()
-        lists = tree / "games/spyro-2/manifest/tolerated"
+        """A row takes the list named after its reference and golden, on the recorded clock as without it, and none where there is none."""
+        self.clock_sidecars()
+        tree = self.tree("spyro-1")
+        lists = tree / "games/spyro-1/manifest/tolerated"
         lists.mkdir(parents=True)
         def named(**k):
             """Return the list the gate says it holds the run to."""
-            return re.search(r"tolerated differences: (\S+)", self.run_gate(self.healthy("card"), game="spyro-2", cwd=tree, **k)[1])[1]
-        (lists / "golden.toml").write_text("")
+            return re.search(r"tolerated differences: (\S+)", self.run_gate(self.healthy(), cwd=tree, **k)[1])[1]
         clock = {"OPENPETE_ORACLE_CLOCK": "1"}
-        self.assertEqual(named(more=more, reference="earlier"), "games/spyro-2/manifest/tolerated/golden.toml")
-        self.assertEqual(named(more=more, reference="earlier", env=clock), "strict")
-        (lists / "golden-clock.toml").write_text("")
-        self.assertEqual(named(more=more, reference="earlier", env=clock), "games/spyro-2/manifest/tolerated/golden-clock.toml")
+        for there in ("golden.toml", "golden-clock.toml"):
+            (lists / there).write_text("")
+            self.assertEqual((named(), named(env=clock)), ("strict", "strict"), there)
+        (lists / "ares-golden.toml").write_text("")
+        self.assertEqual((named(), named(env=clock)), ("games/spyro-1/manifest/tolerated/ares-golden.toml",) * 2)
 
     def test_numbers_go_by_the_reference(self):
         """A golden of a reference this checkout builds is held to that reference's numbers wherever its file lies."""
@@ -671,18 +624,18 @@ print("0", flush=True); time.sleep(1); sys.exit(3)'"""
         """Each sidecar the recipe's options record must be there, and the clock row's three."""
         code, printed, _ = self.run_gate(self.healthy(), env={"OPENPETE_ORACLE_CLOCK": "1"})
         self.assertEqual((code, f"no {self.golden}.vblpos" in printed), (2, True), printed)
-        tree, more, _ = self.frozen()
         import sidecar_check
-        sides = sidecar_check.RECORDS
-        self.assertEqual(set(sides.values()), {k.split()[0] for k in sidecar_check.FORMS} - {"movie"})
-        for flag, side in sides.items():
-            if Path(f"{self.golden}.{side}").exists():
+        self.assertEqual(set(sidecar_check.RECORDS.values()), {k.split()[0] for k in sidecar_check.FORMS} - {"movie"})
+        kept, whole = Path(f"{self.golden}.json"), json.loads(Path(f"{self.golden}.json").read_text())
+        for flag, side in sidecar_check.RECORDS.items():
+            if Path(f"{self.golden}.{side}").exists() or flag == "--vblpos":   # the clock's is asked for above
                 continue
-            code, printed, _ = self.run_gate(self.healthy("card"), more=more + f"CAPTURE_ARGS=({flag} 1)\n", game="spyro-2", reference="earlier", cwd=tree)
+            # A manifest that names the option and not the file it makes.
+            kept.write_text(json.dumps({**whole, "capture_args": [*whole["capture_args"], flag, "1"]}))
+            code, printed, _ = self.run_gate(self.healthy(), more=f"CAPTURE_ARGS+=({flag} 1)\n")
             self.assertEqual((code, f"are missing: {self.golden}.{side}" in printed), (2, True), f"{flag}: {printed}")
-            # Nobody is told to delete the only record of a reference that cannot run.
+            # Nobody is told to delete a recording.
             self.assertIn("delete none", printed)
-            self.assertNotIn("captures it again", printed)
 
     def test_the_build_is_held(self):
         """The gate does not start on a program whose build directory a build holds."""
@@ -858,11 +811,6 @@ print("C:" + path.replace("/", chr(92)) if mode == "-w" else path[2:].replace(ch
         self.assertEqual((code, "gives no VBL_OFFSET" in printed), (2, True), printed)
         self.assertEqual(self.run_gate(self.healthy(reached=20), "--truncate", "9")[0], 2)
 
-    def test_livepad_skips(self):
-        """The live input check says that it cannot run, and why, as a skip."""
-        run = subprocess.run([ROOT / "tests/harness/check_livepad.sh", "--game", "spyro-2"], cwd=ROOT, text=True, capture_output=True)
-        self.assertEqual((run.returncode, "SKIP: the stream is played live on the reference 'earlier'" in run.stderr), (64, True), run.stderr)
-
     def test_list_of_differences(self):
         """A run with differences passes with its list and fails without one, or with one that is not there."""
         healthy = self.healthy()
@@ -968,7 +916,7 @@ class Callers(unittest.TestCase):
                 if kept:
                     self.assertIn("verdict: PASS", (Path(kept[1]) / "spyro-9.demo.log").read_text())
                 shutil.rmtree(logs)
-            for name in ("oracle-card.conf", "oracle-card-load.conf", "livepad-demo.conf"):
+            for name in ("oracle-card.conf", "oracle-card-load.conf"):
                 (tree / "games/spyro-9" / name).write_text("")
             gate.write_text(f"#!/bin/sh\necho \"$@\" >> {tree}/calls\necho '[psx-oracle] verdict: PASS'\nexit 0\n")
             run = subprocess.run([tree / "scripts/check_psx_oracle_all.sh", "--", "--no-lod"], text=True, capture_output=True)

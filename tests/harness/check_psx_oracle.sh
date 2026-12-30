@@ -27,11 +27,10 @@
 # not committed: when it is missing the script exits 64 and names the command
 # that captures it (scripts/capture_golden.sh, about 20 min for 20k records), or
 # 2 when another recorder's set lies where this checkout's belongs.
-# A recipe names the emulator its golden comes from (REFERENCE, a row of
-# tests/harness/references.tsv; without one, `earlier`): the golden and every
-# sidecar must carry that reference's id, a reference the table marks `never`
-# is not captured again, and a golden scripts/capture_golden.sh made must
-# match its manifest (tools/reference/golden_manifest.py). REFERENCE_CLOCK=1
+# A recipe names the emulator its golden comes from (REFERENCE=ares, the one this
+# checkout builds): the golden and every sidecar must carry its id, and the golden
+# must match the manifest scripts/capture_golden.sh wrote beside it
+# (tools/reference/golden_manifest.py). REFERENCE_CLOCK=1
 # in a recipe makes its row the clock row (OPENPETE_ORACLE_CLOCK below), and
 # LOAD_WINDOWS=1 beside it lets a region differ inside the golden's load windows.
 # --recipe PATH sources another recipe of the game in place of its
@@ -125,8 +124,6 @@
 #   OPENPETE_ORACLE_REQUIRE=1 an absent golden, binary, disc or display fails
 #                         the row instead of skipping it
 #   OPENPETE_ORACLE_RESULT=PATH writes the verdict there as JSON
-#   OPENPETE_ORACLE_RECORDS (default 20000) - the record count the golden
-#                         must carry and the run must consume for a PASS
 #   PSXTRACE_KEEP_GOING=1   compare every record, don't stop at the first
 #                         difference no list holds
 #   OPENPETE_PSXTRACE_*, OPENPETE_GTE_* and the rest scripts/lib/oracle_inputs.sh
@@ -273,7 +270,7 @@ CONF="${RECIPE:-games/$GAME/oracle.conf}"
 [[ -f "$CONF" ]] || wrong "no recipe: $CONF"
 CAPTURE_RECIPE=()
 [[ -n "$RECIPE" ]] && CAPTURE_RECIPE=(--recipe "$RECIPE")
-GOLDEN=""; REPLAY=""; ENDS_THERE=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; EXIT_LIMIT=120; REFERENCE=earlier; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
+GOLDEN=""; REPLAY=""; ENDS_THERE=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; EXIT_LIMIT=120; REFERENCE=""; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
@@ -296,12 +293,10 @@ archive_holds() {
 }
 # advice: what to do about a golden that is gone, not whole or of another id.
 # It names the folder a set belongs in, never the path the caller gave, and
-# neither a deletion nor a copy over a file: one recorded by a reference no
-# script can run is the only record of it.
+# neither a deletion nor a copy over a file: what lies there can be the only
+# record of another recorder.
 advice() {
-    if [[ "$REF_CAPTURE" != yes ]]; then
-        echo "restore its own files from a copy and delete none: reference '$REFERENCE' cannot be captured again"
-    elif archive_holds; then
+    if archive_holds; then
         echo "this recipe's set lies in $ARCHIVE. It belongs in $(realpath -m "$(dirname "$GOLDEN")"): move what is there into a folder of its own first, then copy the set; copy over no file and delete none"
     else
         echo "$ARCHIVE_SAYS: capture one into a new folder, scripts/capture_golden.sh --game $GAME --recipe $CONF --out NEW_FOLDER/$(basename "$GOLDEN"), and delete none"
@@ -342,9 +337,6 @@ fi
 if [[ ! -f "$TRACE" ]]; then
     if [[ "$TRACE" != "$GOLDEN" ]]; then
         wrong "trace not found: $TRACE"
-    fi
-    if [[ "$REF_CAPTURE" != yes ]]; then
-        absent "golden $TRACE missing, and its reference ('$REFERENCE') cannot be captured any more"
     fi
     _why="golden $TRACE missing; $(advice)"
     if [[ "$(basename "$(dirname "$TRACE")")" == "${REF_ID:0:8}" ]]; then
@@ -393,11 +385,7 @@ for _f in "$TRACE".*; do
     [[ -z "$_build" || "$_build" == "$REF_ID" ]] || _foreign+=("$_f ($_build)")
 done
 if (( ${#_foreign[@]} )); then
-    if [[ "$REF_CAPTURE" == yes && "$GOLDEN_BUILD" == "$(tr -d ' \n' < tests/harness/reference-head.txt)" ]]; then
-        echo "[psx-oracle] the path is wrong: $TRACE is a recording of the earlier reference, which nothing can capture again. Change none of its files; this recipe's golden is $GOLDEN" >&2
-    else
-        echo "[psx-oracle] $(advice)" >&2
-    fi
+    echo "[psx-oracle] $(advice)" >&2
     wrong "not captured by reference '$REFERENCE' $REF_ID: ${_foreign[*]}"
 fi
 op_golden_accepted "$GAME" "$TRACE" \
@@ -410,11 +398,10 @@ fi
 # expected count, and the verdict below is a PASS only when the run consumed
 # every record. A truncated capture is self-consistent (the capture module
 # patches the header to the records written) and would otherwise pass.
-RECORDS="${OPENPETE_ORACLE_RECORDS:-${FRAMES:-20000}}"
-[[ "$RECORDS" == "${FRAMES:-20000}" ]] || ALLOWED+=("OPENPETE_ORACLE_RECORDS=$RECORDS, the recipe says ${FRAMES:-20000}")
+RECORDS="${FRAMES:-20000}"
 TRACE_RECORDS="$(python3 -m tools.psxtrace_format info "$TRACE" | sed -n 's/^version=.* frames=\([0-9]*\) .*/\1/p')"
 if [[ "$TRACE_RECORDS" != "$RECORDS" ]]; then
-    wrong "golden $TRACE holds ${TRACE_RECORDS:-?} records, expected $RECORDS (OPENPETE_ORACLE_RECORDS)"
+    wrong "golden $TRACE holds ${TRACE_RECORDS:-?} records, the recipe $CONF says $RECORDS"
 fi
 
 # The clock row: the reference's recorded clock positions replayed, gated
@@ -458,12 +445,9 @@ echo "[psx-oracle] gte hash: $TRACE.gte"
 # The tolerated differences: the row's own list when it has one, else none.
 # The verifier stops the run at a row the list does not hold, and the verdict
 # compares the whole run with it (tools/oracle_tolerated.py). The list's name
-# is the golden's, with its reference before it for one this checkout builds
-# and `-clock` after it for a clock row of the earlier reference.
+# is the golden's, with its reference before it.
 if [[ -z "$TOLERATED" ]]; then
-    _row="$(basename "$TRACE" .bin)"
-    if [[ "$REFERENCE" != earlier ]]; then _row="$REFERENCE-$_row"; elif [[ "$CLOCK" != "0" ]]; then _row+=-clock; fi
-    TOLERATED="games/$GAME/manifest/tolerated/$_row.toml"
+    TOLERATED="games/$GAME/manifest/tolerated/$REFERENCE-$(basename "$TRACE" .bin).toml"
     [[ -f "$TOLERATED" ]] || TOLERATED=strict
 elif [[ "$TOLERATED" != strict && ! -f "$TOLERATED" ]]; then
     wrong "no list of tolerated differences: $TOLERATED"
@@ -659,12 +643,7 @@ _card_left=- _card_reference=-
 # How the golden is replayed is stored for it, by golden and timing: by its
 # reference and name for one this checkout builds, wherever the file lies, so
 # that a control's copy is held to the same numbers.
-if [[ "$REFERENCE" != earlier ]]; then
-    _replay="$REFERENCE/$(basename "$TRACE" .bin)"
-else
-    _replay="$(python3 tools/oracle_goldens.py name "$GAME" "$TRACE")"
-fi
-_replay="${REPLAY:-games/$GAME/manifest/replay.txt}:${_replay#"$GAME"/} $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)"
+_replay="${REPLAY:-games/$GAME/manifest/replay.txt}:$REFERENCE/$(basename "$TRACE" .bin) $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)"
 # Runahead settles several VBLANKs in one turn of the host loop, so what is
 # counted once a turn has other numbers at each depth.
 [[ "$_runahead" == 0 ]] || _replay+=" runahead $_runahead"

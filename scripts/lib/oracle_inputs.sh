@@ -39,7 +39,7 @@ op_oracle_environment() {
                 echo "[psx-oracle] WARNING: $k=${!k} from the environment; allowed: $reason"
                 ALLOWED+=("$k=${!k}: $reason") ;;
             OPENPETE_ORACLE_*|OPENPETE_BIN|OPENPETE_DISC|OPENPETE_BIOS|OPENPETE_SANDBOX*|OPENPETE_CARD_DIR|OPENPETE_CARD_GUARD|\
-            OPENPETE_BACKGROUND|OPENPETE_VIBRATION|OPENPETE_HARNESS_*|OPENPETE_REFERENCE_DIR|OPENPETE_TSAN_*|OPENPETE_THREAD_ROLE_*) ;;
+            OPENPETE_BACKGROUND|OPENPETE_VIBRATION|OPENPETE_HARNESS_*|OPENPETE_TSAN_*|OPENPETE_THREAD_ROLE_*) ;;
             *) WITH+=("$k=${!k}") ;;
         esac
     done
@@ -74,20 +74,11 @@ op_oracle_outputs() {
 }
 
 # op_golden_accepted GAME TRACE: whether the golden is the one that was
-# captured. One no script can capture again is held to its pinned digest over
-# every file of it and what else the row reads; one of a reference this
-# checkout builds to its manifest: every file, the anchor, the capture's
-# options and address lists, the disc and the BIOS. Reads the recipe's
-# variables and what op_reference left (REFERENCE, REF_ID, REF_CAPTURE).
+# captured, by its manifest: every file, the anchor, the capture's options and
+# address lists, the disc and the BIOS. Reads the recipe's variables and what
+# op_reference left (REFERENCE, REF_ID).
 op_golden_accepted() {
-    local game="$1" trace="$2" extra=() lists=() bios dir f rc=0
-    if [[ "$REF_CAPTURE" != yes ]]; then
-        [[ -n "${CARD1_FIXTURE:-}" && -f "$CARD1_FIXTURE" ]] && extra+=("card=$CARD1_FIXTURE")
-        [[ -n "${MOVIE:-}" && -f "$MOVIE" ]] && extra+=("movie=$MOVIE")
-        [[ -n "${MOVIE:-}" && -f "$MOVIE.args" ]] && extra+=("movie-flags=$MOVIE.args")
-        python3 tools/oracle_goldens.py check "$game" "$trace" "${extra[@]}"
-        return
-    fi
+    local game="$1" trace="$2" lists=() bios dir f rc=0
     if [[ -n "${OPENPETE_BIOS:-}" && ! -f "$OPENPETE_BIOS" ]]; then
         echo "[psx-oracle] OPENPETE_BIOS=$OPENPETE_BIOS is not a file" >&2
         return 1

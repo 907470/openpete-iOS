@@ -27,7 +27,7 @@ while (( $# )); do
     esac
 done
 [[ -n "$GAME" && -f "$RECIPE" ]] || refuse "--game and an existing --recipe are required"
-REFERENCE=earlier GOLDEN="" FRAMES="" DISC="" MANIFEST="" ANCHOR_PC="" CAPTURE_ARGS=()
+REFERENCE="" GOLDEN="" FRAMES="" DISC="" MANIFEST="" ANCHOR_PC="" CAPTURE_ARGS=()
 # shellcheck disable=SC1090
 source "$RECIPE"
 OUT="${OUT:-$GOLDEN}"
@@ -36,7 +36,6 @@ BIOS="${OPENPETE_BIOS:-.tools/pcsx-redux/scph1001.bin}"
 # shellcheck source=scripts/lib/reference.sh
 source scripts/lib/reference.sh
 op_reference "$REFERENCE" || exit 64
-[[ "$REF_CAPTURE" == yes ]] || refuse "goldens of reference '$REFERENCE' cannot be captured any more"
 [[ -f "$BIOS" ]] || refuse "no SCPH-1001 BIOS at $BIOS (OPENPETE_BIOS)"
 [[ -f "$DISC" ]] || refuse "no disc at $DISC (OPENPETE_DISC)"
 [[ -d "$(dirname "$OUT")" ]] || mkdir -p "$(dirname "$OUT")"

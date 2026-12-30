@@ -1051,8 +1051,7 @@ set_target_properties(pad_invert_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME pad_invert_test COMMAND pad_invert_test)
 
 # stick_response_test - --stick-response's mappings over the whole SDL axis
-# range, console against the measured table data/stick-response/
-# (tools/stick_response_measure.py). SDL-free: stick_response.c alone.
+# range, console against the measured table data/stick-response/. SDL-free: stick_response.c alone.
 add_executable(stick_response_test
     stick_response_test.c
     ${CMAKE_SOURCE_DIR}/core/input/stick_response.c)

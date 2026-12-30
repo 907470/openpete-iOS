@@ -3,7 +3,7 @@
  *
  * The console response is checked against the measured table
  * tests/unit/data/stick-response/console.runs (rows `first last byte`,
- * `#` comments; tools/stick_response_measure.py regenerates it) at every
+ * `#` comments, a measurement taken once) at every
  * value -32768..32767; linear against v / 256 + 128. Usage:
  * stick_response_test <table>.
  *
