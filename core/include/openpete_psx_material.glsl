@@ -281,12 +281,12 @@ vec4 op_ter_runs_(out float cov)
     int n = 1, near = 0;
     if (on) {
         uvec2 s0, s1, s2, s3;
-        ivec2 l0, l1;
-        ter_one_sources(o, s0, s1, s2, s3, l0, l1);
+        ivec2 l0, l1, l2, l3;
+        ter_one_sources(o, s0, s1, s2, s3, l0, l1, l2, l3);
         op_ter_tap_set_(0, ter_one_at(s0, l0, o.at, bppc, o.cw, o.rowm), bppc, mat);
-        op_ter_tap_set_(1, ter_one_at(s1, ivec2(l1.x, l0.y), o.at, bppc, o.cw, o.rowm), bppc, mat);
-        op_ter_tap_set_(2, ter_one_at(s2, ivec2(l0.x, l1.y), o.at, bppc, o.cw, o.rowm), bppc, mat);
-        op_ter_tap_set_(3, ter_one_at(s3, l1, o.at, bppc, o.cw, o.rowm), bppc, mat);
+        op_ter_tap_set_(1, ter_one_at(s1, l1, o.at, bppc, o.cw, o.rowm), bppc, mat);
+        op_ter_tap_set_(2, ter_one_at(s2, l2, o.at, bppc, o.cw, o.rowm), bppc, mat);
+        op_ter_tap_set_(3, ter_one_at(s3, l3, o.at, bppc, o.cw, o.rowm), bppc, mat);
         op_ter_mat_[4] = mat;
         op_ter_ti_[4] = ti;
         w = ter_one_weights(o.q);

@@ -23,18 +23,30 @@
 #           (OPENPETE_TERRAIN_CACHE_FORCE=1); the filter goes on, off and on again
 #           in the pause and stays on past the resume. That terrain filters
 #           across its tiles' borders by the neighbour table alone, which a tick's
-#           build publishes. OPENPETE_TEXFILTER_NBR_CENSUS=2 prints a line a
-#           published table, and after the resume compares the state built in the
-#           pause with a fresh build and the published words at every build.
+#           build publishes; the joins between records enter it over the next ones.
+#           OPENPETE_TEXFILTER_NBR_CENSUS=2 prints a line a published table, and
+#           after the resume compares the state built in the pause with a fresh
+#           build and the published words at every build.
 #   mix     as cache, the changes made by OPENPETE_FILTER_CHANNELS while the
 #           setting stays at nearest: the mobys alone, the terrain alone,
 #           nearest, and the terrain with the mobys, which stays past the resume.
+#   kept    Spyro 1 and 3: held behind a screen of the game's own, whose last
+#           tick draws no ground, by a movie (KEPT_MOVIE) that opens it. The
+#           backdrop is the world as the game drew it once, at nearest, with a
+#           table that lacks its joins; the filter goes on in the hold and stays.
+#           check_live_freeze_backdrop.sh compares the picture.
+#   own     that screen without a hold: the run goes on, and the filter goes on
+#           by OPENPETE_LIVE_SWITCH at a VBL (OWN_VBL) while the game stands behind
+#           it. One scene a tick (--render-fps 0), so only the tick's own commit
+#           can settle the joins; the ticks slow down first, since the movie
+#           leaves the filter's pipelines a second to build.
 # With interpolation off the held scene is the game render's own, which stays as
 # it is until the next tick; no leg covers that.
 # Pass, per leg: while the filter is shown no face and no terrain triangle lacks
 # a bound, one on an odd tile aside; the pause has
 # one re-extract, at the switch on (on the mix leg a second, when the filter
-# reaches the terrain), which leaves guest RAM and the scratchpad
+# reaches the terrain; with the terrain cache one more a slice of the joins
+# between its tiles, until the table has them), which leaves guest RAM and the scratchpad
 # as they were (a hash of both around it) and stores nothing in guest RAM on
 # the way (OPENPETE_SUBTICK_RAM_GUARD=1 maps it read-only and counts); every
 # compose of the pause has the same scene. An inline scene is built while its
@@ -42,11 +54,15 @@
 # On the cache and mix legs a sector can pass from the walk to the cache at the
 # re-extract, which changes the scene's faces: not judged either.
 # The cache and mix legs also pass only with exactly one neighbour table with face words
-# and slots published in the pause: none means that the ground keeps the lines
+# and slots built in the pause, and its joins shown once: none means that the ground keeps the lines
 # between its tiles, two that the second switch on built it again. On the mix
 # leg it comes after the mobys' filter shows and before the terrain's does, and no
 # filter changes after the resume. From
 # the pause to the end no census line may name a difference.
+# The kept leg passes when no joins stand before the filter goes on, they are
+# shown once after it, the published table is right, and the hold has no more
+# than KEPT_BUILDS re-extracts: no ground is built in one, so none may ask for
+# the next. The own leg passes on the first three.
 # Engagement: at least MIN_LINES composes ahead of the switch, with the filter
 # and after it, at least MIN_FACES faces and as many terrain triangles in each,
 # and ahead of the switch every one of them without a bound. On those two legs the
@@ -83,6 +99,15 @@ case "$GAME" in
     *) echo "[filter-pause] SKIP: no level for $GAME"; exit 64 ;;
 esac
 MIN_LINES=5 MIN_FACES=50
+# The hold's place in the movie, behind the screen: Spyro 1's pause screen draws
+# the world at VBL 1667, Spyro 3's options screen at 1162. Spyro 2 keeps none so.
+# OWN_VBL is the same place in the count OPENPETE_LIVE_SWITCH goes by, which
+# starts anew with a level the movie skips to.
+KEPT_MOVIE="" KEPT_VBL=0 KEPT_BUILDS=3 OWN_VBL=0
+case "$GAME" in
+    spyro-1) KEPT_MOVIE=games/spyro-1/bk2/pause-unpause.bk2 KEPT_VBL=1690 OWN_VBL=1690 ;;
+    spyro-3) KEPT_MOVIE=games/spyro-3/bk2/open-options.bk2 KEPT_VBL=1740 OWN_VBL=1166 ;;
+esac
 op_xvfb_prefix filter-pause 1280x960
 [ -x "$PG_BIN" ] || { echo "[filter-pause] SKIP: no binary at $PG_BIN"; exit 64; }
 [ -f "$PG_DISC" ] || { echo "[filter-pause] SKIP: no disc at $PG_DISC"; exit 64; }
@@ -91,6 +116,35 @@ WORK="${OUT:-${TMPDIR:-/tmp}/openpete-filter-pause.$$}"
 mkdir -p "$WORK"
 [ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"; op_sandbox_cleanup' EXIT
 fail=0
+
+# kept_verdict <log> <rc> <name>: the verdict of the kept and the own leg.
+kept_verdict() {
+    python3 - "$1" "$2" "$KEPT_BUILDS" "$GAME" "$3" <<'PY' || fail=1
+import re
+import sys
+log, rc, most, game, name = sys.argv[1:6]
+text = open(log, errors="replace").read()
+held = re.search(r"frame-step: paused at.*?(?=frame-step: resumed at)", text, re.S)
+before, pause = (text[:held.start()], held[0]) if held else ("", "")
+if name == "own" and ": texture-filter -> 1" in text:   # asked for, ahead of its pipelines
+    at = text.index(": texture-filter -> 1")
+    before, pause = text[:at], text[at:]
+made = re.findall(r"^\[paused-reextract\] frame=\d+ guest=(\w+)", pause, re.M)
+tables = [len(re.findall(r"^\[tcnbr\] publish .* slots=[1-9]", t, re.M)) for t in (before, pause)]
+joins = [len(re.findall(r"^\[tcnbr\] joins ", t, re.M)) for t in (before, pause)]
+wrong = len(re.findall(r"^\[tcnbr\] pubcheck ", text, re.M))
+why = []
+if rc != "0": why.append(f"the run ended with rc {rc}")
+if not tables[0] or "texture-filter -> bilinear" not in pause: why.append("VACUOUS: no table before the filter or no filter")
+if joins != [0, 1]: why.append(f"joins shown {joins[0]} times before the filter and {joins[1]} after it, 0 and 1 wanted")
+if name == "kept" and not made: why.append("VACUOUS: no re-extract")
+if name == "kept" and len(made) > int(most) or set(made) - {"same"}: why.append(f"{len(made)} re-extracts, {most} at most, guest {'/'.join(sorted(set(made))) or '-'}")
+if wrong: why.append(f"the published table is wrong {wrong} times")
+print(f"[filter-pause] {game} {name}: tables before the filter {tables[0]}, joins shown after it {joins[1]}, re-extracts {len(made)}"
+      f"{'; FAIL: ' + ', '.join(why) + f' (log {log})' if why else ''}")
+sys.exit(1 if why else 0)
+PY
+}
 
 # leg <name>: one run, judged from its census lines between the pause and the resume.
 leg() {
@@ -110,18 +164,33 @@ leg() {
         switch=
         cache+=("OPENPETE_FILTER_CHANNELS=any:nearest;p20=moby:bilinear;p400=terrain:bilinear;p800=any:nearest;p1100=terrain:bilinear,moby:bilinear;$((VBL + 1))=terrain:bilinear,moby:bilinear")
     fi
+    local -a scene=("${PG_RUN_ARGS[@]}" --skip-to-level "$LEVEL")
+    local at="$VBL"
+    local -a hold
+    if [ "$name" = kept ] || [ "$name" = own ]; then
+        at="$KEPT_VBL" switch=p20:texture-filter=1 eager=0
+        scene=("${PG_RUN_ARGS[@]}" --bk2 "$KEPT_MOVIE")
+        cache=(OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TEXFILTER_NBR_CENSUS=2)
+        if [ "$name" = own ]; then
+            switch="$((OWN_VBL - 5)):tick_scale=0.05,$OWN_VBL:texture-filter=1"
+            scene+=(--render-fps 0)
+        fi
+    fi
+    hold=("OPENPETE_PAUSE_AT_VBL=$at,$pause,0")
+    [ "$name" = own ] && hold=()
     root="$(op_sandbox_run_root)" || exit 1
     op_sandbox_xdg "$root" || exit 1
     op_own_run env "OPENPETE_SANDBOX=$root" "OPENPETE_CARD_DIR=$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
-        OPENPETE_VIBRATION=0 OPENPETE_BOUND_CENSUS=1 OPENPETE_SUBTICK_RAM_GUARD=1 OPENPETE_PAUSE_AT_VBL="$VBL,$pause,0" \
-        OPENPETE_LIVE_SWITCH="$switch" "OPENPETE_EAGER=$eager" "${cache[@]+"${cache[@]}"}" \
+        OPENPETE_VIBRATION=0 OPENPETE_BOUND_CENSUS=1 OPENPETE_SUBTICK_RAM_GUARD=1 "${hold[@]+"${hold[@]}"}" \
+        OPENPETE_LIVE_SWITCH="$switch" "OPENPETE_EAGER=$eager" OPENPETE_TEXFILTER_NBR_CENSUS=1 "${cache[@]+"${cache[@]}"}" \
         "${OP_XVFB[@]}" timeout -k 10 $((limit + 60)) "$PG_BIN" \
         --no-config --disc "$PG_DISC" --disc-cache 0 --no-card --mute 1 \
         --vibration 0 --input-lock --background 1 --renderer vk --window 640x448 \
-        "${PG_RUN_ARGS[@]}" --texture-filter nearest --skip-to-level "$LEVEL" \
-        --frame-limit $((VBL + past)) --max-runtime-seconds "$limit" </dev/null >"$log" 2>&1
+        "${scene[@]}" --texture-filter nearest \
+        --frame-limit $((at + past)) --max-runtime-seconds "$limit" </dev/null >"$log" 2>&1
     rc=$?
     rm -rf "${root:?}"
+    { [ "$name" = kept ] || [ "$name" = own ]; } && { kept_verdict "$log" "$rc" "$name"; return; }
     python3 - "$log" "$name" "$rc" "$MIN_LINES" "$MIN_FACES" "$GAME" <<'PY' || fail=1
 import itertools
 import re
@@ -151,17 +220,22 @@ if len(ground) != len(rows) or (name not in ("cache", "mix") and any(g[1] < int(
 if sharp: why.append("walked terrain without a bound under the filter")
 made = re.findall(r"^\[paused-reextract\] frame=\d+ guest=(\w+)", held[0] if held else "", re.M)
 guard = re.search(r"RAM guard: armed_presents=(\d+).* hits=(\d+)", text)
-if made != ["same"] * (1 + (name == "mix")): why.append(f"{len(made)} re-extracts in the pause, guest {'/'.join(sorted(set(made))) or '-'}")
+# Past the first table the scene is built again a slice of its tiles' joins at a time. The census of each leg counts them.
+slices = sum(int(n) for n in re.findall(r"^\[tcnbr\] joins .* builds=(\d+) ", held[0] if held else "", re.M))
+# A publish the device thread kept from being taken is made again by one more build ("late").
+slices += len(re.findall(r"^\[tcnbr\] late ", held[0] if held else "", re.M))
+if made != ["same"] * (1 + (name == "mix") + slices): why.append(f"{len(made)} re-extracts in the pause, guest {'/'.join(sorted(set(made))) or '-'}")
 if not guard or guard[1] == "0" or guard[2] != "0": why.append(f"RAM guard: {guard[0] if guard else 'no line'}")
 if bare: why.append("faces without a bound under the filter")
 if name == "eager" and scenes != 1: why.append("the held scene changed")
 nbr = ""
 if name in ("cache", "mix"):
-    # The neighbour table: published once in the pause, right for the ticks after it.
+    # The neighbour table: built once in the pause, its joins shown once, right for the ticks after it.
     pause = held[0] if held else ""
     tail = text[held.end():] if held else ""
     kept = max((int(s) for s in re.findall(r"^\[tgpu-cen f=\d+\] sub=1 secs=(\d+)", pause, re.M)), default=0)
-    sizes = re.findall(r"^\[tcnbr\] publish .* faces_word=(\d+) slots=(\d+) ", pause, re.M)
+    sizes = re.findall(r"^\[tcnbr\] publish .* faces_word=(\d+) slots=(\d+) .* face_pass=-1 ", pause, re.M)
+    joins = len(re.findall(r"^\[tcnbr\] joins ", pause, re.M))
     tables = sum(int(w) > 0 and int(s) > 0 for w, s in sizes)
     total = re.findall(r"^\[tcnbr\] \w+ ticks=\d+ builds=(\d+) .* full=(\d+) .* pub_checks=\d+ pub_bad=(\d+)", tail, re.M)
     builds, full, wrong = map(int, total[-1]) if total else (0, 0, 0)
@@ -170,9 +244,9 @@ if name in ("cache", "mix"):
     wrong += len(re.findall(r"^\[tcnbr\] pubcheck ", pause + tail, re.M))
     if not kept: why.append("VACUOUS: the terrain cache drew no sector")
     if builds <= full: why.append("VACUOUS: no build after the pause was compared")
-    if tables != 1: why.append(f"{tables} neighbour tables in the pause, 1 wanted")
+    if tables != 1 or joins != 1: why.append(f"{tables} neighbour tables and {joins} times joins in the pause, 1 of each wanted")
     if name == "mix":
-        order = [m[1] or "table" for m in re.finditer(r"texture-filter -> (\S+)|^\[tcnbr\] publish .* faces_word=[1-9]\d* slots=[1-9]", pause, re.M)]
+        order = [m[1] or "table" for m in re.finditer(r"texture-filter -> (\S+)|^\[tcnbr\] publish .* faces_word=[1-9]\d* slots=[1-9].* face_pass=-1 ", pause, re.M)]
         if order[:3] != ["moby:bilinear", "table", "terrain:bilinear"]: why.append(f"filters and table in the pause: {', '.join(order) or 'none'}")
         later = re.findall(r"texture-filter -> (\S+)", tail)
         if later: why.append(f"the filter changed after the resume: {', '.join(later)}")
@@ -188,5 +262,6 @@ leg eager
 leg inline
 leg cache
 leg mix
+[ -z "$KEPT_MOVIE" ] || { leg kept; leg own; }
 [ "$fail" = 0 ] && echo "[filter-pause] $GAME PASS" || echo "[filter-pause] $GAME FAIL"
 exit "$fail"

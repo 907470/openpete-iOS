@@ -1560,7 +1560,7 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
 }
 int openpete_native_scene_stale(void) OP_REQUIRES(sim) {
     openpete_native_producer_knobs_latch();
-    if (!s_scene_ter_table && openpete_tercache_nbr_mode()) return 1;
+    if ((!s_scene_ter_table && openpete_tercache_nbr_mode()) || openpete_tercache_nbr_owed()) return 1;
     return s_scene_prod_knobs != s_prod_knobs || s_scene_env_epoch != knob_registry_env_epoch() ||
            s_scene_bounded < openpete_bound_wanted();
 }
@@ -7462,21 +7462,24 @@ static bool     s_vram_full    = true;    /* first sync = full snapshot */
 
 /** @brief Accumulate a VRAM write rectangle reported by PsyCross.
  *
- * The rectangle is clamped to the 1024x512 mirror and dropped when empty or
- * when a full refresh is already pending. A 65th rectangle in one interval
- * turns the pending refresh into a full one.
+ * The rectangle is clamped to the 1024x512 mirror, dropped when empty, told to
+ * the ground's neighbour table, and dropped here when a full refresh is already
+ * pending. A 65th rectangle in one interval turns the pending refresh into a
+ * full one.
  * @param x Left edge.
  * @param y Top edge.
  * @param w Width.
  * @param h Height. */
 static void nr_vram_dirty_cb(int x, int y, int w, int h)
 {
+    OP_ROLE_ASSERT(sim);
     /* Defensive clamp (GR_ClearVRAM can pass unmasked coords). */
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > NR_VRAM_W) w = NR_VRAM_W - x;
     if (y + h > NR_VRAM_H) h = NR_VRAM_H - y;
     if (w <= 0 || h <= 0) return;
+    openpete_tercache_nbr_vram(x, y, w, h);
     if (s_vram_full) return;
     if (s_vram_nrects >= NR_VRAM_MAX_RECTS) { s_vram_full = true; return; }
     s_vram_rects[s_vram_nrects++] = (rhi_rect){ x, y, w, h };
@@ -23733,8 +23736,9 @@ static int ring_bd_keep(void)
  * texel filters, the
  * pipeline variants installed (texture filter, texture mapping, notex,
  * wireframe and the moby key contest; counted at the install, since the
- * request comes while the old pipelines still draw) and the live edits of
- * OPENPETE_* rows. A setting the producers read while they feed a scene
+ * request comes while the old pipelines still draw), the live edits of
+ * OPENPETE_* rows and the ground's neighbour tables taken, one of which may
+ * come with its joins after the filter that reads it. A setting the producers read while they feed a scene
  * (field of view, LOD, fog, sector visibility, vertex precision, hide player)
  * moves nothing here: a kept scene redrawn under it is the same picture. Nor
  * does one applied to the finished scene over the backdrop (dither, raster
@@ -23744,7 +23748,7 @@ static int ring_bd_keep(void)
  * @return The number. */
 static unsigned freeze_bd_look(void)
 {
-    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch();
+    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch() + openpete_tercache_nbr_gen();
 }
 
 /** @brief Size the displayed-world reference to the live backdrop's extent when OPENPETE_FREEZE_BD_DUMP names a directory.
@@ -23908,6 +23912,14 @@ static const scene_slot_t *hold_bd_slot(int k) { return &s_hold.e[k].sl; }
  * @param k The entry.
  * @return The copy, or NULL when the entry holds none for its scene. */
 static const uint16_t *hold_bd_vram(int k) { return s_hold.e[k].vram_ok ? s_hold.e[k].vram : NULL; }
+
+const uint16_t *openpete_native_kept_vram(uint32_t stamp) OP_REQUIRES(sim)
+{
+    SDL_LockMutex(hold_mx());
+    const int k = s_hold.bd_pin - 1;
+    SDL_UnlockMutex(hold_mx());
+    return k >= 0 && hold_bd_slot(k)->stamp == stamp ? hold_bd_vram(k) : NULL;
+}
 
 /** @brief Count one backdrop render request: rendered, refused, or lost when nothing was pinned.
  *

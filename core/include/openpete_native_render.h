@@ -2053,10 +2053,20 @@ void openpete_native_scene_mark_replay(void) OP_REQUIRES(sim);
  * so call it only where that may run. Any setting latched there counts, an
  * edit of an OPENPETE_* row (knob_registry_env_epoch) does, and so does a
  * texture filter that wants texel bounds, or the retained terrain's neighbour
- * table, the scene was fed without. A setting
+ * table or the last of its joins, the scene was fed without. A setting
  * only the present reads does not: the next compose of the same scene shows it.
  * @return Nonzero when a re-extract would build another scene. */
 int openpete_native_scene_stale(void) OP_REQUIRES(sim);
+/** @brief Return the VRAM the last world scene was drawn from, as it was then, if that scene is the one asked for.
+ *
+ * The game may load a screen's picture over the texture pages the world behind
+ * it was drawn from, so what is still to be read of them is read here. The copy
+ * is the freeze backdrop's, which pins every world scene, whether a screen
+ * keeps its picture (openpete_kept_world_draw) or not. It stands until the next
+ * one is captured, which the sim thread does.
+ * @param stamp The build stamp of the draw's scene (openpete_native_scene_build_stamp).
+ * @return 1024 by 512 texels, or NULL when the pinned scene has another stamp or no copy. */
+const uint16_t *openpete_native_kept_vram(uint32_t stamp) OP_REQUIRES(sim);
 /** @brief Return the display instant the scene accumulated last was re-extracted for.
  * @return The instant on the op_now() clock, 0 for the game render's own scene. */
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim);

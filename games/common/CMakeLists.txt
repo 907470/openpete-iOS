@@ -50,6 +50,11 @@ set(OPENPETE_GAME_COMMON_SOURCES
     renderer/shadow.c
     renderer/shadow_player.c
     renderer/shadow_ellipse.c
+    renderer/ground_join.c
+    renderer/ground_judge.c
+    renderer/ground_pub.c
+    renderer/ground_src.c
+    renderer/ground_texels.c
     renderer/shadow_ground.c
     renderer/shadow_pose.c
     renderer/flame.c

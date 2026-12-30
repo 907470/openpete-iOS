@@ -300,6 +300,7 @@ add_library(openpete_core STATIC
 
     runtime/present_thread.c
     renderer/native_terrain_cache.c
+    renderer/nr/nbr_copy.c
     # OPENPETE_MOBY_GSTAGE_AB: the moby vertex stage's readback against the
     # CPU projection (diagnostic).
     renderer/native_moby_gstage.c

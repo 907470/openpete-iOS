@@ -158,19 +158,26 @@ and an unset variable writes nothing):
   `tc_nbr_env`, `games/common/renderer/terrain.c` `tnbr_publish`): the
   neighbour table under a filter (set 4 binding 2), on by default under any
   filter. `0` off: no table, the art bound. `1` taps past an HQ quadrant's
-  drawn texels read the sibling quadrant of the same face. `2` (the
-  default) also across a face edge whose neighbour continues the same
+  drawn texels read the sibling quadrant of the same face. `2`
+  also across a face edge whose neighbour continues the same
   record in the same frame, and a flat tile's side whose neighbour
-  continues the tile. `t` the table with every resolve off (the census's
+  continues the tile. Unset: also across the edge of two quads whose art
+  goes on from one record, or frame, to another
+  (`games/common/renderer/ground_join.h`), judged over some builds after
+  the scene's first table (`ground_judge.h`). `t` the table with every resolve off (the census's
   identity at the art bound). Nothing is built or published at nearest. A
   table is published only when a word of it differs from the last one
-  published; the words of an HQ record no 2x2 quad of the scene draws are 0.
+  published, whole when its size changed, else the 1 KB parts that differ; the words of an HQ record no 2x2 quad of the scene draws are 0.
 - `OPENPETE_TEXFILTER_NBR_CENSUS=1|2` (`games/common/renderer/terrain.c`
   `tnbr_census`): `1` logs a `[tcnbr] publish` line per neighbour-table
   publish (records, sectors, faces, faces with a word, slots, load,
   longest probe, dropped faces, bytes, face pass, its ns, on a whole build
   the ns of its decode, pairing, verdicts and placement, the ns of the
-  source blocks and of the publish, and the source groups) and a `[tcnbr]
+  source blocks and of the publish, the source groups, the ns of the joins'
+  slice and the bytes handed over), a `[tcnbr] joins` line when a scene's
+  joins between records are shown (its groups, those of its first table,
+  the faces joined, the records closed to other tiles, and since the first
+  table the builds, their ns and the longest), and a `[tcnbr]
   counts` line every 512 terrain builds, both with the ticks so far
   (`openpete_loop_anchor_ticks`), the builds that reached the table, their
   total ns, the sub-tick and unseen builds refused,
@@ -183,8 +190,9 @@ and an unset variable writes nothing):
   that differ because the state keeps the verdicts of the pose it was built
   at), the published table with the state, and its source blocks, read
   through each face's slot, with blocks made again from the record words and
-  the face's own record and edges (`[tcnbr] pubcheck` where any word differs
-  or `src_wrong` counts such a block; `pub_checks` and `pub_bad` count
+  the face's own record, edges and joins, and the texels of every judged record
+  with those it was judged by (`[tcnbr] pubcheck` where any word differs,
+  `src_wrong` counts such a block or `missed` such a record; `pub_checks` and `pub_bad` count
   them).
 - `OPENPETE_TEXFILTER_NBR_EMPTY=FROM-TO` (`games/common/renderer/terrain.c`
   `tnbr_held_empty`): from `openpete_frame` FROM up to but not including TO

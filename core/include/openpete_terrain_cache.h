@@ -383,7 +383,8 @@ int  openpete_tercache_faceid(void);
  * 1 to 15 are a flat tile's whose sides of that bit set continue it; from
  * block 16 on each group has four, one per HQ quadrant, group n below the
  * record count being record n with no face edge continued, the others a
- * record and a set of edges some face has. A quadrant's block holds for the
+ * record, per face edge the record that goes on across it and the turn of its
+ * frame, and per corner the same of the tile past it. A quadrant's block holds for the
  * drawn face whose OPTC_NBR_SRC_ID is in the high halves of its words 1 (low
  * 16 bits) and 3. */
 #define OPTC_NBR_MAGIC       0x4E425232u
@@ -396,37 +397,79 @@ int  openpete_tercache_faceid(void);
  * the U and V index of its 32-texel block, whether it scrolls. */
 #define OPTC_NBR_SRC_ID(mat, block, scroll) \
     (((mat) & 0x1FFFFFu) | (block) << 21 | ((scroll) ? 1u << 27 : 0u) | 1u << 28)
+/* The parts a changed table is handed over in, and the words of a set of them
+ * for the largest table: 32,784 source blocks and 2^20 face slots. */
+#define OPTC_NBR_PART_WORDS  256u
+#define OPTC_NBR_PART_SET    577u
 #define OPTC_NBR_PROBE_MAX   64u  /* the vertex stage's probe loop bound */
 #define OPTC_NBR_RING_KEY_A  0x52494E47u  /* key a of a ring face before its first word */
 #define OPTC_NBR_RING_KEY_B  0xB7E15163u  /* key b */
 #define OPTC_NBR_MODE_REC    1u   /* quadrant borders inside one face */
 #define OPTC_NBR_MODE_FACE   2u   /* face borders to the same record, same frame */
+#define OPTC_NBR_MODE_JOIN   4u   /* with it: face borders to other records whose art goes on (no shader reads it) */
 #define OPTC_NBR_MODE_TABLE  8u   /* the table alone, every resolve off (census) */
 /** @brief Return the neighbour-table mode bits (OPTC_NBR_MODE_*) while a texel filter is drawn or chosen, or at a draw whose picture the game keeps (openpete_kept_world_draw), else 0.
  *
- * Under a filter both resolves are on unless the harness variable
- * OPENPETE_TEXFILTER_NBR names another mode (0 off, 1 in-face only, 2
- * both, t the table with every resolve off); read at the first call and
+ * Under a filter every resolve is on unless the harness variable
+ * OPENPETE_TEXFILTER_NBR names another mode (0 off, 1 in-face only, 2 in-face
+ * and face borders of one record, t the table with every resolve off); read at the first call and
  * latched. A filter chosen live counts from the choice, before the rebuilt
  * pipelines draw it, so the table is there when they do; one switched off
  * counts until nearest draws. 0 at nearest outside a kept draw, so nothing is
  * built or written there.
  * @return The mode bits. */
 uint32_t openpete_tercache_nbr_mode(void);
-/** @brief Publish a neighbour table for the device thread to upload at its next frame.
+/** @brief Publish the changed parts of a neighbour table for the device thread to upload at its next frame.
  *
- * Copies the words; the device thread writes them into a new buffer of
- * that size and binds it at set 4 binding 2 from then on (tc_nbr_flush).
- * The words stay held until the next publish, so a terrain cache torn down
- * and brought up again uploads them without another publish.
+ * Copies the parts into the copy the cache keeps, which holds every part ever
+ * published; the device thread writes into a buffer no frame in flight reads
+ * what is newer than that buffer holds, and binds it at set 4 binding 2 from
+ * then on (tc_nbr_flush). The copy stays, so a terrain cache torn down and
+ * brought up again uploads it without another publish.
  * A table of the header alone with entry 0 zero is the published "no
  * table": every lookup keeps the art bound. Does nothing for fewer words
  * than the header, and at mode 0 for more: only the header alone, which
- * drops the table of a filter switched off, is taken there.
- * @param words The table, laid out as OPTC_NBR_MAGIC describes.
+ * drops the table of a filter switched off, is taken there. Never waits: while
+ * the device thread reads the copy nothing is taken, and the caller hands the
+ * same parts over again with its next ones. A part is taken whole or not at
+ * all, and its bit is cleared by the taking alone: one that begins past the
+ * table's end keeps its bit until a longer table is handed over.
+ * @param words The table, laid out as OPTC_NBR_MAGIC describes, readable up to the end of the part it ends in.
  * @param n Its word count.
- * @return 1 when the table was taken, 0 when nothing was done or the copy could not be allocated. */
-int openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n);
+ * @param parts A bit per part of OPTC_NBR_PART_WORDS words (OPTC_NBR_PART_SET words of bits) that differs from what was taken last; those taken are cleared.
+ * @return 1 when the parts were taken, 0 when nothing was done. */
+int openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n, uint32_t *parts);
+/** @brief Count the words of a table that the cache's copy does not hold (the census's check of openpete_tercache_nbr_publish).
+ * @param words The table.
+ * @param n Its word count.
+ * @param wait A bit per part still to be taken; those are left out.
+ * @return The count. */
+uint32_t openpete_tercache_nbr_wrong(const uint32_t *words, uint32_t n, const uint32_t *wait);
+/** @brief Return a number that rises whenever a neighbour table was taken (openpete_tercache_nbr_publish).
+ * @return The number. */
+uint32_t openpete_tercache_nbr_gen(void);
+/* The writes to VRAM kept apart for the joins between ground tiles; past them all of it counts as written. */
+#define OPTC_NBR_VRAM_RECTS 32
+typedef struct { int x, y, w, h; } openpete_nbr_rect_t;
+
+/** @brief Note a rectangle of the CPU's VRAM image that was written, for openpete_tercache_nbr_vram_take.
+ * @param x Left edge, inside VRAM as the others.
+ * @param y Top edge.
+ * @param w Width.
+ * @param h Height. */
+void openpete_tercache_nbr_vram(int x, int y, int w, int h) OP_REQUIRES(sim);
+
+/** @brief Take the rectangles of VRAM written since the last call.
+ * @param out Receives them, OPTC_NBR_VRAM_RECTS at most.
+ * @return Their count, or -1 when more were written than are kept: any texel may have changed. */
+int openpete_tercache_nbr_vram_take(openpete_nbr_rect_t *out) OP_REQUIRES(sim);
+
+/** @brief Say whether joins between the tiles of different records are still to be judged for the scene.
+ * @param owed Whether they are. */
+void openpete_tercache_nbr_owe(int owed) OP_REQUIRES(sim);
+/** @brief Return whether the drawn table still lacks joins that a wanted filter would read, so that a held scene is to be built again.
+ * @return 1 while it does; 0 when no filter is wanted. */
+int openpete_tercache_nbr_owed(void) OP_REQUIRES(sim);
 /** @brief Destroy the terrain cache's device objects and zero its state, keeping the final stats.
  *
  * The stats are snapshotted first so a census printed after teardown

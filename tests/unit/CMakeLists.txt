@@ -3256,6 +3256,60 @@ foreach(unit_target IN LISTS OPENPETE_UNIT_TARGETS)
     endif()
 endforeach()
 
+# ground_join_test - ground_join.c alone: the rule that joins two ground tiles
+# under a texel filter, the turn between their frames, and the tile past a corner.
+add_executable(ground_join_test ground_join_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_join.c)
+target_include_directories(ground_join_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common)
+if(NOT WIN32)
+    target_link_libraries(ground_join_test PRIVATE m)
+endif()
+set_target_properties(ground_join_test PROPERTIES C_STANDARD 11)
+add_test(NAME ground_join_test COMMAND ground_join_test)
+
+# ground_judge_test - ground_judge.c and ground_join.c alone: the slices a
+# scene's tiles are joined in, records that change, and the groups left over.
+add_executable(ground_judge_test ground_judge_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_judge.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_join.c)
+target_include_directories(ground_judge_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common)
+if(NOT WIN32)
+    target_link_libraries(ground_judge_test PRIVATE m)
+endif()
+set_target_properties(ground_judge_test PROPERTIES C_STANDARD 11)
+add_test(NAME ground_judge_test COMMAND ground_judge_test)
+
+# ground_pub_test - ground_pub.c into nbr_copy.c: a neighbour table handed over
+# in parts and refused between, and the buffer the next one is written into.
+add_executable(ground_pub_test ground_pub_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_pub.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nbr_copy.c)
+target_include_directories(ground_pub_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/renderer
+    ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(ground_pub_test PROPERTIES C_STANDARD 11)
+add_test(NAME ground_pub_test COMMAND ground_pub_test)
+
+# ground_texels_test - ground_texels.c and ground_src.c alone: the texels along a
+# record's edges, and the ones the taps past a tile's edges read, against places
+# worked out by hand.
+add_executable(ground_texels_test ground_texels_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_texels.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_src.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_join.c)
+target_include_directories(ground_texels_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+if(NOT WIN32)
+    target_link_libraries(ground_texels_test PRIVATE m)
+endif()
+set_target_properties(ground_texels_test PROPERTIES C_STANDARD 11)
+add_test(NAME ground_texels_test COMMAND ground_texels_test)
+
 # shadow_ellipse_test - compiles shadow_ellipse.c and shadow_pose.c alone. The
 # player shadow's ellipse against rings of known shape, the ring's own turn, a
 # pair of ticks nearly half a turn apart and a turn past the byte's wrap.
