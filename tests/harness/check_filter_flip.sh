@@ -31,13 +31,14 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 OUT="" ARGS=()
+pg_only "--game: --game= --out:" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 pg_resolve "$GAME"
 case "$GAME" in
     spyro-1) LEVEL=artisans LEVEL_ID=10 FRAME=1900 ;;

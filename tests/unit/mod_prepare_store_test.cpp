@@ -278,6 +278,37 @@ static openpete_prep_state_t make(In& in, Found& found) {
     return found.state;
 }
 
+/** @brief A lookup that may read no file: from memory while size and time stand and the time is old enough, else unknown. */
+static void check_known_files() {
+    In in("known");
+    in.dir = s_dir + "/mods/known";
+    const std::string src = in.dir + "/src/main.c";
+    const unsigned flags = OPENPETE_PREP_NO_FILE_READ | OPENPETE_PREP_KEY_ONLY;
+    const auto age = [&](int s) {
+        fs::last_write_time(op_fs_path(src), fs::file_time_type::clock::now() - std::chrono::seconds(s));
+    };
+    Found f;
+    put(src, "1");
+    age(60);
+    check(look(in, f, flags) == OPENPETE_PREP_UNKNOWN, "a file nobody read is unknown");
+    const std::string key = key_of(in);
+    check(look(in, f, flags) == OPENPETE_PREP_MISS && f.key && key == openpete_prep_key_hex(f.key), "a file read before is known");
+    age(30);
+    check(look(in, f, flags) == OPENPETE_PREP_UNKNOWN, "another time makes it unknown");
+    put(src, "2");
+    (void)key_of(in);
+    check(look(in, f, flags) == OPENPETE_PREP_UNKNOWN, "a file written just before it was read stays unknown");
+    age(-3600);
+    check(key_of(in) != key && look(in, f, flags) == OPENPETE_PREP_MISS, "a time in the future is settled");
+    char a[65], b[65];
+    openpete_prep_files_stamp(in.get(), a);
+    openpete_prep_files_stamp(in.get(), b);
+    check(!std::strcmp(a, b), "the stamp of untouched files stands");
+    put(in.dir + "/src/more.c", "1");
+    openpete_prep_files_stamp(in.get(), b);
+    check(std::strcmp(a, b) != 0, "a new file changes it");
+}
+
 /** @brief Report whether a hit holds exactly the test's outputs. */
 static bool whole(const Found& f, long long version) {
     for (int i = 0; i < 3; i++)
@@ -969,6 +1000,63 @@ static void check_folders() {
     check(openpete_prep_remove(s_root.c_str(), "full-mod", "spyro-1") == 0, "and deleted");
 }
 
+/** @brief The sizes add up by mod and game, and count neither links nor what holds nothing. */
+static void check_sizes() {
+    using Sizes = std::map<std::string, uint64_t>;
+    const std::string root = s_dir + "/sizes";
+    const auto count = [](const std::string& dir) {
+        Sizes got;
+        openpete_prep_sizes(dir.c_str(), [](void* user, const char* mod, const char* game, uint64_t bytes) {
+            (*static_cast<Sizes*>(user))[std::string(mod) + "/" + game] += bytes;
+        }, &got);
+        return got;
+    };
+    check(count(root).empty(), "a store that is not there holds nothing");
+    put(root + "/a-mod/spyro-1/one/deep/er.bin", std::string(1000, 'x'));
+    put(root + "/a-mod/spyro-1/two/b.bin", std::string(24, 'x'));
+    put(root + "/a-mod/spyro-2/one/c.bin", std::string(7, 'x'));
+    put(root + "/b-mod/spyro-1/.lock", "");
+    put(root + "/stray.bin", std::string(50, 'x'));
+    const Sizes want = {{"a-mod/spyro-1", 1024}, {"a-mod/spyro-2", 7}};
+    check(count(root) == want, "sizes by mod and game");
+#ifndef _WIN32
+    std::error_code ec;
+    fs::create_directory_symlink(op_fs_path(root + "/a-mod/spyro-1"), op_fs_path(root + "/a-mod/spyro-2/link"), ec);
+    fs::create_directory_symlink(op_fs_path(root + "/a-mod"), op_fs_path(root + "/c-mod"), ec);
+    fs::create_symlink(op_fs_path(root + "/a-mod/spyro-1/two/b.bin"), op_fs_path(root + "/a-mod/spyro-2/one/link.bin"), ec);
+    check(!ec && count(root) == want, "a link adds nothing");
+#endif
+}
+
+/** @brief A copy of a mod's object that cannot be deleted, as one that is loaded on Windows, is no result that stays: Delete succeeds, the sizes leave it out, and a later clean takes it. */
+static void check_loaded_copy() {
+    const std::string place = s_root + "/held-mod/spyro-1", copy = place + "/obj-1";
+    const auto remove = [] { return openpete_prep_remove(s_root.c_str(), "held-mod", "spyro-1"); };
+    put(place + "/.lock", "");
+    put(place + "/" + std::string(16, 'a') + "-1/files/a.bin", "1");
+    put(copy + "/held-mod.so", "code");
+#ifdef _WIN32
+    const HANDLE h = CreateFileW(op_fs_path(copy + "/held-mod.so").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const bool held = h != INVALID_HANDLE_VALUE;
+#else
+    fs::permissions(op_fs_path(copy), fs::perms(0555));
+    const bool held = getuid() != 0;
+#endif
+    check(remove() == 0, "Delete beside a loaded copy of the mod's object");
+    if (held) check(names(place) == std::set<std::string>{".lock", "obj-1"}, "leaves the copy alone");
+    uint64_t sum = 0;
+    openpete_prep_sizes(s_root.c_str(), [](void* user, const char* mod, const char*, uint64_t bytes) {
+        if (!std::strcmp(mod, "held-mod")) *static_cast<uint64_t*>(user) += bytes;
+    }, &sum);
+    check(sum == 0, "whose size is not shown");
+#ifdef _WIN32
+    CloseHandle(h);
+#else
+    if (held) fs::permissions(op_fs_path(copy), fs::perms(0755));
+#endif
+    check(remove() == 0 && names(place) == std::set<std::string>{".lock"}, "and a later clean takes it");
+}
+
 /** @brief Run the checks, or a child's steps. */
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
@@ -981,11 +1069,14 @@ int main(int argc, char** argv) {
     put(s_dir + "/mods/src-mod/src/prepare/gen.c", "1");
     check_paths();
     check_key();
+    check_known_files();
     check_discs();
     check_results();
     check_digest();
     check_failures();
     check_clean();
+    check_sizes();
+    check_loaded_copy();
     check_processes();
     check_unfinished();
     check_every_step("die");

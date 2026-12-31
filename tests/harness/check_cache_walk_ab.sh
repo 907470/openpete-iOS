@@ -88,6 +88,7 @@ source scripts/lib/game.sh
 BUILD_DIR=build/linux-release
 OUT=""
 prev=""
+pg_only "--game: --game= --build-dir= --out= --out:" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD_DIR="${a#*=}";;
@@ -99,7 +100,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 PG_BUILD_DIR="$BUILD_DIR"
 pg_resolve "$GAME" || exit 64
 

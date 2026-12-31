@@ -32,8 +32,7 @@ COLUMN = {"d": r"-?\d+", "x": r"0x[0-9A-Fa-f]+", "w": r"[a-z]+", "D": r"-?\d+|-"
 # in order of (a .vsync row when its wait returns, after the queries inside it),
 # whether the numbering has no gap, and the trailer's name for the row count.
 # A row of the kinds in RUNS stands for as many calls as the named column says;
-# the queries a recorder skips are in a .vsync trailer alone, among its calls
-# (`earlier`) or beside them (`ares`).
+# the queries the recorder skips are in a .vsync trailer alone, beside its calls.
 # A run is at least 1 and no longer than the loaders of core/diag/psxtrace_schedule.c
 # take: SCHED_POLL_RUN_MAX for a poll, what 32 bits hold for a query, one for a
 # wait, and for the VBLANKs of .sio0 what is left below SCHED_VBL_MAX.
@@ -79,8 +78,7 @@ LETTERED = {"cdirq": "CIR", "cardwin": "C"}
 RECORDS = {"--cd-read-pc": "loads", "--vsync-pc": "vsync", "--srand-pc": "srand", "--watch-word": "watch", "--cd-irq": "cdirq", "--pad-cmds": "padcmd",
            "--cdsync-pc": "cdsync", "--spuxfer-pc": "spuxfer", "--sio0-word": "sio0", "--card-active": "card", "--card-window": "cardwin",
            "--event-table": "evcb", "--memory": "mem", "--rcnt2-pc": "rcnt2", "--vblpos": "vblpos", "--spuq": "spuq", "--spureg": "spureg"}
-# Those the recordings of the earlier reference lack though their recipes have the option: a new capture owes them, and its manifest
-# holds them from then on.
+# With those the replay reads nothing of: a new capture owes them, and its manifest holds them from then on.
 RECORDS_NOW = {**RECORDS, "--bk2": "movie", "--card-export-end": "card1-end.mcd", "--spu-dump": "wav"}
 
 

@@ -612,7 +612,7 @@ static void rib_pair_depths(CPUState* cpu, const ngte_view* v) {
  *
  * The list ends at the routine's -1 terminator (:3223-3225), bounded by the
  * scratchpad table's SPAD_MAX_VERTS. The first note on a new VBL empties
- * the set; a repeated address, an address outside KSEG0 RAM and a list past
+ * the set; a repeated address, an address that names no readable vertex and a list past
  * TR_MAX_LISTS are ignored. Each note stamps the set with the in-flight
  * canonical-render epoch. The capture runs on every VBL and the draw once
  * per tick, so the set is replaced by the next VBL that draws and retired by
@@ -624,7 +624,7 @@ static void rib_pair_depths(CPUState* cpu, const ngte_view* v) {
 static void msh_note_list(CPUState* cpu, uint32_t vlist) OP_REQUIRES(sim) {
     if (s_list_frame != openpete_frame) { s_list_frame = openpete_frame; s_lists = 0; }
     s_list_epoch = spyro_native_canon_epoch_stamp();
-    if (vlist < 0x80000000u || vlist >= 0x80800000u) return;
+    if (!openpete_psx_readable(vlist, 12u)) return;
     for (int i = 0; i < s_lists; i++) if (s_list_addr[i] == vlist) return;
     if (s_lists >= TR_MAX_LISTS) return;
     uint32_t n = 0;
@@ -634,14 +634,14 @@ static void msh_note_list(CPUState* cpu, uint32_t vlist) OP_REQUIRES(sim) {
     s_lists++;
 }
 
-/** @brief Records the vertex list a mesh descriptor names when it is a KSEG0 RAM address (msh_note_list).
+/** @brief Records the vertex list a mesh descriptor names when that address is readable (msh_note_list).
  *
  * @param cpu The guest CPU state.
  * @param desc The mesh descriptor's guest address.
- * @return 1 when the list was a KSEG0 RAM address, else 0. */
+ * @return 1 when the list was readable, else 0. */
 static int msh_note_desc(CPUState* cpu, uint32_t desc) OP_REQUIRES(sim) {
     const uint32_t vlist = cpu->read_word(desc + MSH_VERTS);
-    if (vlist < 0x80000000u || vlist >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(vlist, 12u)) return 0;
     msh_note_list(cpu, vlist);
     return 1;
 }
@@ -820,20 +820,20 @@ static void msh_mean_rest(int paired) {
  * the scratchpad table it left: an entry is skipped on a common outcode edge
  * or a key outside 0..0x7FF, otherwise the next item takes the depth from
  * the entry's summed SZ and the descriptor's shift and is marked paired. When
- * the vertex list is a valid KSEG0 RAM address the list is noted and each
+ * the vertex list is readable the list is noted and each
  * paired item gets its four vertex corners and the bucket the routine links
  * it at, replayed from the vertex list and the camera (msh_replay_key); an
  * item without a vertex list keeps bucket -1. The walk ends at the -1
  * terminator, at an entry with an index outside the scratchpad table, or
  * when every item is paired; msh_mean_rest then places the items left. An
- * index list outside KSEG0 RAM leaves every item unpaired at the near-guard
+ * unreadable index list leaves every item unpaired at the near-guard
  * depth.
  * @param cpu The guest CPU state.
  * @param v The tick's view.
  * @param desc The mesh descriptor's guest address. */
 static void msh_pair_depths(CPUState* cpu, const ngte_view* v, uint32_t desc) OP_REQUIRES(sim) {
     const uint32_t ilist = cpu->read_word(desc + MSH_INDICES);
-    if (ilist < 0x80000000u || ilist >= 0x80800000u) { s_msh_depth1 += (unsigned long)s_item_n; return; }
+    if (!openpete_psx_readable(ilist, 4u)) { s_msh_depth1 += (unsigned long)s_item_n; return; }
     const uint32_t vlist = cpu->read_word(desc + MSH_VERTS);
     const int have_verts = msh_note_desc(cpu, desc);
     const int shift = (int)cpu->read_word(desc + MSH_SHIFT);

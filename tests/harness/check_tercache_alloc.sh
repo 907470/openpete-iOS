@@ -53,6 +53,7 @@ source scripts/lib/game.sh
 export OPENPETE_VIBRATION=0
 
 OUT=""
+pg_only "--game: --game= --build-dir= --out= --out:" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
@@ -67,7 +68,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 [[ -x "$PG_BIN" ]] || { echo "tercache-alloc: SKIP (no binary at $PG_BIN)"; exit 64; }

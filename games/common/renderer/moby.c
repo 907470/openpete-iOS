@@ -816,9 +816,9 @@ static void hex_dump(CPUState* cpu, uint32_t start, uint32_t end) {
         fprintf(stderr, "  R=[%d %d %d | %d %d %d | %d %d %d]\n",
                 M[0][0],M[0][1],M[0][2], M[1][0],M[1][1],M[1][2], M[2][0],M[2][1],M[2][2]);
         ngte_dump_words(cpu, "record", rec, 14);
-        if (frame_p >= 0x80000000u && frame_p < 0x80800000u) ngte_dump_words(cpu, "->frame", frame_p, 12);
-        if (faces_p >= 0x80000000u && faces_p < 0x80800000u) ngte_dump_words(cpu, "->faces", faces_p, 12);
-        if (color_p >= 0x80000000u && color_p < 0x80800000u) ngte_dump_words(cpu, "->color", color_p, 8);
+        if (openpete_psx_readable(frame_p, 4u)) ngte_dump_words(cpu, "->frame", frame_p, 12);
+        if (openpete_psx_readable(faces_p, 4u)) ngte_dump_words(cpu, "->faces", faces_p, 12);
+        if (openpete_psx_readable(color_p, 4u)) ngte_dump_words(cpu, "->color", color_p, 8);
     }
 
     /* Prims: first 10 raw, with code/len. */
@@ -1554,13 +1554,16 @@ static void moby_prev_vertex(CPUState* cpu, const moby_pose_t* prev, vstream* A,
  * clip the moby has left. A pass that decodes the latest pose again (a
  * second scene build in one tick, a moby holding still) refreshes it in
  * place. The table is open-addressed on the moby address and holds at most
- * POSE_HOLD_SLOTS - 1 mobys; each pose owns 256 vertices (the vertex count is
+ * POSE_HOLD_SLOTS - 1 mobys; it empties when the moby array moves
+ * (pose_hold_array), since each level puts its array at an address of its
+ * own. Each pose owns 256 vertices (the vertex count is
  * a byte). OPENPETE_MOBY_POSE_HOLD=0 re-decodes from guest memory instead. */
 #define POSE_HOLD_SLOTS 2048
 typedef struct { moby_pose_t pose; int n; double (*v)[3]; } pose_hold_pose;
 typedef struct { uint32_t moby; pose_hold_pose p[2]; } pose_hold_slot;  /* p[0] latest */
 static pose_hold_slot s_ph[POSE_HOLD_SLOTS];
 static int s_ph_used;
+static uint32_t s_ph_array OP_GUARDED_BY(sim);   /* the array head the table's mobys stand in */
 static pose_hold_pose* s_ph_open;           /* the pose the running decode fills, or NULL */
 static _Thread_local double (*t_ph_dst)[3]; /* the running decode's capture target, or NULL */
 /** @brief Whether held poses are on (OPENPETE_MOBY_POSE_HOLD, default on), latched on first use.
@@ -1602,6 +1605,20 @@ static pose_hold_slot* pose_hold_slot_of(uint32_t moby, int add) {
         return t;
     }
     return NULL;
+}
+/** @brief Empty the held-pose table when the moby array stands at another address than on the last call.
+ *
+ * The slots keep their vertex blocks, so a level's poses reuse the blocks of
+ * the level before it.
+ * @param head The array head (moby_array_head). */
+static void pose_hold_array(uint32_t head) OP_REQUIRES(sim) {
+    if (head == s_ph_array) return;
+    s_ph_array = head;
+    for (int k = 0; k < POSE_HOLD_SLOTS; k++) {
+        s_ph[k].moby = 0u;
+        s_ph[k].p[0].n = s_ph[k].p[1].n = 0;
+    }
+    s_ph_used = 0;
 }
 /** @brief Point the next decode's model-space vertex capture at a moby's latest pose.
  *
@@ -2645,9 +2662,8 @@ static int moby_dp_setup(moby_dp_state* D, CPUState* cpu, uint32_t header, uint3
      * IR3=(TR.z<<2)>>m_Scale through GPF sf=0 and SKIP the whole record when
      * MAC3>>5 exceeds 63000 (-31500 twice, .L800208A4) - the game draws NOTHING
      * for them beyond that depth. IR3 is an int16 GTE data reg, so the mtc2
-     * truncates. Host-built w0 (reveal/sub-tick rebuild) has no low byte; the
-     * sub-tick pass re-applies this check from the live record's w0
-     * (reextract_record_pass). */
+     * truncates. A sub-tick rebuild of a queued record applies this check on
+     * the live record's w0 and TR.z (rex_rec_fields). */
     int gpf = moby_rec_gpf(w0);
     if (gpf && ((gpf * (int)(int16_t)((TR_raw[2] << 2) >> m_scale)) >> 5) > 63000) return 0;
     double key_b;
@@ -2851,7 +2867,7 @@ static int record_zsf4(CPUState* cpu, const moby_record_t* R) {
  * alpha 1 are the same point of the same tick and read the same number by
  * construction, not by two derivations agreeing. */
 static void build_moby_record_tr(CPUState* cpu, uint32_t moby, double tr[3]);
-static int moby_record_centre_final(CPUState* cpu, uint32_t moby, uint32_t header, double tr[3]);
+static int moby_record_centre_final(CPUState* cpu, uint32_t moby, uint32_t header, double c[3], double tr[3]);
 static void moby_canon_mf(CPUState* cpu, const moby_record_t* R, float Mf[3][3]);
 static void moby_centre_census(const char* pass);
 static double moby_record_depth_k(CPUState* cpu, uint32_t moby, uint32_t header, int tr_z);
@@ -2873,7 +2889,8 @@ static const double* moby_record_centre(CPUState* cpu, const moby_record_t* R, d
         build_moby_record_tr(cpu, R->moby, tr);
         return tr;
     }
-    return moby_record_centre_final(cpu, R->moby, R->header, tr) ? tr : NULL;
+    double c[3];
+    return moby_record_centre_final(cpu, R->moby, R->header, c, tr) ? tr : NULL;
 }
 
 /** @brief Project one live cull record, whose fields the game's record reader already extracted.
@@ -3879,20 +3896,23 @@ static int moby_reveal_zsf4(int md, int trz) {
  * field-for-field (M/TR within GTE truncation, header/frameA/frameB/blend exact).
  * Only after that A/B passes is the builder trusted on the revealed (off-4:3) set. */
 /* M is the record's model-to-view matrix in Q12, the paint key's input; Mf
- * the same rotation at unit scale in float, the projection's. */
+ * the same rotation at unit scale in float, the projection's. TR_frac is the
+ * translation the decode projects through, on TR_raw's scale; centre is the
+ * moby's own centre behind it, always in quarter-world view units
+ * (moby_centre_at), which the occlusion cache anchors at. */
 typedef struct { uint32_t header, header_b, frameA, frameB, w0, mscol; int metal; int TR_raw[3]; double TR_frac[3]; int M[3][3];
-                 float Mf[3][3]; } moby_fields;
+                 float Mf[3][3]; double centre[3]; } moby_fields;
 
 /** @brief Build the regular (animated) render-record fields for one moby from game state.
  *
  * Header, second header, keyframes and blend come from moby_pose_derive over
- * the five anim state bytes; w0 carries the blend from bit 8 and
- * m_DepthOffset (the top byte of the angle word) in bits 16-23, like the .s
- * cull at 8001F464..F46C. M is the camera projection matrix times the moby's
+ * the five anim state bytes; w0 carries m_ScaleOverride in bits 0-7, the
+ * blend from bit 8 and m_DepthOffset (the top byte of the angle word) in bits
+ * 16-23, like the .s cull at 8001F464..F4C4. M is the camera projection matrix times the moby's
  * euler rotation (shaded_compose_euler). TR_raw is the cull's centre MVMVA of
  * the camera-to-moby offset >> 2, accumulated in 64 bits and clamped to
- * int32, without m_Scale, which moby_decode_project applies; TR_frac is the
- * same centre at full precision from build_moby_record_tr.
+ * int32, without m_Scale, which moby_decode_project applies; centre and
+ * TR_frac are the same centre at full precision from build_moby_record_tr.
  * @param cpu The guest CPU state, read only.
  * @param moby The moby's PSX address.
  * @param f Receives the fields.
@@ -3915,6 +3935,7 @@ static int build_moby_record_fields(CPUState* cpu, uint32_t moby, moby_fields* f
     /* m_DepthOffset (top byte of the +0x44 word) -> w0 bits 16-23, like the .s
      * cull [@8001F464..F46C] - the render walk's OT near-pull reads it there. */
     f->w0 |= (cpu->read_word(moby + game_layout.moby.angle_off + 0u) >> 24) << 16;
+    f->w0 |= cpu->read_byte(moby + game_layout.moby.size_off);
     f->mscol = cpu->read_word(moby + moby_game.spec_colour_off);                 /* m_SpecularMetalColor */
     f->metal = (int)((f->mscol >> 24) & 0xFFu);
     /* M = ProjMatrix . Ry . Rx . Rz(m_Rotation) - the SAME euler compose the shaded
@@ -3942,7 +3963,8 @@ static int build_moby_record_fields(CPUState* cpu, uint32_t moby, moby_fields* f
      * that derives it. Every pass reaches the centre through that call, so the
      * canonical present and the alpha-1 sub-tick present of the same tick read
      * one number. */
-    build_moby_record_tr(cpu, moby, f->TR_frac);
+    build_moby_record_tr(cpu, moby, f->centre);
+    memcpy(f->TR_frac, f->centre, sizeof f->TR_frac);
     return 1;
 }
 
@@ -4196,10 +4218,10 @@ static int moby_led_gone(uint32_t m) OP_REQUIRES(sim) {
 static long s_us_rvdec, s_us_rvfields, s_us_reveal;
 static int tier_dbg_on(void);
 static int occl_record_culled(CPUState* cpu, uint32_t moby) OP_REQUIRES(sim);
-static void occl_cache_update(CPUState* cpu, uint32_t moby, const proj_xy* p, int n,
-                              const double tr[3], uint32_t header);
+static void occl_origin(CPUState* cpu, uint32_t moby, double c[3]);
+static void occl_cache_update(CPUState* cpu, uint32_t moby, const proj_xy* p, int n, const moby_fields* f);
 static int occl_confirm(CPUState* cpu, uint32_t moby, const proj_xy* p, int n,
-                        const double tr[3], uint32_t header) OP_REQUIRES_SHARED(sim);
+                        const moby_fields* f) OP_REQUIRES_SHARED(sim);
 static uint32_t s_occl_prov_moby;   /* defined with the occlusion cache */
 static int occl_confirm_on(void);
 /* OPENPETE_MOBY_OCCL_VERIFY bracket for cull sites ahead of the occlusion
@@ -4248,6 +4270,7 @@ typedef struct {
 } moby_prev_decode;
 static void moby_record_prev_pose(CPUState* cpu, uint32_t moby, moby_fields* f,
                                   moby_prev_decode* pd);
+static double moby_gpf_subtick(uint32_t moby, int gnow, double frac);
 /* Reveal-walk records per moby_prev_keyframe verdict (MOBY_PREV_SNAP, LERP,
  * HOLD) on sub-tick presents, for the OPENPETE_MOBY_CENSUS pose_snap line. */
 static long s_reveal_verdict[3];
@@ -4307,15 +4330,17 @@ static int reveal_emit_record(CPUState* cpu, uint32_t m, moby_fields* f, int ver
     { uint64_t t0 = tier_dbg_on() ? openpete_phase_now_us() : 0;
       pose_hold_begin(m, f->header, f->header_b, f->frameA, f->frameB, f->w0);
       const double depth_k = moby_record_depth_k(cpu, m, f->header, f->TR_raw[2]);
-      got = moby_decode_project(cpu, f->header, f->header_b, f->frameA, f->frameB, f->w0, pd.dprev, pd.dalpha, -1.0, depth_k, f->TR_raw, f->TR_frac, f->M,
+      const int gpf = moby_rec_gpf(f->w0);
+      got = moby_decode_project(cpu, f->header, f->header_b, f->frameA, f->frameB, f->w0, pd.dprev, pd.dalpha,
+                                gpf ? moby_gpf_subtick(m, gpf, -1.0) : -1.0, depth_k, f->TR_raw, f->TR_frac, f->M,
                                 (const float (*)[3])f->Mf, &dzsf4, moby_record_view(m), s_proj + s_proj_n, MAX_PROJ - s_proj_n);
       moby_sphere_shell_pull(cpu, m, f->header, depth_k, s_proj + s_proj_n, got);
       pose_hold_end(got);
       if (t0) s_us_rvdec += (long)(openpete_phase_now_us() - t0); }
     if (got <= 0) return 0;
-    if (!ver_check && occl_confirm(cpu, m, s_proj + off, got, f->TR_frac, f->header)) return -1;
+    if (!ver_check && occl_confirm(cpu, m, s_proj + off, got, f)) return -1;
     if (ver_check) occl_verify_end(m, s_proj + off, got);
-    else occl_cache_update(cpu, m, s_proj + off, got, f->TR_frac, f->header);
+    else occl_cache_update(cpu, m, s_proj + off, got, f);
     for (int j = 0; j < got; j++) s_proj[off + j].rec = s_nrecs;
     s_recs[s_nrecs] = (rec_meta){ .addr = 0u, .proj_off = off, .proj_n = got,
         .header = f->header, .header_b = f->header_b,
@@ -4734,11 +4759,10 @@ static int moby_reveal_confirm(CPUState* cpu, uint32_t m) OP_REQUIRES_SHARED(sim
     if (!moby_canon_row_scale(cpu, rec, &R, Mf)) moby_canon_mf(cpu, &R, Mf);
     int zsf4 = record_zsf4(cpu, &R);
     const int got = moby_project_record(cpu, &R, (const float (*)[3])Mf, &zsf4, buf, 1024);
-    double tr[3];
-    const double* trp = NULL;
-    if (!game_layout.moby.rec_tr_final && R.moby >= 0x80000000u) { build_moby_record_tr(cpu, R.moby, tr); trp = tr; }
-    else if (moby_record_centre_final(cpu, R.moby, R.header, tr)) trp = tr;
-    if (!occl_confirm(cpu, m, buf, got, trp, R.header)) return 0;
+    moby_fields f;   /* the two fields occl_cache_update reads */
+    f.header = R.header;
+    occl_origin(cpu, m, f.centre);
+    if (!occl_confirm(cpu, m, buf, got, &f)) return 0;
     moby_rec_append_pop();
     return 1;
 }
@@ -15387,6 +15411,7 @@ static int on_draw_regular(CPUState* cpu, uint32_t addr) {
     static int s_in = 0; if (s_in) return 0; s_in = 1;
     msc_reset(0);
     terrain_heavy_fog_refresh(cpu);                /* the level fog class moby_lift_tier reads */
+    pose_hold_array(moby_array_head(cpu));
     fade_snap_clear();                             /* refresh per-moby ZSF4 fade snapshot this canonical frame */
     moby_prop_scene_latch(cpu);
     s_pass_overlay = moby_overlay_pass_now(cpu);
@@ -18571,10 +18596,11 @@ typedef struct { uint32_t moby; float x0, y0, x1, y1, vz_min; unsigned tick;
                  uint32_t sim_tick;
                  float mot, mot_vz;      /* measured screen / view-Z motion per VBL (px, world units) */
                  /* Anchor for the extraction-free bounds refresh below: the
-                  * record's origin projection, view-space TR.z, model radius
-                  * and class at the last REAL extraction. Written only there,
-                  * so a refresh re-derives from a fixed reference and cannot
-                  * drift however long a moby stays hidden. */
+                  * projection and view-Z (quarter-world units) of the moby's
+                  * centre (occl_origin), model radius and class at the last
+                  * REAL extraction. Written only there, so a refresh re-derives
+                  * from a fixed reference and cannot drift however long a moby
+                  * stays hidden. */
                  float asx, asy, atrz, arad; uint16_t acls; } occl_rect_t;
 #define OCCL_HASH_N 1024                       /* power of two; ~500 live mobys max */
 static occl_rect_t s_occl_cache[OCCL_HASH_N];
@@ -18664,6 +18690,27 @@ int moby_project_origin(const double tr[3], double* sx, double* sy) {
  * OCCL_ANCHOR_MAX_VBL so no rect survives a scene indefinitely. */
 #define OCCL_ANCHOR_MAX_VBL 64u
 
+/** @brief The centre the occlusion cache anchors a moby's bounds at and rebuilds them around, in quarter-world view units.
+ *
+ * The refresh takes the ratio of its centre to the anchor's and adds the
+ * model radius, which is in quarter-world units, so the anchor and the
+ * refresh both take moby_centre_at's centre at the moby's position on this
+ * present: the world position plus, on a game that replays records, the
+ * motion between the two ticks (moby_record_world_offset). A decode derives
+ * the same centre on the way to its translation and hands it over
+ * (moby_fields.centre); the translation itself is not it, since the cull of
+ * such a game stores the centre times 4 / 2^shift times size / 32
+ * (moby_record_centre_final), and a held pose rescales that once more
+ * (moby_fields_hold_retranslate).
+ * @param cpu The guest CPU state, read only.
+ * @param moby The Moby address.
+ * @param c Receives the centre. */
+static void occl_origin(CPUState* cpu, uint32_t moby, double c[3]) {
+    double woff[3] = { 0.0, 0.0, 0.0 };
+    if (game_layout.moby.rec_tr_final) moby_record_world_offset(moby, woff);
+    moby_centre_at(cpu, moby, woff, c);
+}
+
 /** @brief Rebuild a cached record's screen rect and nearest view-Z from the current camera, without decoding.
  *
  * Refuses (0) an entry with no usable anchor (radius, TR.z or view-Z not
@@ -18685,7 +18732,7 @@ static int occl_refresh_bounds(CPUState* cpu, uint32_t moby, const occl_rect_t* 
     if ((unsigned)(openpete_frame - e->tick) > OCCL_ANCHOR_MAX_VBL) return 0;
     if ((uint16_t)cpu->read_half(moby + game_layout.moby.class_off) != e->acls) return 0;   /* slot recycled */
     double tr[3], sx, sy;
-    build_moby_record_tr(cpu, moby, tr);
+    occl_origin(cpu, moby, tr);
     if (!moby_project_origin(tr, &sx, &sy)) return 0;   /* too near to project: extract */
     double H     = s_view.H_eff;
     double scale = (double)e->atrz / tr[2];                  /* screen px per anchor px */
@@ -19027,17 +19074,16 @@ static int occl_confirm_on(void) {
  * @param moby The Moby address.
  * @param p The decode's projected vertices.
  * @param n Their count.
- * @param tr The decode's view-space translation, or NULL.
- * @param header The AnimationHeader whose radius byte bounds the model.
+ * @param f The decode's fields, read as occl_cache_update reads them.
  * @return 1 when the decode's bounds cull the moby, else 0. */
 static int occl_confirm(CPUState* cpu, uint32_t moby, const proj_xy* p, int n,
-                        const double tr[3], uint32_t header) OP_REQUIRES_SHARED(sim) {
+                        const moby_fields* f) OP_REQUIRES_SHARED(sim) {
     const int prov = s_occl_prov_moby == moby && moby != 0u;
     const int held = prov && s_occl_prov_held;
     s_occl_prov_moby = 0u;
     s_occl_prov_held = 0;
     if (!prov || n <= 0 || !occl_confirm_on()) return 0;
-    occl_cache_update(cpu, moby, p, n, tr, header);
+    occl_cache_update(cpu, moby, p, n, f);
     s_occl_held_n += held;
     if (!occl_record_decide(cpu, moby)) return 0;
     s_occl_confirmed++;
@@ -19393,17 +19439,17 @@ static void occl_proj_bounds(const proj_xy* p, int n, float* px0, float* py0,
  *
  * Motion is the rect-centre step and the view-Z step per VBL against the same
  * moby's previous entry, 0 on a first sighting or slot collision. The anchor
- * (origin projection, TR.z, radius, class) is rewritten here only; it is
- * left unusable (radius 0) when the header is below KSEG0, tr is NULL, or
- * TR.z is too near to project.
+ * (the centre's projection and view-Z, radius, class) is rewritten here only;
+ * its centre is the one occl_refresh_bounds rebuilds around (occl_origin). It
+ * is left unusable (radius 0) when the header is below KSEG0 or the centre is
+ * too near to project.
  * @param cpu The guest CPU state, read only.
  * @param moby The Moby address.
  * @param p The record's projected verts.
  * @param n Their count; 0 or less changes nothing.
- * @param tr The record's view-space translation, or NULL.
- * @param header The AnimationHeader whose radius byte bounds the model. */
-static void occl_cache_update(CPUState* cpu, uint32_t moby, const proj_xy* p, int n,
-                              const double tr[3], uint32_t header) {
+ * @param f The decode's fields: centre is the anchor's centre, header the
+ *        AnimationHeader whose radius byte bounds the model. No other is read. */
+static void occl_cache_update(CPUState* cpu, uint32_t moby, const proj_xy* p, int n, const moby_fields* f) {
     if (n <= 0) return;
     float x0, y0, x1, y1, vzm;
     occl_proj_bounds(p, n, &x0, &y0, &x1, &y1, &vzm);
@@ -19424,18 +19470,18 @@ static void occl_cache_update(CPUState* cpu, uint32_t moby, const proj_xy* p, in
     }
     e->moby = moby; e->x0 = x0; e->y0 = y0; e->x1 = x1; e->y1 = y1;
     e->vz_min = vzm; e->tick = openpete_frame; e->sim_tick = openpete_loop_anchor_ticks();
-    /* Anchor for the extraction-free refresh: this pose's origin projection and
-     * TR.z, plus the model radius (AnimationHeader byte[7] << 4, the same
+    /* Anchor for the extraction-free refresh: the centre's projection and
+     * view-Z, plus the model radius (AnimationHeader byte[7] << 4, the same
      * bounding radius the .s cone cull biases by @8001F2A0) and the class the
      * radius belongs to. A record whose origin will not project (too near) still
      * refreshes bounds by extracting, so the anchor is simply left unusable. */
     e->arad = 0.0f;
-    if (header >= 0x80000000u && tr && tr[2] > 1.0) {
+    if (f->header >= 0x80000000u) {
         double asx, asy;
-        if (moby_project_origin(tr, &asx, &asy)) {
+        if (moby_project_origin(f->centre, &asx, &asy)) {
             e->asx  = (float)asx; e->asy = (float)asy;
-            e->atrz = (float)tr[2];
-            e->arad = (float)((int)cpu->read_byte(header + game_layout.moby.anim_radius) << 4);
+            e->atrz = (float)f->centre[2];
+            e->arad = (float)((int)cpu->read_byte(f->header + game_layout.moby.anim_radius) << 4);
             e->acls = (uint16_t)cpu->read_half(moby + game_layout.moby.class_off);
         }
     }
@@ -19460,14 +19506,19 @@ static void occl_cache_update(CPUState* cpu, uint32_t moby, const proj_xy* p, in
  * two states do not bracket one tick of motion. A record that held prev on
  * every capture up to the change is not stale however long it held it, so a
  * moby that rests and then moves sweeps its first move.
+ *
+ * The canonical walk gets no pair: it draws the tick's own state and has no
+ * present instant, so a phase taken there would read the wall clock and move
+ * the record along its previous step.
  * @param moby The Moby address.
  * @param t Receives the phase when a pair is returned.
  * @return The interp object, or NULL when no term built on the pair may be
- *         applied: no pair, a slot that changed class or allocation
- *         (moby_pair_reborn) between the two states, or a stale pair, where
- *         the gap is a discontinuity rather than motion and the record's own
- *         pose is what to keep. */
+ *         applied: no sub-tick view open, no pair, a slot that changed class
+ *         or allocation (moby_pair_reborn) between the two states, or a stale
+ *         pair, where the gap is a discontinuity rather than motion and the
+ *         record's own pose is what to keep. */
 static const openpete_interp_obj_t* moby_record_pair(uint32_t moby, double* t) {
+    if (!openpete_subtick_view_active()) return NULL;
     const openpete_interp_obj_t* o = moby_interp_find(moby);
     if (!o || !o->have_prev || o->prev_ns == 0 || o->curr_ns <= o->prev_ns) return NULL;
     uint16_t pcls, ccls;
@@ -19843,16 +19894,19 @@ static void moby_sphere_shell_pull(CPUState* cpu, uint32_t moby, uint32_t header
  * @param cpu The guest CPU state, read only.
  * @param moby The Moby address.
  * @param header The record's AnimationHeader, for the shift.
+ * @param c Receives the centre before the scaling, a wrapped one's too; not
+ *        written when a moby or header that is not an address, or the game's
+ *        cull kind, returns 0.
  * @param tr Receives the translation when one is returned.
  * @return 1 when tr was written; 0 on a game whose cull does not store the
  *         final translation, when moby or header is not an address, or for a
  *         wrapped sized centre. */
-static int moby_record_centre_final(CPUState* cpu, uint32_t moby, uint32_t header, double tr[3]) {
+static int moby_record_centre_final(CPUState* cpu, uint32_t moby, uint32_t header, double c[3], double tr[3]) {
     if (!game_layout.moby.rec_tr_final || moby < 0x80000000u || header < 0x80000000u) return 0;
     int sh = (int)(cpu->read_byte(header + game_layout.moby.anim_scale_off) & 0xFFu);
     if (sh > 30) sh = 30;
     const double k = 4.0 / (double)(1u << sh);
-    double mw[3], c[3];
+    double mw[3];
     moby_record_world_offset(moby, mw);
     moby_centre_at(cpu, moby, mw, c);
     const double size = moby_record_size_at(cpu, moby);
@@ -20323,8 +20377,8 @@ static void moby_fields_pose_from_snapshot(CPUState* cpu, uint32_t moby, moby_fi
     moby_pose_t pose;
     if (!moby_snapshot_curr_pose(cpu, moby, &oc, &pose)) return;
     const moby_fields before = *f;
-    /* keep the snapshot's m_DepthOffset in bits 16-23 (OT pull) */
-    f->w0 = (uint32_t)oc->curr[game_layout.moby.angle_off + 3u] << 16;
+    /* the snapshot's m_DepthOffset in bits 16-23 (OT pull) and scale byte in 0-7 */
+    f->w0 = (uint32_t)oc->curr[game_layout.moby.angle_off + 3u] << 16 | oc->curr[game_layout.moby.size_off];
     moby_fields_set_pose(f, &pose);
     s_pose_snap.applied++;
     if (f->header != before.header || f->header_b != before.header_b ||
@@ -20595,7 +20649,7 @@ static int record_replay_fields(CPUState* cpu, uint32_t rec, uint32_t moby, moby
     rot_bins[record_rotation_to_present(cpu, f, moby)]++;
     record_replay_mf(cpu, f, moby, (const int (*)[3])LR.M);
     double ctr[3];
-    if (moby_record_centre_final(cpu, moby, f->header, ctr))
+    if (moby_record_centre_final(cpu, moby, f->header, f->centre, ctr))
         memcpy(f->TR_frac, ctr, sizeof ctr);
     return 1;
 }
@@ -21300,20 +21354,17 @@ static int rex_rec_fields(CPUState* cpu, uint32_t rec, uint32_t moby, moby_field
       if (t0) s_us_fields += (long)(openpete_phase_now_us() - t0);
       if (!bok) return 0; }   /* shaded -> handled separately */
     moby_fields_pose_from_snapshot(cpu, moby, f);
-    /* .s far-skip parity: the host-rebuilt w0 has no low byte (the GPF-TR
-     * scale), so moby_decode_project's mirror of .L8001F888 can't fire on
-     * sub-ticks. Re-apply the canonical verdict from the LIVE record's w0 +
+    /* .s far-skip parity: moby_decode_project's mirror of .L8001F888 would
+     * decide on this present's TR.z. Apply the canonical verdict from the LIVE record's w0 +
      * TR.z (frozen per tick - no sub-tick boundary flicker), else a GPF-far
      * moby the game popped out draws on intermediates only. */
     moby_record_t LR; int lrok = moby_game.read_record(cpu, rec, &LR);
     uint32_t rw0 = lrok ? LR.w0 : 0u;
+    f->w0 = (f->w0 & ~0xFFu) | (rw0 & 0xFFu);   /* the decode's GPF byte is the live record's */
     if ((rw0 & 0xFFu) != 0u && f->header >= 0x80000000u) {
         int msc  = (int)(cpu->read_byte(f->header + game_layout.moby.anim_scale_off) & 0xFFu);
         int ir3  = (int)(int16_t)((LR.TR_raw[2] << 2) >> msc);
         if ((((int)(rw0 & 0xFFu) * ir3) >> 5) > 63000) return 0;
-        /* thread the live GPF byte into the decode so the sub-tick pose
-         * projects at the same GPF-rescaled translation */
-        f->w0 = (f->w0 & ~0xFFu) | (rw0 & 0xFFu);
         /* Frozen per tick, the on-screen scale steps at the tick rate
          * under --render-fps: the sub-tick decode takes the lerped byte. */
         *gpf_frac = moby_gpf_subtick(moby, (int)(rw0 & 0xFFu), *gpf_frac);
@@ -21410,12 +21461,12 @@ static void rex_rec_commit(CPUState* cpu, int is_spec, uint32_t rec, uint32_t mo
     moby_late_trace(cpu, moby, 0u, s_proj + off, got, s_late_ghost_pass);
     s_occl_prov_moby = J->prov;
     s_occl_prov_held = J->prov_held;
-    if (!J->ver_check && occl_confirm(cpu, moby, s_proj + off, got, f->TR_frac, f->header)) {
+    if (!J->ver_check && occl_confirm(cpu, moby, s_proj + off, got, f)) {
         occl_pass_culled(moby, is_spec, culled, culled_n);
         return;
     }
     if (J->ver_check) occl_verify_end(moby, s_proj + off, got);
-    else occl_cache_update(cpu, moby, s_proj + off, got, f->TR_frac, f->header);
+    else occl_cache_update(cpu, moby, s_proj + off, got, f);
     sp->tr = msp_mark(MSP_R_CONF, sp->tr, MSP_RSTRIDE); sp->part = MSP_R_META;
     for (int j = 0; j < got; j++) s_proj[off + j].rec = s_nrecs;
     const moby_prev_decode* pd = &J->pd;

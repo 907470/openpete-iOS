@@ -15,6 +15,7 @@
 #include "mod_vec.h"
 #include "openpete_workpool.h"   /* OPENPETE_CACHE_LINE */
 #include "rhi.h"
+#include "nr_filter_plan.h"   /* NR_FORMS_KEPT */
 
 /* A freeze backdrop render target and what it holds. A scene rendered into
  * it at a widen wf holds its 4:3 picture in the centre 1/wf of the width;
@@ -36,7 +37,7 @@ typedef struct {
     rhi_device   *dev;
     rhi_texture  *vram_tex;           /* the PSX VRAM mirror (R16_UINT), read through the ported PSX sampler */
     rhi_buffer   *fs_quad_vb;         /* full-target (-1..1) quad, UV 0..1 (RT copies) */
-    int           win_w, win_h; /* last-known pixel size, for resize detection */
+    _Atomic(int)  win_w, win_h; /* last-known pixel size: written by the display's owner, read by the sim's text layout too */
     bool          enabled;
     bool          headless;     /* surfaceless capture (no window/present); screenshots only */
     /* Native scene extraction and interpolation are running: the feature
@@ -86,6 +87,7 @@ typedef struct {
     unsigned      words_presents, words_verts;   /* composes that uploaded words, and their vertices */
     unsigned      words_refused; /* uploads refused because the host side held fewer vertices (cz_words_upload) */
     int           words_filter; /* 1 once a requested variant's texel filter covered model faces */
+    const struct openpete_filter *forms_last[NR_FORMS_KEPT];   /* the filters whose modules are kept, the latest first (nr_forms_note) */
     unsigned      variants_shown; /* rebuilds installed: moves when the drawn pipeline variant does (variant_shown) */
     float         p0_cx, p0_hx, p0_hy; /* panel-0 fitted rect (clip space, cy=0) - the 4:3 CONTENT sub-rect */
     /* Target display aspect (W/H), from --aspect. 0 = AUTO (the default):

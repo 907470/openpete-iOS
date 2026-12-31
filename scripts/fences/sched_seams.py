@@ -131,6 +131,8 @@ ATOMICS = {
     "tests/sched/present/gen/ring_extract.c": {
         "s_resize.immediate_at_ns": ("outside", "time of the last fullscreen toggle, written ahead of the size "
                                                 "change; a compose that misses it settles the size as a drag's"),
+        "re:s_nr\\.win_[wh]": ("outside", "the composed size, written and compared by the display owner alone; atomic for "
+                                           "the sim's text layout, which takes no part in the protocol"),
     },
 }
 

@@ -46,7 +46,7 @@ extern "C" {
 /** The remembered reason of a run whose process ended before it. */
 #define OPENPETE_PREP_STOPPED \
     "the game stopped while it made them, by a fault in the mod or because it was forced to close. To try again, " \
-    "switch the mod on (off and on when it is on) and restart the game"
+    "switch the mod on (off and on when it is on)"
 
 /** Why a file is no input under any pattern, for a sentence about it. */
 #define OPENPETE_PREP_NO_INPUT \
@@ -67,7 +67,7 @@ typedef struct openpete_prep_disc {
 
 /** What a result depends on. The arrays and texts belong to the caller. */
 typedef struct openpete_prep_inputs {
-    const char* root;     /**< The store's directory: openpete_paths_data_dir("prepared"). */
+    const char* root;     /**< The store's directory: openpete_paths_prepared_dir. */
     const char* mod_id;
     const char* game;     /**< The running game. */
     const char* mod_dir;
@@ -87,13 +87,19 @@ typedef struct openpete_prep_inputs {
 #define OPENPETE_PREP_NO_DISC_READ 1u
 /** Pass over a remembered failure. */
 #define OPENPETE_PREP_RETRY 2u
+/** Read no file: the hash of each comes from this process's last reading of it, by any call without this flag.
+ * OPENPETE_PREP_UNKNOWN when a file's size or time is another now, or lay within 2 s of that reading, since an edit
+ * within one step of the file system's clock leaves the time as it was. */
+#define OPENPETE_PREP_NO_FILE_READ 4u
+/** Look for no result and no failure: the outcome is a miss with the key. */
+#define OPENPETE_PREP_KEY_ONLY 8u
 
 /** How a long call is watched. A NULL pointer to one stands for all zeros. */
 typedef struct openpete_prep_ctl {
     int (*cancelled)(void* user);                              /**< Nonzero stops the call; may be NULL. */
     void (*progress)(void* user, uint64_t done, uint64_t total); /**< Bytes hashed; may be NULL. */
     void*    user;
-    unsigned flags;                                            /**< OPENPETE_PREP_NO_DISC_READ, OPENPETE_PREP_RETRY. */
+    unsigned flags;                                            /**< OPENPETE_PREP_*. */
 } openpete_prep_ctl_t;
 
 /** How a call ended. */
@@ -102,7 +108,7 @@ typedef enum openpete_prep_state {
     OPENPETE_PREP_MISS,      /**< No result; a run is needed. */
     OPENPETE_PREP_FAILED,    /**< No result, and the mod refused these inputs before: `why`. */
     OPENPETE_PREP_CHANGED,   /**< The inputs changed during the run; its files are gone. */
-    OPENPETE_PREP_UNKNOWN,   /**< A disc's hash is needed and OPENPETE_PREP_NO_DISC_READ is set. */
+    OPENPETE_PREP_UNKNOWN,   /**< A hash is needed that OPENPETE_PREP_NO_DISC_READ or OPENPETE_PREP_NO_FILE_READ forbids to make. */
     OPENPETE_PREP_CANCELLED,
     OPENPETE_PREP_ERROR,     /**< The disk or an input could not be read or written: `why`. Never remembered. */
 } openpete_prep_state_t;
@@ -169,6 +175,11 @@ int openpete_prep_key_disc(const openpete_prep_key_t* key, const char* game, uin
  * @param ctl How it is watched, or NULL.
  * @param out Receives the outcome: a hit, a miss, a failure, unknown, cancelled or an error. */
 void openpete_prep_lookup(const openpete_prep_inputs_t* in, const openpete_prep_ctl_t* ctl, openpete_prep_found_t* out);
+
+/** @brief Hash the names, sizes and times of the files the patterns match, without reading one.
+ * @param in The inputs.
+ * @param out Receives 64 hex digits and a NUL, equal while no file was written, added or removed. */
+void openpete_prep_files_stamp(const openpete_prep_inputs_t* in, char out[65]);
 
 /** @brief Release what an outcome holds.
  * @param found The outcome; its key and its outputs become NULL. */
@@ -266,12 +277,25 @@ int openpete_prep_disc_hashes(void);
 
 /** @brief Delete everything stored for one mod and game.
  *
- * The caller has made sure that this process uses none of it.
+ * The caller has made sure that this process uses none of it. A copy of the
+ * mod's object that is still loaded can stay on Windows, for a later clean.
  * @param root The store's directory.
  * @param mod_id The mod, installed or not.
  * @param game The game.
- * @return 0 when nothing is left, 1 when another process or a run of this one uses it, -1 when something could not be deleted. */
+ * @return 0 when no result is left, 1 when another process or a run of this one uses it, -1 when something could not be deleted. */
 int openpete_prep_remove(const char* root, const char* mod_id, const char* game);
+
+/** Receives what one mod and game take: the ids are the names of their directories. */
+typedef void (*openpete_prep_size_fn)(void* user, const char* mod_id, const char* game, uint64_t bytes);
+
+/** @brief Add up the sizes of everything stored, mod by mod and game by game, without opening a file.
+ *
+ * A mod and game with nothing but empty files, a lock or copies of the mod's
+ * object are left out, and so is a link.
+ * @param root The store's directory; one that is missing holds nothing.
+ * @param row Called once for each mod and game, in no order.
+ * @param user Passed to @p row. */
+void openpete_prep_sizes(const char* root, openpete_prep_size_fn row, void* user);
 
 #ifdef __cplusplus
 }

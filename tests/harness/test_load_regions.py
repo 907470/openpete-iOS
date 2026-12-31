@@ -2,12 +2,13 @@
 """tests/harness/test_load_regions.py - the state a level load fills is compared
 inside the load: one flipped bit of any of its regions fails the row.
 
-Each case copies the golden of games/spyro-1/reference-ares/oracle.conf, flips
+Each case copies the golden of games/spyro-1/oracle.conf, flips
 one bit of one region's hash at a record inside the demo's first level load,
 renews the hash in the manifest, runs tests/harness/check_psx_oracle.sh on the
-copy and requires exit 2 at that record and region. The regions are the ones a
-load changes while its sectors arrive; the manifest flags most of them
-cd_load_transient, and a rule that excused them inside a load would pass here.
+copy, in a checkout of links whose own list of digests names it, and requires
+exit 2 at that record and region. The regions are the ones a load changes while
+its sectors arrive; the manifest flags most of them cd_load_transient, and a
+rule that excused them inside a load would pass here.
 
 Usage: test_load_regions.py [REGION...] (OPENPETE_BIN and OPENPETE_BIOS as the gate's)
 Exit: 0 every case failed as it must; 1 one did not, a refused copy
@@ -27,8 +28,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts/lib"), str(ROOT / "tools")]
 import hostenv  # noqa: E402
 import oracle_goldens  # noqa: E402
+import test_golden_identity as identity  # noqa: E402
 
-RECIPE = "games/spyro-1/reference-ares/oracle.conf"
+RECIPE = "games/spyro-1/oracle.conf"
 GOLDEN = oracle_goldens.own_set("spyro-1", "psxtrace-demo-20k.bin")
 REGIONS = ("g_CDMaxReadTime", "g_CDReadTime", "g_CdMusic_head", "g_CdMusic_tail", "g_CdState", "g_DynMobys_pool",
            "g_Environment_g_Buffers", "g_LevelMobys_pool", "g_LoadStage", "g_NewCyclorama", "g_Sparx_moby", "g_Spu",
@@ -70,9 +72,9 @@ def spoiled(scratch: Path, region: str, record: int) -> Path:
     return copy
 
 
-def gate(golden: Path, binary: str) -> subprocess.CompletedProcess:
-    """Run the gate on a golden with a program as openpete and return the finished process, stderr in stdout."""
-    return subprocess.run([ROOT / "tests/harness/check_psx_oracle.sh", "--game", "spyro-1", "--recipe", RECIPE, golden], cwd=ROOT,
+def gate(golden: Path, binary: str, tree: Path = ROOT) -> subprocess.CompletedProcess:
+    """Run the gate of the checkout TREE on a golden with a program as openpete and return the finished process, stderr in stdout."""
+    return subprocess.run([tree / "tests/harness/check_psx_oracle.sh", "--game", "spyro-1", "--recipe", RECIPE, golden], cwd=tree,
                           env=dict(os.environ, OPENPETE_BIN=binary), text=True, errors="replace", stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT)
 
@@ -94,7 +96,8 @@ def main() -> int:
     failed = 0
     for region in sys.argv[1:] or REGIONS:
         with tempfile.TemporaryDirectory() as scratch:
-            run = gate(spoiled(Path(scratch), region, RECORD), binary)
+            copy = spoiled(Path(scratch), region, RECORD)
+            run = gate(copy, binary, identity.holding(Path(scratch) / "checkout", "spyro-1", copy))
         line = re.search(r"DIVERGED \((\S+)\) at frame=(\d+) region=\d+ \((\w+)\)", run.stdout)
         found = line.groups() if line else None
         good = run.returncode == 2 and found is not None and found[1:] == (str(RECORD), region)

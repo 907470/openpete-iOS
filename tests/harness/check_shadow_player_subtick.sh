@@ -39,22 +39,24 @@
 # newer tick's scale stands at every alpha. Its start and between comparisons
 # take F-3's points at the newer scale.
 #
-# --quality=high draws the ellipse (--shadow-quality high) and judges it
-# in place of the ring, from the line's " ell=" field. Its outline is how far it
-# reaches from the anchor in 32 directions, on the ground. Per leg:
-#   fit       on both ticks: within LIMIT of the ellipse that this script fits
-#             to the printed ring (its area, centroid and second moments)
-#   start     alpha 0: within LIMIT of F-3's outline
-#   half      alpha 0.5: within HALFTOL of the ellipse fitted to the ring shown
-#             at alpha 0.5. The two are blended differently, so they differ
-#   area      alpha 0.5: the mean of the two ticks' areas on the ground, within 2 %
-#   dark      the darkest point is the anchor
-#   end       alpha 1: F-1's outline
+# --quality=high draws the fan with its smooth outline (--shadow-quality high) and
+# judges that in place of the ring, from the line's " edge=" field: the map from the
+# ground to the outline's plane and the sixteen radii its curve runs over. A radius
+# along its own direction, taken back to the ground, is a point of the outline. Per
+# leg:
+#   fit       on both ticks: every point within LIMIT of the printed ring's
+#   start     alpha 0: every point within LIMIT of F-3's
+#   even      alpha 0.5: every radius the mean of its two ticks', within 0.01
+#   half      alpha 0.5: every point within HALFTOL of the ring's shown at alpha
+#             0.5. The two are turned differently, so they differ
+#   end       alpha 1: every point F-1's
+# On a snap leg F-3's points and radii are taken at the newer scale. What the curve
+# does between the points is shadow_outline_test's.
 #
 # Verdict line per row:
 #   [shadow-player-subtick] game=<g> bk2=<b> legs=<n> turning=<n> tied=<n> snaps=<n>
 #       ground=<n> start=<units> between=<units> yaw=<e> end=<units> verdict=PASS|FAIL
-#   with quality=high after bk2, and fit, start, half, area, dark, end
+#   with quality=high after bk2, and fit, start, even, half, end
 #
 # Usage: tests/harness/check_shadow_player_subtick.sh [--game SLUG]
 #          [--build-dir=DIR] [--quality=high]
@@ -66,19 +68,20 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 QUALITY=classic
+pg_only "--game: --game= --build-dir= --quality=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --quality=classic|--quality=high) QUALITY="${a#--quality=}";;
-        --quality*) echo "shadow-player-subtick: --quality=classic or --quality=high" >&2; exit 64;;
+        --quality*) echo "shadow-player-subtick: --quality=classic or --quality=high" >&2; exit 2;;
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
     esac
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 LIMIT=1.0 YAWTOL=0.25 TURN=2
-HALF=()   # HALFTOL, given to the judge for the ellipse alone
+HALF=()   # HALFTOL, given to the judge for the smooth outline alone
 [[ "$QUALITY" == classic ]] || HALF=(4.0)
 MANIFEST="$(pg_corpus_manifest "$GAME" shadow-player-subtick-corpus.manifest)"
 pg_manifest "$MANIFEST" line

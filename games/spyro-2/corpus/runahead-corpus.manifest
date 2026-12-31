@@ -18,7 +18,7 @@ shady-oasis-flame.bk2 | 1537 | 2
 # the buffer before the copy is taken (68904 pixels). Its rex field is -: the
 # menu's scene holds no actor and no player, so the re-extract pair has nothing
 # to engage on.
-s2-pause-save.bk2 | 3060 | 2 | | card-v6-blank.mcd+s2-create-save.bk2@3000 | - | >0
+s2-pause-save.bk2 | 3060 | 2 | | blank+s2-create-save.bk2@3000 | - | >0
 #
 # glimmer-pogo-dialogue at 1480 is Pogo's dialogue at depth 1. Under depth 1
 # the committed tick's 2D is released during the speculation into a scene of

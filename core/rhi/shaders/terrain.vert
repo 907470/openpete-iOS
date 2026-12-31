@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require   /* [[unroll]] */
+#include "psx_texel_inset.glsl"
 #include "psx_unorm8.glsl"
 #include "psx_viewz.glsl"
 #include "psx_key_contest.glsl"
@@ -2220,11 +2221,13 @@ uint near_rgb(vec3 c) {
     return b.r | b.g << 8 | b.b << 16;
 }
 /* A member's UV from its far and near halves' texels: the drawn half's, its V
- * with the whole-texel scroll base sbase added and then the fraction dv. */
-vec2 near_uv(uvec4 w, uint nearh, uint sbase, float dv) {
+ * with the whole-texel scroll base sbase added and then the fraction dv, moved
+ * into the tile as the stage's own UV is, which a tile off the layout (odd) is
+ * not. */
+vec2 near_uv(uvec4 w, uint nearh, uint sbase, float dv, bool odd) {
     const uvec2 u = nearh == 1u ? uvec2(w.z, w.w) : uvec2(w.x, w.y);
     precise float v = float((u.y + sbase) & 0xFFu) + dv;   /* not fused into the mix that follows */
-    return vec2(float(u.x), v);
+    return vec2(float(u.x), v) + (odd ? vec2(0.0) : op_texel_inset(vec2(u & 31u)));
 }
 #endif
 
@@ -3260,6 +3263,11 @@ void main()
              : hqv ? g.sdv[stile][(subq >> 1) + 1] : g.sdv[stile].x;
         uv.y += uvdv;
     }
+    /* The corners move into the tile; the tile words below read uvBase, the
+     * corners as they were. The step is taken from a corner's place in the
+     * 32-texel block, which on an odd tile is not its place in the tile, so
+     * such a tile keeps its corners. */
+    if (oddTile == 0u) uv += op_texel_inset(mod(uvBase - vec2(0.0, float(sbase)), 32.0));
 #ifdef TERRAIN_OUT_SHADE
     /* The tile bound of the texel filter (terrain_shade.glsl ter_tex_block),
      * written under a filter or a census (TER_TEX_CARRIER) only: no nearest
@@ -3378,7 +3386,7 @@ void main()
          * (self + 1) or b (self + 2 mod 3). Reads main's self, dbg_half, sbase,
          * scrollOn and uvdv. */
 #define MEMBER_UV(K) near_uv((K) == self ? inUV : (K) == (self == 2 ? 0 : self + 1) ? inCtxAUV : inCtxBUV, \
-                             dbg_half, sbase, scrollOn ? uvdv : 0.0)
+                             dbg_half, sbase, scrollOn ? uvdv : 0.0, oddTile != 0u)
         for (int j = 0; j < 2; j++) {
             if (j == 1 && ab.x == ab.y) break;
             M[j].uv = MEMBER_UV(mp[j]);

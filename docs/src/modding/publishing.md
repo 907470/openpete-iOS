@@ -4,10 +4,11 @@
 
 A mod must not contain data derived from a Spyro disc: no models,
 textures, sounds, level payloads, or code overlays, and no patch whose
-plaintext is game data. Ship a generator the player runs once against
-their own disc image, writing the derived files into `assets/` on their
-machine. State what the generator needs to run (a shell, python3) and
-how a Windows player runs it, from Git Bash or WSL or by hand.
+plaintext is game data. Ship the code that makes such files from the
+player's own disc, as the mod's [prepare step](prepare.md): openpete runs it
+when the mod needs the files, and the player runs nothing by hand. What
+the step wrote stands outside the mod's folder, so a zip of the folder
+does not contain it.
 Original content (a synthesised sound, a painted texture, a model you
 built) is yours to ship.
 
@@ -86,7 +87,9 @@ addresses; each such call logs a warning.
 
 `<sdk>` is the engine's `sdk/` directory and `<game>` one of `spyro-1`,
 `spyro-2`, `spyro-3`; build once per game the manifest selects. These are
-the engine's own compile flags less `-g`.
+the engine's own compile flags less `-g`. A source that includes
+`openpete_mod_prepare.h` needs no further option, and the object exports
+`openpete_mod_prepare` beside `openpete_mod_entry`.
 
 Linux:
 

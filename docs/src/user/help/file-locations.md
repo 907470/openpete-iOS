@@ -2,8 +2,8 @@
 
 `openpete --config-report`<!-- id: flag:--config-report --> prints
 the config files, the save target and the `cards`, `states`, `logs`,
-`library`, `mods`, `assets`, `bk2`, `screenshots` and `bugreports` folders as
-this install resolves them, then exits. `cache` lies beside `logs`.
+`library`, `mods`, `assets`, `bk2`, `screenshots`, `bugreports` and
+`cache/prepared` folders as this install resolves them, then exits.
 
 ## What OpenPete writes
 
@@ -16,7 +16,7 @@ this install resolves them, then exits. `cache` lies beside `logs`.
 | `logs/` | `openpete.log` for the current run, `openpete.log.1` for the one before, up to `openpete.log.15` for the oldest kept; `hang-trace.bin` and `hang-ram.bin` after the game stopped responding; `openpete-crash.dmp` after a crash on Windows |
 | `openpete-devui.ini` | the [dev overlay](../playing/dev-overlay.md)'s window positions, one file shared by every game |
 | `update-check.toml` | the launcher's last [update check](../getting-started/updates.md): its time, result and the newest version found |
-| `cache/` | the graphics pipeline cache and the game page's pictures, one folder per game; safe to delete, rebuilt on the next start |
+| `cache/` | the graphics pipeline cache and the game page's pictures, one folder per game; `cache/prepared/` holds the files that [mods made from your disc](../customizing/mods.md#files-made-from-your-disc), one folder per mod and game. Safe to delete while no game runs: it is all rebuilt on the next start, a mod's files on the next start with that mod, which needs the discs they are made from |
 | `library/` | your ingested disc image and the game code compiled from it |
 | `mods/` | installed mods ([Mods](../customizing/mods.md)) |
 | `assets/` | your texture, music and sound packs |
@@ -71,8 +71,8 @@ program's folder is not writable, per-user is used and the log says so.
 === "Linux tar.xz"
 
     Per-user is the default, with the same folders as the AppImage. A
-    `library/`, `mods/`, `assets/`, `bk2/`, `screenshots/` or `bugreports/` folder that
-    already exists next to the program, and is writable, is used in place
+    `library/`, `mods/`, `assets/`, `bk2/`, `screenshots/` or `bugreports/`
+    folder that already exists next to the program, and is writable, is used in place
     of the per-user one.
 
     With `portable = true` in the `openpete.toml` next to the program,

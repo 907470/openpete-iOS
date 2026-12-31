@@ -33,7 +33,9 @@
 #   include  hard.frag with its example in an included file, which is edited once
 #            the material is compiled; the filter goes on after that
 # and one ships the module include compiled, without its source, and only loads:
-#   prebuilt the log names it as a material the filter does not reach
+#   prebuilt the log names it as a material the filter does not reach; with its
+#            channel turned to terrain it warns of the cached ground too, and on
+#            Spyro it does not
 # Four at nearest on Spyro alone, of a material with specialization constants
 # whose ids its contract does not declare, though engine stages do:
 #   ids      magenta where one of them lost its default
@@ -70,13 +72,14 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 OUT="" ARGS=()
+pg_only "--game: --game= --out:" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 [ "$GAME" = spyro-1 ] || { echo "[matruns] SKIP: no view for $GAME"; exit 64; }
 pg_resolve "$GAME"
 [ -x "$PG_BIN" ] || { echo "[matruns] SKIP: no binary at $PG_BIN"; exit 64; }
@@ -164,8 +167,9 @@ include_leg() {
     echo '#include "body.glsl"' >> "$sh/hard.frag"
     sed -i 's#^frag .*#frag    = "shaders/hard.frag"#; s#^channel .*#channel = "player"#' "$md/mat-fx-runs/mod.toml"
     rm -f "$log"
-    # Beside the run: the edit follows the last of the four modules the material compiles.
-    ( for _ in $(seq 6000); do
+    # Beside the run, for as long as it lasts, since its start may wait for a timing window: the edit follows the last of the
+    # four modules the material compiles.
+    ( while kill -0 $$ 2>/dev/null; do
           compgen -G "$md/mat-fx-runs/.build/shaders/shaders_hard.frag.actor.*.hash" >/dev/null && { echo "// edited" >> "$sh/body.glsl"; exit; }
           sleep 0.05
       done ) &
@@ -217,6 +221,18 @@ prebuilt_leg() {
         echo "[matruns] FAIL: prebuilt: the log does not name the material the filter leaves out (log $log)"; fail=1
     else
         echo "[matruns]   prebuilt: the log names the material the filter leaves out"
+    fi
+    local ground="hard.frag: it is not drawn on the ground while the terrain cache is on" tlog="$WORK/prebuilt-terrain.log"
+    rm -rf "${md:?}-terrain"
+    cp -r "$md" "$md-terrain"
+    sed -i 's#^channel .*#channel = "terrain"#' "$md-terrain/mat-fx-runs/mod.toml"
+    prebuilt_run "$tlog" "$md-terrain"
+    if ! grep -qaF "$ground" "$tlog"; then
+        echo "[matruns] FAIL: prebuilt: no warning of the cached ground on a terrain material (log $tlog)"; fail=1
+    elif grep -qaF "$ground" "$log"; then
+        echo "[matruns] FAIL: prebuilt: a warning of the cached ground on a material of Spyro (log $log)"; fail=1
+    else
+        echo "[matruns]   prebuilt: the log warns of the cached ground on terrain alone"
     fi
 }
 prebuilt_leg

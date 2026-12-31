@@ -363,3 +363,9 @@ winter_tundra@bilinear-walk | pos=(62567, 63592, 27636) yaw=756 pitch=97 | | --t
 mystic_marsh@bilinear | pos=(69053, 80629, 20029) yaw=-1425 pitch=28 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
 # A bird's wing whose outline is transparent texels: the silhouette stays at the nearest texel, the art inside is filtered.
 breeze_harbor@bilinear | pos=(90905, 76685, 11074) yaw=3872 pitch=10 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
+# Affine texture mapping (--texture-mapping affine), the retained terrain cache
+# forced on: ground triangles below the camera, in a sector whose nearest
+# vertex lies between view-Z 16 and 80, where the game splits a triangle into
+# 16. A sector baked without those splits left the triangles out, and the
+# picture showed the level beneath them.
+summer_forest@affine-near | pos=(117200, 25696, 49008) yaw=0 pitch=1020 | | --texture-mapping affine OPENPETE_TERRAIN_CACHE_FORCE=1

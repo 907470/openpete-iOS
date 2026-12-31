@@ -74,6 +74,7 @@ export OPENPETE_VIBRATION=0
 
 FILTER=""; OUT=""; SCALES="0.25 0.5 1"; REPEATS=3; CONTROL=1
 prev=""
+pg_only "--game: --game= --build-dir= --filter= --filter: --out= --out: --scales= --scales: --repeats= --repeats: --no-control" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
@@ -92,7 +93,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 WIDTH=640

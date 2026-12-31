@@ -13,6 +13,7 @@
 #include "openpete_tile_census.h"     /* tc_tri_in_view: the near-cut census's view test */
 #include "openpete_profile.h"         /* OP_PROF_SCOPE: the device service's parts */
 #include "nr/nr_filter.h"             /* the terrain's texel filter */
+#include "nr/nbr_copy.h"              /* the neighbour table's copy and its buffers */
 #include "shaders/terrain_variant.glsl" /* the variant select's terms, shared with terrain.vert */
 #include <SDL3/SDL.h>                 /* the neighbour table's publish lock */
 
@@ -347,6 +348,9 @@ typedef struct {
     uint32_t  svc;                    /* service call count at the push       */
 } tc_retire_ent;
 #define TC_RETIRE_Q 1024
+/* The buffers the texel filter's neighbour table takes turns in: the bound
+ * one, those of the frames in flight and one to spare. */
+#define TC_NBR_BUFS (RHI_FRAMES_IN_FLIGHT + 2)
 
 static struct {
     rhi_device   *dev;
@@ -379,16 +383,13 @@ static struct {
     rhi_buffer   *hd_old[4];
     uint64_t      hd_old_serial[4];
     /* The texel filter's neighbour table at set 4 binding 2 (tc_nbr_flush):
-     * one buffer per publish, sized to it; nbr_old holds the replaced ones
-     * until their frames retire. NULL until a filter publishes a table:
-     * binding 2 then shows 16 bytes of hd_buf, which the shaders read as
-     * no table. */
+     * the bound buffer is one of a few that take turns, each with room for cap
+     * bytes, the publish generation it holds and the frame serial it was last
+     * bound at. */
     rhi_buffer   *nbr_buf;
-    uint32_t      nbr_bytes;          /* bytes nbr_buf holds                  */
+    uint32_t      nbr_bytes;          /* bytes nbr_buf has room for           */
     uint32_t      nbr_w_gen;          /* the publish generation it holds      */
-    int           nbr_old_n;          /* replaced buffers not yet destroyed   */
-    rhi_buffer   *nbr_old[4];
-    uint64_t      nbr_old_serial[4];
+    nbr_buf_t     nbr[TC_NBR_BUFS];
     _Atomic(tc_store *) prev_live;    /* previous-tick store (set 2, binding 1):
                                        * corner records and colour tables     */
     uint32_t      shadow_cap;         /* units prev_shadow holds (>= prev_cap) */
@@ -896,12 +897,13 @@ _Static_assert(TC_HD_SLICES <= 4, "terrain-cache fold table: hd_slice_serial hol
 static const op_lock_cap_t s_nbr_lock;
 static SDL_Mutex *s_nbr_mx;
 static atomic_int s_nbr_once;
-static uint32_t *s_nbr_words OP_GUARDED_BY_CAP(s_nbr_lock);
-static uint32_t s_nbr_nwords OP_GUARDED_BY_CAP(s_nbr_lock);
+static nbr_copy_t s_nbr_copy OP_GUARDED_BY_CAP(s_nbr_lock);
+static int s_nbr_owed OP_GUARDED_BY(sim);                    /* openpete_tercache_nbr_owe */
 static _Atomic(uint32_t) s_nbr_gen;   /* thread-roles: stepped by the publishing sim thread, read by the device thread */
 
-/** @brief Lock the neighbour table's published copy, creating its mutex on first use from any thread. */
-static void tc_nbr_lock(void) OP_ACQUIRE_CAP(s_nbr_lock) OP_NO_THREAD_SAFETY_ANALYSIS
+/** @brief Return the mutex of the neighbour table's published copy, created on first use from any thread.
+ * @return The mutex. */
+static SDL_Mutex *tc_nbr_mutex(void)
 {
     if (atomic_load_explicit(&s_nbr_once, memory_order_acquire) != 2) {
         if (atomic_compare_exchange_strong(&s_nbr_once, &(int){0}, 1)) {
@@ -911,7 +913,17 @@ static void tc_nbr_lock(void) OP_ACQUIRE_CAP(s_nbr_lock) OP_NO_THREAD_SAFETY_ANA
             while (atomic_load_explicit(&s_nbr_once, memory_order_acquire) != 2) SDL_Delay(0);
         }
     }
-    SDL_LockMutex(s_nbr_mx);
+    return s_nbr_mx;
+}
+
+/** @brief Lock the neighbour table's published copy. */
+static void tc_nbr_lock(void) OP_ACQUIRE_CAP(s_nbr_lock) OP_NO_THREAD_SAFETY_ANALYSIS { SDL_LockMutex(tc_nbr_mutex()); }
+
+/** @brief Lock the neighbour table's published copy unless the device thread holds it.
+ * @return Whether it is locked. */
+static bool tc_nbr_trylock(void) OP_TRY_ACQUIRE_CAP(true, s_nbr_lock) OP_NO_THREAD_SAFETY_ANALYSIS
+{
+    return SDL_TryLockMutex(tc_nbr_mutex());
 }
 
 /** @brief Release the lock tc_nbr_lock takes. */
@@ -919,8 +931,8 @@ static void tc_nbr_unlock(void) OP_RELEASE_CAP(s_nbr_lock) OP_NO_THREAD_SAFETY_A
 
 /** @brief Return the neighbour-table mode under a filter, from the harness variable OPENPETE_TEXFILTER_NBR, read at the first call and latched.
  *
- * Unset: the in-face and the face-border resolves (OPTC_NBR_MODE_REC |
- * OPTC_NBR_MODE_FACE). 0: off, no table. 1: the in-face resolve. 2: both.
+ * Unset: every resolve (OPTC_NBR_MODE_REC, _FACE and _JOIN). 0: off, no
+ * table. 1: the in-face resolve. 2: that and the face borders of one record.
  * t: the table with every resolve off (OPTC_NBR_MODE_TABLE).
  * @return OPTC_NBR_MODE_* bits. */
 static uint32_t tc_nbr_env(void)
@@ -929,8 +941,9 @@ static uint32_t tc_nbr_env(void)
     int v = s_mode;
     if (v < 0) {
         const char *e = op_envrow_get("OPENPETE_TEXFILTER_NBR");
-        v = (int)(OPTC_NBR_MODE_REC | OPTC_NBR_MODE_FACE);
+        v = (int)(OPTC_NBR_MODE_REC | OPTC_NBR_MODE_FACE | OPTC_NBR_MODE_JOIN);
         if (e && strcmp(e, "0") == 0) v = 0;
+        else if (e && strcmp(e, "2") == 0) v = (int)(OPTC_NBR_MODE_REC | OPTC_NBR_MODE_FACE);
         else if (e && strcmp(e, "1") == 0) v = (int)OPTC_NBR_MODE_REC;
         else if (e && strcmp(e, "t") == 0) v = (int)OPTC_NBR_MODE_TABLE;
         if (e) fprintf(stderr, "[tercache] neighbour table mode %d (OPENPETE_TEXFILTER_NBR=%s)\n", v, e);
@@ -945,78 +958,103 @@ uint32_t openpete_tercache_nbr_mode(void)
     return on ? tc_nbr_env() : 0u;
 }
 
-int openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n)
+/* The rectangles of VRAM written since openpete_tercache_nbr_vram_take, s_nbr_vram_n of them, -1 for more than there is room for. */
+static openpete_nbr_rect_t s_nbr_vram[OPTC_NBR_VRAM_RECTS] OP_GUARDED_BY(sim);
+static int s_nbr_vram_n OP_GUARDED_BY(sim);
+
+void openpete_tercache_nbr_vram(int x, int y, int w, int h) OP_REQUIRES(sim)
+{
+    if (s_nbr_vram_n < 0) return;
+    if (s_nbr_vram_n == OPTC_NBR_VRAM_RECTS) { s_nbr_vram_n = -1; return; }
+    s_nbr_vram[s_nbr_vram_n++] = (openpete_nbr_rect_t){ x, y, w, h };
+}
+
+int openpete_tercache_nbr_vram_take(openpete_nbr_rect_t *out) OP_REQUIRES(sim)
+{
+    const int n = s_nbr_vram_n;
+    if (n > 0) memcpy(out, s_nbr_vram, (size_t)n * sizeof *out);
+    s_nbr_vram_n = 0;
+    return n;
+}
+
+void openpete_tercache_nbr_owe(int owed) OP_REQUIRES(sim) { s_nbr_owed = owed; }
+
+int openpete_tercache_nbr_owed(void) OP_REQUIRES(sim) { return s_nbr_owed && rhi_tex_filter_terrain_wanted(); }
+
+int openpete_tercache_nbr_publish(const uint32_t *words, uint32_t n, uint32_t *parts)
 {
     if (!words || n < OPTC_NBR_HEAD_WORDS) return 0;
     if (n != OPTC_NBR_HEAD_WORDS && !openpete_tercache_nbr_mode()) return 0;
-    uint32_t *w = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
-    if (!w) return 0;
-    memcpy(w, words, (size_t)n * sizeof(uint32_t));
-    tc_nbr_lock();
-    uint32_t *old = s_nbr_words;
-    s_nbr_words = w;
-    s_nbr_nwords = n;
-    atomic_fetch_add_explicit(&s_nbr_gen, 1u, memory_order_release);
+    if (!tc_nbr_trylock()) return 0;
+    const uint32_t g = atomic_load_explicit(&s_nbr_gen, memory_order_relaxed) + 1u;
+    const int ok = nbr_copy_take(&s_nbr_copy, words, n, parts, g);
+    if (ok) atomic_store_explicit(&s_nbr_gen, g, memory_order_release);
     tc_nbr_unlock();
-    free(old);
-    return 1;
+    return ok;
 }
 
-/** @brief Destroy the replaced neighbour-table buffers whose frames retired, or every one at shutdown.
- * @param fs The frame serial; UINT64_MAX destroys every one. */
-static void tc_nbr_retire(uint64_t fs)
+uint32_t openpete_tercache_nbr_wrong(const uint32_t *words, uint32_t n, const uint32_t *wait)
 {
-    for (int i = 0; i < 4; i++)
-        if (s_tc.nbr_old[i] && (fs == UINT64_MAX || s_tc.nbr_old_serial[i] + RHI_FRAMES_IN_FLIGHT <= fs)) {
-            rhi_destroy_buffer(s_tc.dev, s_tc.nbr_old[i]);
-            s_tc.nbr_old[i] = NULL;
-            s_tc.nbr_old_n--;
-        }
+    tc_nbr_lock();
+    const uint32_t wrong = nbr_copy_wrong(&s_nbr_copy, words, n, wait);
+    tc_nbr_unlock();
+    return wrong;
+}
+
+uint32_t openpete_tercache_nbr_gen(void) { return atomic_load_explicit(&s_nbr_gen, memory_order_acquire); }
+
+/** @brief Write the parts of the published copy that are newer than a buffer holds into it.
+ * @param b The buffer, with room for the copy.
+ * @param held The generation it holds, 0 for none. */
+static void tc_nbr_write(rhi_buffer *b, uint32_t held) OP_REQUIRES_CAP(s_nbr_lock)
+{
+    const uint32_t np = s_nbr_copy.cap / OPTC_NBR_PART_WORDS;
+    for (uint32_t p = 0, to; p < np; p = to + 1u) {
+        for (to = p; to < np && s_nbr_copy.marks[to] > held; to++) { }
+        if (to == p) continue;
+        const uint32_t at = p * OPTC_NBR_PART_WORDS, end = to * OPTC_NBR_PART_WORDS;
+        rhi_update_buffer_range(b, s_nbr_copy.words + at, at * (uint32_t)sizeof(uint32_t), (end - at) * (uint32_t)sizeof(uint32_t));
+    }
 }
 
 /** @brief Bring set 4 binding 2 up to the last published neighbour table; once per frame, inside it.
  *
- * A generation that moved since the bound buffer was written takes the
- * published words out under the lock (the generation read with them), and
- * outside it a new buffer of their size, written in place, which draws
- * bind from now on; the replaced buffer is destroyed once its frames
- * retire. A publish meanwhile installs new words and a new generation, so
- * the next frame takes those; otherwise the words go back, so a cache
- * brought up again uploads them. Without a publish (every run at nearest)
- * this is one atomic load and a compare. A failed allocation, or a
- * replaced-buffer list with no free entry, keeps the bound buffer and
- * retries at the next frame.
+ * A generation that moved since the bound buffer was written takes another of
+ * the buffers, one no frame in flight reads (nbr_buf_pick), and writes into it
+ * under the lock the parts published since that one was written, a new
+ * buffer every part ever published; draws bind it from now on. The copy keeps the
+ * table, so a cache brought up again uploads it. Without a publish (every run
+ * at nearest) this is one atomic load and a compare. A failed allocation, or
+ * every buffer in use, keeps the bound one and retries at the next frame.
  * @param fs The frame serial. */
 static void tc_nbr_flush(uint64_t fs)
 {
-    if (s_tc.nbr_old_n) tc_nbr_retire(fs);
     if (atomic_load_explicit(&s_nbr_gen, memory_order_acquire) == s_tc.nbr_w_gen) return;
-    int k = -1;
-    for (int i = 0; i < 4 && s_tc.nbr_buf; i++) if (!s_tc.nbr_old[i]) { k = i; break; }
-    if (s_tc.nbr_buf && k < 0) return;
     tc_nbr_lock();
-    const uint32_t g = atomic_load_explicit(&s_nbr_gen, memory_order_acquire);
-    uint32_t *words = s_nbr_words;
-    const uint32_t bytes = s_nbr_nwords * (uint32_t)sizeof(uint32_t);
-    s_nbr_words = NULL;
-    s_nbr_nwords = 0;
-    tc_nbr_unlock();
-    rhi_buffer *b = words && bytes ? rhi_create_storage_buffer_device(s_tc.dev, bytes) : NULL;
-    if (b) rhi_update_buffer_range(b, words, 0, bytes);
-    tc_nbr_lock();
-    const int keep = !s_nbr_words;
-    if (keep) { s_nbr_words = words; s_nbr_nwords = bytes / (uint32_t)sizeof(uint32_t); }
-    tc_nbr_unlock();
-    if (!keep) free(words);
-    if (!b) return;
-    if (s_tc.nbr_buf) {
-        s_tc.nbr_old[k] = s_tc.nbr_buf;
-        s_tc.nbr_old_serial[k] = rhi_frame_serial(s_tc.dev);
-        s_tc.nbr_old_n++;
+    uint32_t bytes = s_nbr_copy.cap * (uint32_t)sizeof(uint32_t);
+    tc_nbr_unlock();   /* the publishing thread does not wait for a buffer to be made */
+    const int k = bytes ? nbr_buf_pick(s_tc.nbr, TC_NBR_BUFS, s_tc.nbr_buf, fs, bytes) : -1;
+    if (k >= 0 && s_tc.nbr[k].cap < bytes) {
+        if (s_tc.nbr[k].buf) rhi_destroy_buffer(s_tc.dev, s_tc.nbr[k].buf);
+        s_tc.nbr[k].buf = rhi_create_storage_buffer_device(s_tc.dev, bytes);
+        s_tc.nbr[k].cap = s_tc.nbr[k].buf ? bytes : 0u;
+        s_tc.nbr[k].gen = 0u;
     }
-    s_tc.nbr_buf = b;
+    if (k < 0 || !s_tc.nbr[k].buf) return;
+    tc_nbr_lock();
+    bytes = s_nbr_copy.cap * (uint32_t)sizeof(uint32_t);
+    const int ok = bytes && bytes <= s_tc.nbr[k].cap;   /* a table published since may need more */
+    if (ok) {
+        tc_nbr_write(s_tc.nbr[k].buf, s_tc.nbr[k].gen);
+        s_tc.nbr[k].gen = atomic_load_explicit(&s_nbr_gen, memory_order_relaxed);
+    }
+    tc_nbr_unlock();
+    if (!ok) return;
+    for (int i = 0; i < TC_NBR_BUFS; i++)
+        if (s_tc.nbr[i].buf == s_tc.nbr_buf) s_tc.nbr[i].serial = rhi_frame_serial(s_tc.dev);
+    s_tc.nbr_buf = s_tc.nbr[k].buf;
     s_tc.nbr_bytes = bytes;
-    s_tc.nbr_w_gen = g;
+    s_tc.nbr_w_gen = s_tc.nbr[k].gen;
 }
 
 /* The fold table's first capacity in entries; it doubles to fit. */
@@ -1951,8 +1989,9 @@ void openpete_tercache_shutdown(rhi_device *dev)
     tc_destroy_pipes(dev, &s_tc.ps);
     if (s_tc.ubo)             rhi_destroy_ubo(dev, s_tc.ubo);
     tc_hd_free_all(dev);
-    tc_nbr_retire(UINT64_MAX);
-    if (s_tc.nbr_buf) rhi_destroy_buffer(dev, s_tc.nbr_buf);
+    for (int i = 0; i < TC_NBR_BUFS; i++)
+        if (s_tc.nbr[i].buf) rhi_destroy_buffer(dev, s_tc.nbr[i].buf);
+    memset(s_tc.nbr, 0, sizeof s_tc.nbr);
     s_tc.nbr_buf = NULL;
     s_tc.nbr_w_gen = 0;
     tc_store_free(dev, atomic_load_explicit(&s_tc.prev_live, memory_order_relaxed));

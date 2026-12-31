@@ -74,6 +74,8 @@
 #include "mod_config.h"
 #include "mod_files.h"
 #include "mod_prepare_run.h"
+#include "mod_prepare_task.h"
+#include "mod_prepare_shelf.h"
 #include "mod_prepare_end.h"
 #include "openpete_build_id.h"
 #include "mod_copies.h"       /* which of several copies of a mod loads */
@@ -321,13 +323,55 @@ typedef enum {
 typedef struct {
     mod_prep_state_t state;
     char             key[65];                /* its key */
+    char             asked[65];              /* the key it was looked for with, also without a result */
     char             dir[OPENPETE_PATH_MAX]; /* its directory, "" for none */
     char             why[OPENPETE_PREP_WHY_MAX]; /* why there is none, for MOD_PREP_WITHOUT; "" for the others */
     char             digest[65];             /* of the files in it, "" for none */
     int              overridden;             /* how many of them the mod's folder overrides */
+    char             own[256];               /* the files that do, one a line, as many as fit */
 } mod_prep_sel_t;
 
+/* What a mod's task is for (struct openpete_mod's task). */
+typedef enum {
+    MOD_TASK_ENABLE = 0, /* a waiting enable, its own or a dependent's */
+    MOD_TASK_STORE,      /* files for later, asked for while the mod is off */
+    MOD_TASK_CHANGE,     /* new files for a mod that runs (mod_change_t) */
+} mod_task_for_t;
+
+/* A change of a running mod that waits for its files. The mod keeps its
+ * object, settings and files until the change is complete. Sim thread; the
+ * edits change under s_toggle_in_lock, since the Mods tab reads them. */
+typedef struct {
+    int    active;
+    int    sync;      /* the sim thread waits for it (a scheduled edit) */
+    int    moved;     /* something else than its settings asked for it too, and goes on without them */
+    int    again;     /* make the files anew, whatever is stored */
+    int    retry;     /* a person asked: a remembered failure is tried again */
+    int    optional;  /* its manifest says `required = false` */
+    int    restart;   /* the task that runs is of older settings: start over once it has ended */
+    int    quiet;     /* only a file moved: without another result there is nothing to reload */
+    int    tries;     /* how often inputs changed that nobody applied here */
+    int    restless;  /* the last one was given up because they went on changing */
+    Uint64 settle_by; /* when unsettled files are given up; 0 while all are settled */
+    openpete_mod_edits_t edits; /* settings to write once their files are there */
+    mod_prep_sel_t chosen; /* what it will run with, while the shaders of it are compiled */
+    char   why[OPENPETE_PREP_WHY_MAX]; /* how the last one failed, "" for well */
+} mod_change_t;
+
+/* What a player asked for, whose end one notice tells (files_notice). */
+typedef enum { MOD_ASK_NONE = 0, MOD_ASK_ENABLE, MOD_ASK_CHANGE, MOD_ASK_STORE } mod_ask_t;
+
+/* Who asks for a change (change_begin). */
+enum {
+    CHANGE_SETTINGS = 0, /* its settings alone */
+    CHANGE_MOVED = 1,    /* something else */
+    CHANGE_QUIET = 2,    /* a file that need not matter to the running mod (quiet) */
+    CHANGE_RETRY = 4,
+    CHANGE_AGAIN = 8,
+};
+
 struct openpete_mod;
+struct toggle_req;
 static void mod_order_note(struct openpete_mod* mod, int kind, uint32_t addr,
                            uint32_t overlay);
 
@@ -398,11 +442,26 @@ struct openpete_mod {
                           * until the object that read it has shut down */
     mod_prep_sel_t prep_next; /* the one a reload selected for the object it
                           * swaps in */
+    openpete_prep_task_t* task; /* what gets its files now, or NULL; sim thread */
+    mod_task_for_t task_for;
+    mod_change_t change;
+    openpete_mods_files_t files; /* what the menus copy, under s_toggle_in_lock (files_publish) */
+    mod_ask_t ask;         /* what its row could cancel at the last boundary */
+    int       ask_made;    /* that made or compiled something, or waited for another mod */
+    int       ask_told;    /* a notice about its end is on the screen already */
+    int       make_again;  /* the next task of an enable passes over a stored result */
+    int       enter_later; /* the boot left it out for a reason that can pass: an enable is queued */
+    _Atomic int applied;   /* settings written for it while it was off */
+    int       applied_seen; /* how many of them its enables have taken in */
+    char      staged[MOD_PATH_MAX]; /* an object compiled for a reload that has not run, "" for none */
+    char      staged_key[65];       /* the build key of its sources */
+    char      src_stamp[65];        /* names, sizes and times of src/ when its object was chosen or compiled, "" to look again */
+    char      poll_tried[65];       /* the inputs the hot-reload poll asked for last */
     char      held[OPENPETE_PREP_WHY_MAX]; /* why the mod is loaded but may not
                           * enter: its files, or those of a mod it needs,
                           * are missing; "" for none */
-    int   keys_only;     /* parsed for its key defaults alone; the load parses
-                          * the manifest again and gives its warnings */
+    int   keys_only;     /* parsed beside the load, which parses the manifest
+                          * again and gives the warnings about its rows */
     _Atomic int cfg_reload_pending; /* Apply wrote config.toml; reload at the
                                * next tick boundary re-reads it */
     /* A hot reload is requested and waits: RELOAD_WAIT_FRAME with the
@@ -419,6 +478,7 @@ struct openpete_mod {
     char  build_key[65]; /* content-hash build key (hot-reload watch);
                           * empty for a prebuilt object loaded without
                           * the SDK */
+    char  obj_src[MOD_PATH_MAX]; /* the file obj_path is a reload's copy of, "" when it is none */
     char  obj_path[MOD_PATH_MAX]; /* the object dl was opened from; a
                           * reload with an unchanged build key copies
                           * it instead of compiling */
@@ -2038,9 +2098,25 @@ static void mod_register_key_defaults(const struct openpete_mod* mod, int enable
 static int mod_enter_deferred(struct openpete_mod* mod);
 static int mod_check_prepare(const char* id, void* dl, int declared);
 static int prep_entry_check(struct openpete_mod* mod);
-static int prep_choose_late(struct openpete_mod* mod);
-static int prep_reload_check(struct openpete_mod* mod, int prepares, void* dl, const char* path, int from_src);
-static void prep_ask_again(struct openpete_mod* mod);
+static int prep_reload_check(struct openpete_mod* mod, int prepares, void* dl, int from_src);
+static const char* mod_obj_src(const struct openpete_mod* mod);
+static int mod_stage(struct openpete_mod* mod);
+static int prep_get(struct openpete_mod* mod, struct toggle_req* req);
+static int prep_hold_for(struct openpete_mod* mod, const struct openpete_mod* dep);
+/* The most rows of stored results a menu lists. */
+#define MODS_STORED_SHOWN 64
+static void prep_try_again(struct openpete_mod* mod, int depth);
+static void prep_rebuild(struct openpete_mod* mod);
+static void task_take(struct openpete_mod* mod, openpete_prep_found_t* f);
+static void change_begin(struct openpete_mod* mod, unsigned what, int sync);
+static void change_apply(struct openpete_mod* mod, int n, const openpete_mods_cfg_edit_t* e, int sync);
+static void change_drop(struct openpete_mod* mod, const char* why);
+static void change_poll_inputs(struct openpete_mod* mod, const char* seen, int quiet);
+static void prep_pump(void);
+static void files_publish(void);
+static int stored_delete(struct openpete_mod* mod, const struct toggle_req* req, size_t kept);
+static atomic_int s_files_moved; /* the menus show something older than what files_publish would write */
+static void prep_tasks_end(void);
 static const char* api_prepared_dir(openpete_mod_t* self);
 static void prep_report(void);
 static void mod_select_assets(struct openpete_mod* mod);
@@ -2150,7 +2226,11 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
     /* From here the fresh object is the mod's and the mod set has changed,
      * also when the entry fails: a later reload starts from this object, and
      * rewind history and the runahead snapshot are void. */
+    char from[MOD_PATH_MAX];
+    snprintf(from, sizeof from, "%s", mod->staged[0] ? "" : mod_obj_src(mod));
+    snprintf(mod->obj_src, sizeof mod->obj_src, "%s", from);
     snprintf(mod->obj_path, sizeof mod->obj_path, "%s", hot_path);
+    mod->staged[0] = 0;
     mod->obj_kind = obj_kind;
     mod->build_again = 0;
     s_toggle_epoch++;
@@ -2171,8 +2251,11 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
     (void)config_compute_key(mod->dir, mod->cfg_key);
     (void)openpete_mods_shader_watch_key(mod->dir, mod->shader_key);
     mod->prep_sel = mod->prep_next;
+    s_files_moved = 1;
+    mod->prep_next.state = MOD_PREP_NONE;   /* the next reload needs a change of its own */
     if (prepared || mod->prep_declared) mod_select_assets(mod);
     const int rc = prep_entry_check(mod) != 0 ? -1 : mod_call_entry(mod, entry, OPENPETE_MODS_CTX_RELOAD_ENTRY);
+    if (mod->prep_declared) openpete_mods_shader_prepare_forget(mod->dir);   /* compiled before the swap, and not registered */
     /* Also when the entry failed: the roots, the result and the savestate tag
      * name the same files at every moment, and the next reload starts there. */
     mod_replace_assets(mod, &was);
@@ -2182,6 +2265,7 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
         return;
     }
     mod->dl = dl; /* old object deliberately stays resident */
+    mod->held[0] = 0;
     mod_resolve_ui_section(mod, dl);
     /* Re-entry registered every surface in its default (enabled) state;
      * a live-disabled mod must come back disabled, not resurrected. */
@@ -2193,6 +2277,93 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
     openpete_mods_bus_publish();
     OPL_INFO_F("mods", "hot reload: %s live%s", mod->id,
                mod->enabled ? "" : " (still disabled)");
+    if (mod->prep_declared) OPL_INFO_F("mods", "prepare: %s runs with its new files from tick %u", mod->id, s_current_tick);
+}
+
+/** @brief Return the file whose bytes a mod's object has: the one a reload copied, or the object itself. */
+static const char* mod_obj_src(const struct openpete_mod* mod) { return mod->obj_src[0] ? mod->obj_src : mod->obj_path; }
+
+/** @brief Name a reload's object: a path no object of this session has had.
+ * @param mod The mod; its build directory is made, since an object from .build/any/ or .build/ has none beside it.
+ * @param out Receives the path, MOD_PATH_MAX bytes.
+ * @return 0, or -1, logged, when it is too long. */
+static int reload_object_name(const struct openpete_mod* mod, char* out) {
+    static _Atomic unsigned s_hot_n;
+    mod_make_build_dir(mod->dir);
+    if (snprintf(out, MOD_PATH_MAX, "%s/.build/%s/%s.hot%u" MOD_DL_EXT, mod->dir, mods_build_game(), mod->id, atomic_fetch_add(&s_hot_n, 1) + 1) <
+        MOD_PATH_MAX)
+        return 0;
+    OPL_ERROR_F("mods", "%s: reload object path exceeds %d bytes - keeping the running object", mod->id, MOD_PATH_MAX - 1);
+    return -1;
+}
+
+/** @brief Copy an object to a reload's name.
+ *
+ * No later process reads the copy, so nothing waits until the disk has it.
+ * @return 0, or -1, logged. */
+static int reload_object_copy(const struct openpete_mod* mod, const char* from, const char* to) {
+    if (op_atomic_copy_file_ex(from, to, OP_ATOMIC_NOSYNC) == 0) return 0;
+    OPL_ERROR_F("mods", "%s: reload stage copy failed - keeping the running object", mod->id);
+    return -1;
+}
+
+/** @brief Hash the names, sizes and times of a mod's src/ without reading a file.
+ * @param mod The mod.
+ * @param out Receives the hash. */
+static void src_stamp_now(const struct openpete_mod* mod, char out[65]) {
+    const openpete_prep_inputs_t in = { .mod_dir = mod->dir };
+    openpete_prep_files_stamp(&in, out);
+}
+
+/** @brief Compile a mod whose sources changed to an object of its own, which waits in `staged` until a reload runs it.
+ *
+ * The running object is not touched. Sources that are those of the waiting
+ * object, or of the running one, compile nothing. For a mod with a prepare
+ * step, whose change asks several times, files of src/ that nobody touched
+ * are not read either.
+ * @param mod The mod.
+ * @return 0, or -1, logged, when there is no object for the sources. */
+static int mod_stage(struct openpete_mod* mod) {
+    char key[65], stamp[65];
+    if (!mod->build_key[0]) return 0;
+    src_stamp_now(mod, stamp);
+    if (mod->prep_declared && !mod->build_again && strcmp(stamp, mod->src_stamp) == 0) return 0;
+    if (mod_compute_key(mod->dir, mod->id, s_sdk_dir, key) != 0) return 0;
+    snprintf(mod->src_stamp, sizeof mod->src_stamp, "%s", stamp);
+    if (mod->staged[0] && strcmp(key, mod->staged_key) == 0) return 0;
+    mod->staged[0] = 0;
+    if (!mod->build_again && strcmp(key, mod->build_key) == 0) return 0;
+    if (!mods_sdk_present(s_sdk_dir)) {
+        mods_sdk_missing_notice(s_sdk_dir);
+        OPL_ERROR_F("mods", "%s: reload needs the SDK - keeping the running object", mod->id);
+        return -1;
+    }
+    char path[MOD_PATH_MAX];
+    if (reload_object_name(mod, path) != 0) return -1;
+#ifdef _WIN32
+    /* The boot-loaded base DLL is file-locked on Windows: compile straight to
+     * the new name and skip the stamp - the base DLL goes stale, so the next
+     * boot recompiles it once and re-stamps. */
+    const int rc = mod_compile(mod->dir, mod->id, s_sdk_dir, key, path, 0);
+    snprintf(mod->build_key, sizeof mod->build_key, "%s", key);
+#else
+    char built[MOD_PATH_MAX];
+    const int kind = mod->obj_kind;
+    const int rc = build_mod(mod, s_sdk_dir, built, sizeof built);
+    mod->obj_kind = kind;   /* of obj_path, until the swap */
+#endif
+    mod->build_again = rc == 0;
+    if (rc != 0) {
+        mod->obj_from_src = 0;   /* the running object is not that of the sources any more */
+        OPL_ERROR_F("mods", "%s: reload compile failed - keeping the running object", mod->id);
+        return -1;
+    }
+#ifndef _WIN32
+    if (reload_object_copy(mod, built, path) != 0) return -1;
+#endif
+    snprintf(mod->staged, sizeof mod->staged, "%s", path);
+    snprintf(mod->staged_key, sizeof mod->staged_key, "%s", key);
+    return 0;
 }
 
 /** @brief Reload one mod in place at a tick boundary under a fresh object.
@@ -2219,83 +2390,22 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
  * loaded until they change. Clears reload_deferred: the request is
  * served, whatever its outcome. Callers test reload_must_defer first. */
 static void mod_hot_reload(struct openpete_mod* mod) {
-    char key[65];
     atomic_store(&mod->reload_deferred, 0); /* the request is served from here */
-    int need_compile = mod->build_key[0] != '\0' &&
-                       mod_compute_key(mod->dir, mod->id, s_sdk_dir, key) == 0 &&
-                       (mod->build_again || strcmp(key, mod->build_key) != 0);
+    if (mod_stage(mod) != 0) return;
     OPL_INFO_F("mods", "hot reload: %s (%s)", mod->id,
-               need_compile ? "source change" : "config or shader change");
-
-    /* Build and open the fresh object BEFORE touching anything live: a
-     * reload that cannot produce a loadable object keeps the running one
-     * (registrations and all) instead of leaving the mod inert. The
-     * Mods-panel Apply reaches this path, so a stray syntax error must
-     * cost a log line, not the session's mod. */
-    static unsigned s_hot_n = 0;
+               mod->staged[0] ? "source change" : "config or shader change");
     char hot_path[sizeof mod->obj_path];
-    if (snprintf(hot_path, sizeof hot_path, "%s/.build/%s/%s.hot%u" MOD_DL_EXT,
-                 mod->dir, mods_build_game(), mod->id, ++s_hot_n)
-        >= (int)sizeof hot_path) {
-        OPL_ERROR_F("mods", "%s: reload object path exceeds %zu bytes - keeping "
-                    "the running object", mod->id, sizeof hot_path - 1);
-        return;
-    }
-    /* An object loaded from .build/any/ or .build/ has no directory of the
-     * running game beside it. */
-    mod_make_build_dir(mod->dir);
-    const char* src_obj = mod->obj_path;
-    int obj_kind = mod->obj_kind;   /* a compile below makes it MOD_OBJ_GAME */
-    if (need_compile) {
-        if (!mods_sdk_present(s_sdk_dir)) {
-            mods_sdk_missing_notice(s_sdk_dir);
-            OPL_ERROR_F("mods", "%s: reload needs the SDK - keeping the "
-                        "running object", mod->id);
-            return;
-        }
-#ifdef _WIN32
-        /* The boot-loaded base DLL is file-locked on Windows: compile
-         * straight to the unique .hotN name and skip the stamp - the
-         * base DLL goes stale, so the next boot recompiles it once and
-         * re-stamps. */
-        const int rc = mod_compile(mod->dir, mod->id, s_sdk_dir, key, hot_path, 0);
-        snprintf(mod->build_key, sizeof mod->build_key, "%s", key);
-        mod->build_again = rc == 0;
-        if (rc != 0) {
-            OPL_ERROR_F("mods", "%s: reload compile failed - keeping the "
-                        "running object", mod->id);
-            return;
-        }
-        src_obj = hot_path;
-        obj_kind = MOD_OBJ_GAME;
-#else
-        static char so_path[MOD_PATH_MAX];
-        const int rc = build_mod(mod, s_sdk_dir, so_path, sizeof so_path);
-        mod->obj_kind = obj_kind;   /* of obj_path, until the swap */
-        mod->build_again = rc == 0;
-        if (rc != 0) {
-            OPL_ERROR_F("mods", "%s: reload compile failed - keeping the "
-                        "running object", mod->id);
-            return;
-        }
-        src_obj = so_path;
-        obj_kind = MOD_OBJ_GAME;
-#endif
-    }
-    if (strcmp(src_obj, hot_path) != 0) {
-        /* copy: a fresh inode (a fresh path on Windows) guarantees the
-         * loader opens a fresh object rather than handing back the one
-         * already resident */
-        if (op_atomic_copy_file(src_obj, hot_path) != 0) {
-            OPL_ERROR_F("mods", "%s: reload stage copy failed - keeping "
-                        "the running object", mod->id);
-            return;
-        }
-    }
+    const int fresh = mod->staged[0] != 0;
+    const int obj_kind = fresh ? MOD_OBJ_GAME : mod->obj_kind;
+    if (fresh) snprintf(hot_path, sizeof hot_path, "%s", mod->staged);
+    /* copy: a fresh inode (a fresh path on Windows) guarantees the loader
+     * opens a fresh object rather than handing back the one already resident */
+    else if (reload_object_name(mod, hot_path) != 0 || reload_object_copy(mod, mod_obj_src(mod), hot_path) != 0) return;
     void* dl = NULL;
     mod_entry_fn entry = mod_reload_open(mod, hot_path, obj_kind, &dl);
     if (!entry) {
         mod->build_again = 0;
+        mod->staged[0] = 0;
         return;
     }
     /* The id and api pin are fixed for the session: a manifest that
@@ -2310,7 +2420,7 @@ static void mod_hot_reload(struct openpete_mod* mod) {
         return;
     }
     if (identity_differs(&ident, &now, mod->dir)) return;
-    if (prep_reload_check(mod, now.prepares, dl, hot_path, need_compile || mod->obj_from_src) != 0) {
+    if (prep_reload_check(mod, now.prepares, dl, fresh || mod->obj_from_src) != 0) {
         /* The poll does not try the same content again. */
         (void)config_compute_key(mod->dir, mod->cfg_key);
         (void)openpete_mods_shader_watch_key(mod->dir, mod->shader_key);
@@ -2400,11 +2510,16 @@ static void hot_reload_poll(void) {
             continue;
         (void)config_compute_key(mod->dir, ckey);
         (void)openpete_mods_shader_watch_key(mod->dir, skey);
-        if ((strcmp(key, mod->build_key) != 0 ||
-             strcmp(ckey, mod->cfg_key) != 0 ||
-             strcmp(skey, mod->shader_key) != 0) &&
-            !reload_must_defer(mod))
+        const int differs = strcmp(key, mod->build_key) != 0 || strcmp(ckey, mod->cfg_key) != 0 ||
+                            strcmp(skey, mod->shader_key) != 0;
+        if (mod->prep_declared) {
+            char seen[3 * 65];
+            if (strcmp(key, mod->build_key) != 0) mod->src_stamp[0] = 0;   /* also an edit outside src/ compiles */
+            snprintf(seen, sizeof seen, "%s%s%s", key, ckey, skey);
+            change_poll_inputs(mod, seen, !differs && !mod->staged[0]);
+        } else if (differs && !mod->change.active && !reload_must_defer(mod)) {
             mod_hot_reload(mod);
+        }
     }
 }
 
@@ -2426,12 +2541,21 @@ static void hot_reload_poll(void) {
  * for CI/dev. */
 
 
-typedef struct {
+typedef struct toggle_req {
     char id[MOD_ID_MAX];
     int  on;
     int  defer_logged; /* one deferral notice per request, not per tick */
     int  seen;         /* the applying line is logged; once per request */
+    int  act;          /* REQ_*; `on` belongs to REQ_TOGGLE */
+    int  sync;         /* a schedule's: it lands on its own tick, the sim thread waits for what it needs */
+    int  tries;        /* of an enable: how often inputs changed that nobody applied here */
+    int  remade;       /* of an enable: files were looked for since its shaders were listed */
+    int  behind;       /* of an enable: it gave up waiting behind a step that does not stop */
+    char game[32];     /* of REQ_DELETE */
+    Uint64 settle_by;  /* of an enable: as mod_change_t's */
+    openpete_mod_edits_t edits; /* REQ_APPLY's */
 } toggle_req_t;
+enum { REQ_TOGGLE = 0, REQ_CANCEL, REQ_REBUILD, REQ_APPLY, REQ_DELETE };
 /* Requests the queue allocates up front; it grows past this. */
 #define TOGGLE_Q_INIT 16
 static mod_fvec s_toggle_q;   /* toggle_req_t, drained per tick boundary; sim thread */
@@ -2454,7 +2578,8 @@ static unsigned     s_toggle_epoch = 0; /* bumped per applied change */
 
 unsigned openpete_mods_toggle_epoch(void) { return s_toggle_epoch; }
 
-typedef struct { unsigned tick; char id[MOD_ID_MAX]; int on; } toggle_sched_t;
+typedef struct { unsigned tick; char id[MOD_ID_MAX]; int act, on, sync; } toggle_sched_t;
+static int request_push(const toggle_req_t* req);
 #define TOGGLE_SCHED_INIT 16
 static mod_fvec s_toggle_sched;   /* toggle_sched_t, parsed once at boot */
 static int mod_is_mutative(const struct openpete_mod* m);
@@ -2573,10 +2698,21 @@ int openpete_mods_cfg_apply(int mod_index, int n,
     if (mod_index < 0 || mod_index >= mod_count() || n <= 0 || !edits)
         return -1;
     struct openpete_mod* m = mod_at(mod_index);
+    if (m->entered && m->prep_declared) {   /* it keeps its settings until their files are there */
+        toggle_req_t req = { .act = REQ_APPLY };
+        snprintf(req.id, sizeof req.id, "%s", m->id);
+        for (int i = 0; i < n; i++)
+            if (openpete_mod_edits_set(&req.edits, &edits[i]) < 0) {
+                openpete_mod_edits_clear(&req.edits);
+                return -1;
+            }
+        return request_push(&req) == 0 ? 1 : -1;
+    }
     if (openpete_mods_config_write(m->dir, m->log_tag, n, edits) != 0) {
         openpete_osd_notify("host", "mods.config", 0, "%s: SAVE FAILED", m->id);
         return -1;
     }
+    atomic_fetch_add(&m->applied, 1);
     m->cfg_reload_pending = 1;
     openpete_bugrec_taint(BUGREC_TAINT_MOD_CONFIG);
     return 0;
@@ -2659,23 +2795,48 @@ int openpete_mods_ui_refuse_section(int i, const char* why) {
     return 0;
 }
 
-int openpete_mods_set_mod_enabled(const char* id, int on) {
-    if (!id || !id[0]) return -1;
+/** @brief Add a request to the list the next drain takes, from any thread.
+ * @param req The request, copied; its edits are taken over.
+ * @return 0, or -1 when out of memory. */
+static int request_push(const toggle_req_t* req) {
     toggle_in_lock();
     if (!s_toggle_in.elem_size)
         mod_fvec_init(&s_toggle_in, sizeof(toggle_req_t), TOGGLE_Q_INIT, NULL, 0);
     toggle_req_t* r = (toggle_req_t*)mod_fvec_push(&s_toggle_in);
-    if (r) {
-        snprintf(r->id, MOD_ID_MAX, "%s", id);
-        r->on = on ? 1 : 0;
-    }
+    if (r) *r = *req;
     toggle_in_unlock();
-    if (!r) {
-        OPL_ERROR_F("mods", "live toggle: request queue allocation failed "
-                    "- \"%s\" not queued", id);
-        return -1;
-    }
-    return 0;
+    if (r) return 0;
+    OPL_ERROR_F("mods", "live toggle: request queue allocation failed - \"%s\" not queued", req->id);
+    openpete_mod_edits_t edits = req->edits;
+    openpete_mod_edits_clear(&edits);
+    return -1;
+}
+
+/** @brief Add a request without edits.
+ * @param id The mod.
+ * @param act REQ_*.
+ * @param on For REQ_TOGGLE.
+ * @param sync The sim thread waits for what it needs.
+ * @return 0, or -1. */
+static int request_ask(const char* id, int act, int on, int sync) {
+    if (!id || !id[0]) return -1;
+    toggle_req_t req = { .act = act, .on = on ? 1 : 0, .sync = sync };
+    snprintf(req.id, sizeof req.id, "%s", id);
+    return request_push(&req);
+}
+
+int openpete_mods_set_mod_enabled(const char* id, int on) { return request_ask(id, REQ_TOGGLE, on, 0); }
+
+int openpete_mods_prepare_cancel(const char* id) { return request_ask(id, REQ_CANCEL, 0, 0); }
+
+int openpete_mods_prepare_rebuild(const char* id) { return request_ask(id, REQ_REBUILD, 0, 0); }
+
+int openpete_mods_stored_delete(const char* id, const char* game) {
+    if (!id || !id[0] || !game) return -1;
+    toggle_req_t req = { .act = REQ_DELETE };
+    snprintf(req.id, sizeof req.id, "%s", id);
+    snprintf(req.game, sizeof req.game, "%s", game);
+    return request_push(&req);
 }
 
 /** @brief Move the requests made since the last call to the end of the toggle queue.
@@ -2712,45 +2873,53 @@ static char* env_dup(const char* name) {
     return d;
 }
 
-/** @brief Parse OPENPETE_MODS_TOGGLE into the toggle schedule.
+/** @brief Read a schedule from an environment variable: comma-separated tokens, each parsed and stored by @p row.
  *
- * The variable is a comma-separated list of tick:id:0|1 tokens, each
- * appended to s_toggle_sched, with the id read up to 63 characters and any
- * nonzero flag stored as 1. A token that does not parse, or one whose row
- * cannot be allocated, logs one error naming the token and is skipped. An
- * unset or empty variable does nothing. Called once from
- * openpete_mods_init. */
-static void toggle_parse_env(void) {
-    char* buf = env_dup("OPENPETE_MODS_TOGGLE");
+ * A token that does not parse, or whose row cannot be allocated, logs one
+ * error naming it and is skipped. An unset or empty variable does nothing.
+ * @param env The variable.
+ * @param want The form of a token, for the error.
+ * @param what What the armed line calls the schedule.
+ * @param row Stores one token; returns 0 when it does not. */
+static void schedule_parse(const char* env, const char* want, const char* what, int (*row)(const char* tok)) {
+    char* buf = env_dup(env);
     if (!buf) return;
     char* save = NULL;
-    for (char* tok = strtok_r(buf, ",", &save); tok;
-         tok = strtok_r(NULL, ",", &save)) {
-        unsigned tick;
-        char id[MOD_ID_MAX];
-        int on;
-        toggle_sched_t* t = NULL;
-        if (sscanf(tok, "%u:%63[^:]:%d", &tick, id, &on) == 3) {
-            if (!s_toggle_sched.elem_size)
-                mod_fvec_init(&s_toggle_sched, sizeof(toggle_sched_t),
-                              TOGGLE_SCHED_INIT, "toggle_sched",
-                              TOGGLE_SCHED_INIT);
-            t = (toggle_sched_t*)mod_fvec_push(&s_toggle_sched);
-        }
-        if (t) {
-            t->tick = tick;
-            snprintf(t->id, MOD_ID_MAX, "%s", id);
-            t->on = on ? 1 : 0;
-        } else {
-            OPL_ERROR_F("mods", "OPENPETE_MODS_TOGGLE: bad token \"%s\" "
-                        "(want tick:id:0|1)", tok);
-        }
+    int n = 0;
+    for (char* tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        if (row(tok)) n++;
+        else OPL_ERROR_F("mods", "%s: bad token \"%s\" (want %s)", env, tok, want);
     }
     free(buf);
-    size_t n_sched = mod_fvec_count(&s_toggle_sched);
-    if (n_sched)
-        OPL_INFO_F("mods", "toggle schedule armed (%zu entr%s)",
-                   n_sched, n_sched == 1 ? "y" : "ies");
+    if (n) OPL_INFO_F("mods", "%s schedule armed (%d entr%s)", what, n, n == 1 ? "y" : "ies");
+}
+
+/** @brief Store one tick:id:0|1|p|r|c token of OPENPETE_MODS_TOGGLE.
+ *
+ * 0 and 1 (any other number counts as 1) land on their tick, whatever they
+ * need. The letters are the Mods tab's enable, Rebuild and Cancel, which
+ * wait in the background.
+ * @param tok The token; its id is read up to 63 characters.
+ * @return 1 when it was stored. */
+static int toggle_sched_row(const char* tok) {
+    static const struct { char letter; int act, on; } k_forms[] = {
+        { 'p', REQ_TOGGLE, 1 }, { 'r', REQ_REBUILD, 0 }, { 'c', REQ_CANCEL, 0 },
+    };
+    toggle_sched_t t = { .act = REQ_TOGGLE, .sync = 1 };
+    char what[8];
+    if (sscanf(tok, "%u:%63[^:]:%7s", &t.tick, t.id, what) != 3) return 0;
+    for (size_t i = 0; t.sync && i < sizeof k_forms / sizeof k_forms[0]; i++)
+        if (what[0] == k_forms[i].letter && !what[1]) {
+            t.act = k_forms[i].act;
+            t.on = k_forms[i].on;
+            t.sync = 0;
+        }
+    if (t.sync && sscanf(what, "%d", &t.on) != 1) return 0;
+    if (!s_toggle_sched.elem_size)
+        mod_fvec_init(&s_toggle_sched, sizeof(toggle_sched_t), TOGGLE_SCHED_INIT, "toggle_sched", TOGGLE_SCHED_INIT);
+    toggle_sched_t* slot = (toggle_sched_t*)mod_fvec_push(&s_toggle_sched);
+    if (slot) *slot = t;
+    return slot != NULL;
 }
 
 /* Scheduled config edits (harness): OPENPETE_MODS_CFG_APPLY=
@@ -2763,44 +2932,44 @@ typedef struct {
     char     id[MOD_ID_MAX];
     char     key[64];
     int64_t  val;
+    int      as_tab;   /* the Mods tab's Apply: every row is sent, and the files are made in the background */
 } cfg_apply_sched_t;
 #define CFG_SCHED_INIT 8
 static mod_fvec s_cfg_sched;   /* cfg_apply_sched_t, parsed once at boot */
 
-/** @brief Parse OPENPETE_MODS_CFG_APPLY into the config-apply schedule.
- *
- * The variable holds comma-separated `tick:id:key=int` entries; a token
- * that does not scan, or that cannot be stored, is logged and skipped.
- * Runs once at init. */
-static void cfg_apply_schedule_parse(void) {
-    char* buf = env_dup("OPENPETE_MODS_CFG_APPLY");
-    if (!buf) return;
-    char* save = NULL;
-    for (char* tok = strtok_r(buf, ",", &save); tok;
-         tok = strtok_r(NULL, ",", &save)) {
-        cfg_apply_sched_t t;
-        long long v;
-        cfg_apply_sched_t* slot = NULL;
-        if (sscanf(tok, "%u:%63[^:]:%63[^=]=%lld", &t.tick, t.id, t.key,
-                   &v) == 4) {
-            if (!s_cfg_sched.elem_size)
-                mod_fvec_init(&s_cfg_sched, sizeof(cfg_apply_sched_t),
-                              CFG_SCHED_INIT, "cfg_sched", CFG_SCHED_INIT);
-            slot = (cfg_apply_sched_t*)mod_fvec_push(&s_cfg_sched);
-        }
-        if (slot) {
-            t.val = (int64_t)v;
-            *slot = t;
-        } else {
-            OPL_ERROR_F("mods", "OPENPETE_MODS_CFG_APPLY: bad token \"%s\" "
-                        "(want tick:id:key=int)", tok);
-        }
+/** @brief Store one tick:id:key=int[:p] token of OPENPETE_MODS_CFG_APPLY.
+ * @param tok The token.
+ * @return 1 when it was stored. */
+static int cfg_sched_row(const char* tok) {
+    cfg_apply_sched_t t;
+    long long v;
+    int end = 0;
+    if (sscanf(tok, "%u:%63[^:]:%63[^=]=%lld%n", &t.tick, t.id, t.key, &v, &end) != 4) return 0;
+    if (tok[end] && strcmp(tok + end, ":p") != 0) return 0;
+    t.val = (int64_t)v;
+    t.as_tab = tok[end] != 0;
+    if (!s_cfg_sched.elem_size)
+        mod_fvec_init(&s_cfg_sched, sizeof(cfg_apply_sched_t), CFG_SCHED_INIT, "cfg_sched", CFG_SCHED_INIT);
+    cfg_apply_sched_t* slot = (cfg_apply_sched_t*)mod_fvec_push(&s_cfg_sched);
+    if (slot) *slot = t;
+    return slot != NULL;
+}
+
+/** @brief Apply one edit as the Mods tab does: with the value of every other row beside it, the one it waits to get before the running one.
+ * @param idx The mod's index.
+ * @param e The edit. */
+static void cfg_apply_as_tab(int idx, const openpete_mods_cfg_edit_t* e) {
+    openpete_mod_edits_t all = { 0 };
+    openpete_mods_cfg_row_t row;
+    for (int r = 0; openpete_mods_cfg_row(idx, r, &row); r++) {
+        const openpete_mods_cfg_edit_t now = { row.key, row.type, row.ival, row.fval, row.sval };
+        (void)openpete_mod_edits_set(&all, &now);
     }
-    free(buf);
-    size_t n_cfg = mod_fvec_count(&s_cfg_sched);
-    if (n_cfg)
-        OPL_INFO_F("mods", "config-apply schedule armed (%zu entr%s)",
-                   n_cfg, n_cfg == 1 ? "y" : "ies");
+    const openpete_mod_edits_t* const waiting = &mod_at(idx)->change.edits;
+    for (int i = 0; i < waiting->n; i++) (void)openpete_mod_edits_set(&all, &waiting->rows[i]);
+    (void)openpete_mod_edits_set(&all, e);
+    (void)openpete_mods_cfg_apply(idx, all.n, all.rows);
+    openpete_mod_edits_clear(&all);
 }
 
 /** @brief Commit every scheduled integer config edit due at a tick.
@@ -2808,11 +2977,12 @@ static void cfg_apply_schedule_parse(void) {
  * Each due entry names a mod by id and goes through openpete_mods_cfg_apply
  * as a one-edit integer set, the path the Mods panel's Apply takes; an
  * unknown id is logged and skipped.
- * @param canonical_tick The tick now starting. */
-static void cfg_apply_schedule_run(unsigned canonical_tick) {
+ * @param canonical_tick The tick now starting.
+ * @param as_tab Commit those of the Mods tab's form, or the others. */
+static void cfg_apply_schedule_run(unsigned canonical_tick, int as_tab) {
     for (size_t i = 0; i < mod_fvec_count(&s_cfg_sched); i++) {
         cfg_apply_sched_t* t = (cfg_apply_sched_t*)mod_fvec_at(&s_cfg_sched, i);
-        if (t->tick != canonical_tick) continue;
+        if (t->tick != canonical_tick || t->as_tab != as_tab) continue;
         int idx = -1;
         for (int m = 0; m < mod_count(); m++)
             if (strcmp(mod_at(m)->id, t->id) == 0) { idx = m; break; }
@@ -2825,7 +2995,10 @@ static void cfg_apply_schedule_run(unsigned canonical_tick) {
         e.key = t->key; e.type = 'i'; e.ival = t->val;
         OPL_INFO_F("mods", "config-apply schedule: %s %s=%lld at tick %u",
                    t->id, t->key, (long long)t->val, canonical_tick);
-        (void)openpete_mods_cfg_apply(idx, 1, &e);
+        struct openpete_mod* mod = mod_at(idx);
+        if (t->as_tab) cfg_apply_as_tab(idx, &e);
+        else if (mod->entered && mod->prep_declared) change_apply(mod, 1, &e, 1);
+        else (void)openpete_mods_cfg_apply(idx, 1, &e);
     }
 }
 
@@ -3009,17 +3182,20 @@ static int prep_item_run(const prep_item_t* it) {
     snprintf(path, sizeof path, "%s", it->path);
     row.name = NULL;
     row.shader = path;
-    return openpete_mod_filter_load(&at, &row, &said) ? 0 : -1;
+    const unsigned before = openpete_mod_filter_checks();
+    const int rc = openpete_mod_filter_load(&at, &row, &said) ? 0 : -1;
+    openpete_mods_shader_count_runs(openpete_mod_filter_checks() - before, 1);
+    return rc;
 }
 
-/** @brief Prepare-worker step: prepare every listed item for the entry (prep_item_run).
+/** @brief Prepare-worker step: prepare every listed item for the entry (prep_item_run), until the workers are to stop.
  *
  * @param arg The prep_shaders_t.
  * @return The number of shaders that failed to build. */
 static int prep_shaders_run(void* arg) {
     const prep_shaders_t* ps = (const prep_shaders_t*)arg;
     int failed = 0;
-    for (int i = 0; i < ps->n; i++)
+    for (int i = 0; i < ps->n && !mod_prep_ending(); i++)
         if (prep_item_run(&ps->items[i]) != 0) failed++;
     return failed;
 }
@@ -3051,27 +3227,53 @@ static void prep_forget(const struct openpete_mod* mod, int depth) {
  *
  * It stands before everything that asks what the mod is made of: the shaders
  * to compile, and whether the entry can change gameplay state, which made
- * level data does.
+ * level data does. It is also the last test before the entry: a result that
+ * was chosen earlier holds only while its key is that of the inputs now.
  * @param mod The mod.
  * @param depth Dependency depth of @p mod.
- * @return 0, or -1 at the first mod of the entry's order that may not enter; the entry stops there. */
-static int prep_choose(struct openpete_mod* mod, int depth) {
+ * @param req The enable.
+ * @return 0, 1 while files are looked for or made, or -1 at the first mod of the entry's order that may not enter. */
+static int prep_choose(struct openpete_mod* mod, int depth, toggle_req_t* req) {
     if (mod->entered) return 0;
     if (depth > MOD_PREP_DEPTH) return -1;
     for (int d = 0; d < mod_dep_count(mod); d++) {
         struct openpete_mod* dep = mod_by_id(mod_dep_at(mod, d)->id);
-        if (!dep || prep_choose(dep, depth + 1) != 0) return -1;
+        const int rc = dep ? prep_choose(dep, depth + 1, req) : -1;
+        if (rc < 0) (void)prep_hold_for(mod, dep);
+        if (rc != 0) return rc;
     }
-    if (mod->prep_declared && prep_choose_late(mod) != 0) return -1;
+    if (mod->prep_declared) {
+        const int rc = prep_get(mod, req);
+        if (rc != 0) return rc;
+    } else if (mod->held[0]) {   /* for a mod it depends on, and each of them may enter */
+        const int pt_was = openpete_present_thread_borrow();
+        mod->held[0] = 0;
+        openpete_present_thread_return(pt_was);
+    }
     mod_select_assets(mod);
     return 0;
 }
 
-/** @brief Start the off-thread prepare of a neutral mod's live enable when it has shaders to compile.
+/** @brief Report whether a mod's live enable enters a mod with a prepare step, itself or one it depends on. */
+static int enters_prepared(const struct openpete_mod* mod, int depth) {
+    if (mod->entered || depth > MOD_PREP_DEPTH) return 0;
+    if (mod->prep_declared) return 1;
+    for (int d = 0; d < mod_dep_count(mod); d++) {
+        const struct openpete_mod* dep = mod_by_id(mod_dep_at(mod, d)->id);
+        if (dep && enters_prepared(dep, depth + 1)) return 1;
+    }
+    return 0;
+}
+
+/** @brief Start the off-thread compile of the shaders a live enable needs, when it may land on a later tick.
  *
- * @param mod The mod; its prep is set when a job was queued. */
-static void prep_start(struct openpete_mod* mod) {
-    if (mod->prep || !mod_entry_neutral(mod, 0)) return;
+ * A neutral entry may, except a scheduled one with a prepare step; so may a
+ * player's enable of a mod with a prepare step, which has waited already.
+ * @param mod The mod; its prep is set when a job was queued.
+ * @param sync The enable is a schedule's. */
+static void prep_start(struct openpete_mod* mod, int sync) {
+    const int prepared = enters_prepared(mod, 0);
+    if (mod->prep || (prepared ? sync : !mod_entry_neutral(mod, 0))) return;
     prep_shaders_t* ps = (prep_shaders_t*)calloc(1, sizeof *ps);
     if (!ps) return;
     prep_collect(mod, ps, 0);
@@ -3090,17 +3292,25 @@ static void prep_start(struct openpete_mod* mod) {
  * and parked (openpete_mods_shader_prepare) and compiles nothing on this
  * thread, and a compile the worker failed fails again from its memo with
  * the same log lines. A mutative entry runs at once and compiles here, so
- * it lands on the tick its enable was drained on. The prepared files are
- * chosen before the job and again after it, since a setting may have changed
- * meanwhile.
+ * it lands on the tick its enable was drained on. A mod with a prepare step
+ * first waits for its files (prep_choose), whatever its entry does, unless
+ * the enable is a schedule's: then this thread waits for them.
  * @param mod The mod, not yet entered.
- * @return 1 while the prepare runs, 0 when entered, -1 when entry failed. */
-static int toggle_enter(struct openpete_mod* mod) {
-    const int waited = mod->prep != NULL;
-    if (waited && !mod_prep_done(mod->prep)) return 1;
-    const int chosen = prep_choose(mod, 0);
-    if (!waited && chosen == 0) {
-        prep_start(mod);
+ * @param req The enable.
+ * @return 1 while something runs for it, 0 when entered, -1 when entry failed. */
+static int toggle_enter(struct openpete_mod* mod, toggle_req_t* req) {
+    while (mod->prep && req->sync && !mod_prep_done(mod->prep)) SDL_Delay(1);
+    if (mod->prep && !mod_prep_done(mod->prep)) return 1;
+    const int chosen = prep_choose(mod, 0, req);
+    if (chosen > 0) return 1;
+    if (mod->prep && req->remade) {   /* its shaders were those of other files */
+        mod_prep_release(mod->prep);
+        mod->prep = NULL;
+    }
+    req->remade = 0;
+    if (chosen < 0) return -1;
+    if (!mod->prep) {
+        prep_start(mod, req->sync);
         if (mod->prep) {
             OPL_INFO_F("mods", "live toggle: \"%s\" waits for its shader compile on the "
                        "prepare worker", mod->id);
@@ -3129,13 +3339,14 @@ static int toggle_enter(struct openpete_mod* mod) {
  *
  * @param kept The count of requests kept so far, all at the queue's head.
  * @param id The mod id.
+ * @param why What became of it, for the log line.
  * @return The new kept count. */
-static size_t toggle_cancel_pending(size_t kept, const char* id) {
+static size_t toggle_cancel_pending(size_t kept, const char* id, const char* why) {
     size_t w = 0;
     for (size_t r = 0; r < kept; r++) {
         toggle_req_t* q = (toggle_req_t*)mod_fvec_at(&s_toggle_q, r);
         if (q->on && strcmp(q->id, id) == 0) {
-            OPL_INFO_F("mods", "live toggle: \"%s\" pending enable cancelled by a disable", id);
+            OPL_INFO_F("mods", "live toggle: \"%s\" pending enable %s", id, why);
             continue;
         }
         if (w != r) *(toggle_req_t*)mod_fvec_at(&s_toggle_q, w) = *q;
@@ -3144,13 +3355,120 @@ static size_t toggle_cancel_pending(size_t kept, const char* id) {
     return w;
 }
 
+/** @brief Settle a new enable against one of the same mod that waits: the mod has one.
+ *
+ * Two would make the files twice when the first fails. A schedule's replaces
+ * a player's, since it has to land on this tick.
+ * @param kept The count of requests kept so far; receives the new one.
+ * @param cur The new request, whose first pass this is.
+ * @return 1 when it goes on, 0 when it is dropped. */
+static int toggle_enable_first(size_t* kept, const toggle_req_t* cur) {
+    for (size_t r = 0; r < *kept; r++) {
+        const toggle_req_t* q = (const toggle_req_t*)mod_fvec_at(&s_toggle_q, r);
+        if (q->act != REQ_TOGGLE || !q->on || strcmp(q->id, cur->id) != 0) continue;
+        if (!cur->sync) return 0;
+        *kept = toggle_cancel_pending(*kept, cur->id, "taken over by a scheduled one");
+        break;
+    }
+    struct openpete_mod* mod = mod_by_id(cur->id);
+    if (mod && !mod->entered) prep_try_again(mod, 0);
+    return 1;
+}
+
+/** @brief Serve a Cancel, a Rebuild, an Apply or a deletion.
+ * @param req The request; its edits are freed.
+ * @param kept The count of toggles kept so far.
+ * @return The new count. */
+static size_t request_serve(toggle_req_t* req, size_t kept) {
+    struct openpete_mod* mod = mod_by_id(req->id);
+    if (req->act == REQ_DELETE) {
+        if (stored_delete(mod, req, kept)) *(toggle_req_t*)mod_fvec_at(&s_toggle_q, kept++) = *req;
+    } else if (!mod) {
+        OPL_ERROR_F("mods", "live toggle: no loaded mod \"%s\"", req->id);
+    } else if (req->act == REQ_CANCEL) {
+        if (!mod->entered) kept = toggle_cancel_pending(kept, req->id, "cancelled by the player");
+        if (mod->task && mod->task_for == MOD_TASK_STORE) openpete_prep_task_cancel(mod->task);
+        change_drop(mod, "cancelled");
+    } else if (req->act == REQ_REBUILD) {
+        if (mod->prep_declared) prep_rebuild(mod);
+    } else if (mod->entered) {
+        change_apply(mod, req->edits.n, req->edits.rows, 0);
+    }
+    openpete_mod_edits_clear(&req->edits);
+    return kept;
+}
+
+/** @brief Report whether entering a mod enters another one with it. */
+static int enters_with(const struct openpete_mod* mod, const struct openpete_mod* what, int depth) {
+    if (mod == what) return 1;
+    if (mod->entered || depth > MOD_PREP_DEPTH) return 0;
+    for (int d = 0; d < mod_dep_count(mod); d++) {
+        const struct openpete_mod* dep = mod_by_id(mod_dep_at(mod, d)->id);
+        if (dep && enters_with(dep, what, depth + 1)) return 1;
+    }
+    return 0;
+}
+
+/** @brief Serve the deletion of what a mod has stored for a game, unless this process uses it or is about to.
+ *
+ * A mod that was started keeps its files until the process ends, also when it
+ * is off by now: switching it on again does not start it anew.
+ * @param mod The loaded mod of that id, or NULL.
+ * @param req The request.
+ * @param kept The count of toggles kept so far, at the queue's head.
+ * @return 1 while the files are being counted or others deleted: it stays in the queue for the next boundary. */
+static int stored_delete(struct openpete_mod* mod, const toggle_req_t* req, size_t kept) {
+    if (mod && strcmp(req->game, game_get_id()) == 0) {
+        int used = mod->entered || mod->task;
+        for (size_t r = 0; !used && r < kept; r++) {
+            const toggle_req_t* q = (const toggle_req_t*)mod_fvec_at(&s_toggle_q, r);
+            const struct openpete_mod* top = q->on ? mod_by_id(q->id) : NULL;
+            used = top && enters_with(top, mod, 0);
+        }
+        if (used) {
+            OPL_WARN_F("mods", "%s: its files are in use and stay", mod->id);
+            return 0;
+        }
+        const int pt_was = openpete_present_thread_borrow();   /* the Mods tab reads it */
+        memset(&mod->prep_sel, 0, sizeof mod->prep_sel);
+        mod_select_assets(mod);
+        openpete_present_thread_return(pt_was);
+        s_files_moved = 1;
+    }
+    const int rc = openpete_prep_shelf_delete(req->id, req->game);
+    if (rc < 0) OPL_WARN_F("mods", "%s: the stored files could not be deleted", req->id);
+    return rc > 0;
+}
+
+/** @brief Cancel the task of every mod that no waiting enable needs any more, and free those that have ended. */
+static void enable_tasks_sweep(void) {
+    for (int i = 0; i < mod_count(); i++) {
+        struct openpete_mod* mod = mod_at(i);
+        if (!mod->task || mod->task_for != MOD_TASK_ENABLE) continue;
+        int needed = 0;
+        for (size_t r = 0; !needed && r < mod_fvec_count(&s_toggle_q); r++) {
+            const toggle_req_t* q = (const toggle_req_t*)mod_fvec_at(&s_toggle_q, r);
+            const struct openpete_mod* top = q->act == REQ_TOGGLE && q->on ? mod_by_id(q->id) : NULL;
+            needed = top && !top->entered && enters_with(top, mod, 0);
+        }
+        if (needed) continue;
+        openpete_prep_task_cancel(mod->task);
+        if (!openpete_prep_task_poll(mod->task)) continue;
+        openpete_prep_found_t f;
+        task_take(mod, &f);
+        openpete_prep_found_free(&f);
+    }
+}
+
 /** @brief Apply one live toggle: flip the mod's owner flags on every surface, publish, bump the toggle epoch and run its toggle hook.
  *
  * @param mod The mod, entered when @p on.
  * @param cpu Live game CPU.
  * @param on The new enabled state.
+ * @param sync The toggle is a schedule's.
+ * @param entered_now This enable has just entered the mod; one that ran without prepared files before asks for them again.
  * @param canonical_tick The tick now starting, for the log line. */
-static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
+static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on, int sync, int entered_now,
                          unsigned canonical_tick) {
     const char* id = mod->id;
     openpete_mods_chain_set_owner_enabled(id, on);
@@ -3159,7 +3477,10 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
     openpete_keymap_set_mod_enabled(id, on);
     if (!on) openpete_host_mouse_request_capture(
                  OPENPETE_MOUSE_CAP_MOD0 + mod->load_index, 0);
-    if (on) prep_ask_again(mod);
+    if (on && mod->prep_sel.state == MOD_PREP_WITHOUT && !entered_now)
+        change_begin(mod, CHANGE_MOVED | CHANGE_RETRY, sync);
+    if (on) mod->poll_tried[0] = 0;   /* an edit that switching it off dropped is looked at again */
+    if (!on) change_drop(mod, "the mod was switched off");
     mod->enabled = on;
     openpete_texture_filter_touch();
     mod->toggles++;
@@ -3178,6 +3499,49 @@ static void toggle_apply(struct openpete_mod* mod, CPUState* cpu, int on,
     if (!on) openpete_mods_hc_on_disable(mod);
 }
 
+/** @brief Serve one enable or disable as far as it goes on this tick.
+ *
+ * A disable that would strand the player, whose level the mod owns, waits
+ * until they have left it; the epoch does not move before it applies.
+ * @param cur The request; what it has to remember is stored in it.
+ * @param kept The count of requests kept so far; receives the new one.
+ * @param cpu Live game CPU.
+ * @param canonical_tick The tick now starting, for the log line.
+ * @return 1 when the request waits, 0 when it is done with. */
+static int toggle_serve(toggle_req_t* cur, size_t* kept, CPUState* cpu, unsigned canonical_tick) {
+    const char* const id = cur->id;
+    const int on = cur->on;
+    if (!cur->seen) {
+        if (on && !toggle_enable_first(kept, cur)) return 0;
+        OPL_INFO_F("mods", "live toggle: applying %s %s (tick %u)", id, on ? "enable" : "disable", canonical_tick);
+        cur->seen = 1;
+    }
+    struct openpete_mod* mod = mod_by_id(id);
+    if (!mod) {
+        OPL_ERROR_F("mods", "live toggle: no loaded mod \"%s\"", id);
+        return 0;
+    }
+    if (mod->enabled == on) { /* no-op: don't bump the epoch */
+        if (!on) *kept = toggle_cancel_pending(*kept, id, "cancelled by a disable");
+        return 0;
+    }
+    if (!on && openpete_mods_registry_owner_busy(id)) {
+        if (!cur->defer_logged)
+            OPL_INFO_F("mods", "live toggle: \"%s\" deferred - can't be turned off while inside its level", id);
+        cur->defer_logged = 1;
+        return 1;
+    }
+    const int enters = on && !mod->entered;
+    const int entry = enters ? toggle_enter(mod, cur) : 0;
+    if (entry > 0) return 1;
+    if (entry < 0) {
+        OPL_ERROR_F("mods", "live toggle: \"%s\" failed to start - staying disabled", id);
+        return 0;
+    }
+    toggle_apply(mod, cpu, on, cur->sync, enters, canonical_tick);
+    return 0;
+}
+
 /** @brief Drain the live-toggle queue at a tick boundary, one request flipped and its hook run before the next.
  *
  * The queue is drained in place: a deferred request (a disable of the mod
@@ -3194,48 +3558,11 @@ static void toggle_queue_drain(CPUState* cpu, unsigned canonical_tick) {
     size_t kept = 0;
     for (size_t q = 0; q < toggle_take_requests(); q++) {
         toggle_req_t cur = *(toggle_req_t*)mod_fvec_at(&s_toggle_q, q);
-        const char* id = cur.id;
-        int on = cur.on;
-        if (!cur.seen) {
-            OPL_INFO_F("mods", "live toggle: applying %s %s (tick %u)", id,
-                       on ? "enable" : "disable", canonical_tick);
-            cur.seen = 1;
-        }
-        struct openpete_mod* mod = mod_by_id(id);
-        if (!mod) {
-            OPL_ERROR_F("mods", "live toggle: no loaded mod \"%s\"", id);
-            continue;
-        }
-        if (mod->enabled == on) { /* no-op: don't bump the epoch */
-            if (!on) kept = toggle_cancel_pending(kept, id);
-            continue;
-        }
-        /* A disable that would strand the player (the mod owns the level
-         * they are inside) DEFERS: the request stays queued and lands
-         * the moment they leave the slot. The epoch must not bump until
-         * it actually applies. */
-        if (!on && openpete_mods_registry_owner_busy(id)) {
-            if (!cur.defer_logged) {
-                OPL_INFO_F("mods", "live toggle: \"%s\" deferred - can't "
-                           "be turned off while inside its level", id);
-                cur.defer_logged = 1;
-            }
-            *(toggle_req_t*)mod_fvec_at(&s_toggle_q, kept++) = cur;
-            continue;
-        }
-        const int entry = (on && !mod->entered) ? toggle_enter(mod) : 0;
-        if (entry > 0) {
-            *(toggle_req_t*)mod_fvec_at(&s_toggle_q, kept++) = cur;
-            continue;
-        }
-        if (entry < 0) {
-            OPL_ERROR_F("mods", "live toggle: \"%s\" failed to start - "
-                        "staying disabled", id);
-            continue;
-        }
-        toggle_apply(mod, cpu, on, canonical_tick);
+        if (cur.act != REQ_TOGGLE) kept = request_serve(&cur, kept);
+        else if (toggle_serve(&cur, &kept, cpu, canonical_tick)) *(toggle_req_t*)mod_fvec_at(&s_toggle_q, kept++) = cur;
     }
     mod_fvec_truncate(&s_toggle_q, kept);
+    enable_tasks_sweep();
 }
 
 /** @brief Return how many mods are loaded, for the texture filters' sync. */
@@ -3254,7 +3581,9 @@ void openpete_mods_filters_boundary(void) {
 }
 
 void openpete_mods_toggle_drain_paused(CPUState* cpu) {
+    prep_pump();
     toggle_queue_drain(cpu, s_current_tick);
+    files_publish();
     openpete_mods_filters_boundary();
 }
 
@@ -3267,10 +3596,11 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {
         const toggle_sched_t* t =
             (const toggle_sched_t*)mod_fvec_at(&s_toggle_sched, i);
         if (t->tick == canonical_tick)
-            (void)openpete_mods_set_mod_enabled(t->id, t->on);
+            (void)request_ask(t->id, t->act, t->on, t->sync);
     }
-    cfg_apply_schedule_run(canonical_tick);
+    cfg_apply_schedule_run(canonical_tick, 0);
     hot_reload_poll();
+    prep_pump();
 
     /* Both of these are things a UI section may have asked for from inside a
      * present, where they could not be honoured: a retuned selector would
@@ -3282,6 +3612,9 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {
 
     cfg_reload_drain();
     toggle_queue_drain(cpu, canonical_tick);
+    cfg_reload_drain();   /* a toggle whose files are there by now swaps on its own tick */
+    cfg_apply_schedule_run(canonical_tick, 1);   /* a click comes between two boundaries */
+    files_publish();
     /* A registration, toggle or hot reload above can change the member
      * set of the combined material modules; unchanged, this returns at once. */
     openpete_mods_material_chain_sync();
@@ -3291,6 +3624,7 @@ void openpete_mods_shutdown(void (*progress)(void)) OP_REQUIRES(sim) {
     static int s_ran OP_GUARDED_BY(sim);
     if (s_ran) return;
     s_ran = 1;
+    prep_tasks_end();
     mod_prep_shutdown();
     if (mod_count() > 0) {
         unsigned sim = 0, prep = 0;
@@ -3298,9 +3632,7 @@ void openpete_mods_shutdown(void (*progress)(void)) OP_REQUIRES(sim) {
         OPL_INFO_F("mods", "glslang runs after the first tick: %u on the sim thread, %u on "
                    "the prepare worker", sim, prep);
     }
-    int prep = 0;
-    for (int i = 0; i < mod_count(); i++) prep += mod_at(i)->prep_declared;
-    if (prep) prep_report();
+    if (mod_count() > 0) prep_report();
     openpete_mods_bus_report();
     openpete_mods_svc_report();
     openpete_mods_hc_report();
@@ -5068,7 +5400,7 @@ static void material_key_unknown(void* user, int row, const char* key, const cha
  * than written. A row whose game key excludes the running game, or whose
  * channel the game's channel mask does not serve, is logged and skipped.
  * A key no row has (mod_mat_keys.h) is ignored; each is named once, unless
- * the parse serves the key defaults alone (keys_only).
+ * the load parses the manifest again (keys_only).
  * Logs the row count when nonzero.
  * @param root The manifest root table.
  * @param mod The mod being parsed.
@@ -5270,6 +5602,7 @@ static int parse_prepare(toml_table_t* root, struct openpete_mod* mod, const cha
     mod->prep_optional = req.ok && !req.u.b;
     mod->prep_verify = verify.ok && verify.u.b;
     mod->prep_declared = 1;
+    s_files_moved = 1;
     return 0;
 }
 
@@ -5315,7 +5648,7 @@ static int parse_manifest(const char* mod_dir, struct openpete_mod* mod,
     parse_levels(root, mod, path);
     parse_materials(root, mod, path);
     if (parse_prepare(root, mod, path) != 0) goto out;
-    if (!mod->keys_only) openpete_mods_filters_read(&mod->filters, root, mod->name, mod->id, path);
+    openpete_mods_filters_read(&mod->filters, root, mod->name, mod->id, mod->keys_only ? NULL : path);
     mod_rows_census(mod);
     rc = 0;
 out:
@@ -6522,6 +6855,7 @@ static int mod_pick_object(struct openpete_mod* mod, const char* sdk_dir) {
     mod->has_src = (stat(src_dir, &st) == 0 && S_ISDIR(st.st_mode));
     const int sdk = mod->has_src && mods_sdk_present(sdk_dir);
     if (sdk) {
+        if (mod->prep_declared) src_stamp_now(mod, mod->src_stamp);
         if (build_mod(mod, sdk_dir, so_path, sizeof mod->obj_path) != 0) return -1;
         return mod->obj_found = 1;
     }
@@ -6649,9 +6983,6 @@ static int mod_enter_deferred(struct openpete_mod* mod) {
         }
         if (mod_enter_deferred(dep) != 0) return -1;
     }
-    /* A mod without a prepare step was held for a dependency alone, and each
-     * of them has entered. */
-    if (!mod->prep_declared) mod->held[0] = 0;
     if (mod->held[0]) return -1;
     if (mod->dl) {
         if (mod_run_entry(mod) != 0) return -1;
@@ -6834,6 +7165,30 @@ static int mods_root(const openpete_options_t* opts, char* mods_dir,
     return openpete_paths_data_dir("mods", mods_dir, mods_dir_cap, 0);
 }
 
+/** @brief Show a folder in the system's file manager.
+ * @param dir The folder.
+ * @param what What it is, for the log.
+ * @return 0, or -1 when it could not be opened. */
+static int folder_show(const char* dir, const char* what) {
+    char url[MOD_PATH_MAX + 8];
+#if defined(__APPLE__)
+    snprintf(url, sizeof url, "file://%s", dir);
+#else
+    snprintf(url, sizeof url, "%s", dir);
+#endif
+    const char* stub = op_envrow_get("OPENPETE_LAUNCHER_OPEN_URL_STUB");
+    if (stub && *stub && *stub != '0') {
+        OPL_INFO_F("mods", "%s: opened %s (stubbed: nothing opened)", what, dir);
+        return 0;
+    }
+    if (!SDL_OpenURL(url)) {
+        OPL_WARN_F("mods", "%s: could not open %s: %s", what, dir, SDL_GetError());
+        return -1;
+    }
+    OPL_INFO_F("mods", "%s: opened %s", what, dir);
+    return 0;
+}
+
 int openpete_mods_open_folder(const openpete_options_t* opts) {
     char dir[MOD_PATH_MAX];
     if (opts) {
@@ -6844,23 +7199,7 @@ int openpete_mods_open_folder(const openpete_options_t* opts) {
         return -1;
     }
     (void)SDL_CreateDirectory(dir);   /* fails harmlessly when it exists */
-    char url[MOD_PATH_MAX + 8];
-#if defined(__APPLE__)
-    snprintf(url, sizeof url, "file://%s", dir);
-#else
-    snprintf(url, sizeof url, "%s", dir);
-#endif
-    const char* stub = op_envrow_get("OPENPETE_LAUNCHER_OPEN_URL_STUB");
-    if (stub && *stub && *stub != '0') {
-        OPL_INFO_F("mods", "mods folder: opened %s (stubbed: nothing opened)", dir);
-        return 0;
-    }
-    if (!SDL_OpenURL(url)) {
-        OPL_WARN_F("mods", "mods folder: could not open %s: %s", dir, SDL_GetError());
-        return -1;
-    }
-    OPL_INFO_F("mods", "mods folder: opened %s", dir);
-    return 0;
+    return folder_show(dir, "mods folder");
 }
 
 /** @brief Fill a mod ref with a candidate id and its mod dir.
@@ -8016,18 +8355,20 @@ static void prep_inputs_free(prep_inputs_t* p) {
 /** @brief Read what a mod's [prepare] block declares: its settings, its discs, and the object when src/ did not make it.
  * @param mod The mod, its object chosen.
  * @param loaded The settings the mod's entry will read, or NULL to read config.toml into the inputs' own table.
+ * @param edits Settings to put over those of config.toml, or NULL.
  * @param p Receives the inputs, for prep_inputs_free.
  * @return 0, or -1 when out of memory or without a data directory. */
-static int prep_inputs_make(const struct openpete_mod* mod, const openpete_mod_config_t* loaded, prep_inputs_t* p) {
+static int prep_inputs_make(const struct openpete_mod* mod, const openpete_mod_config_t* loaded,
+                            const openpete_mod_edits_t* edits, prep_inputs_t* p) {
     memset(p, 0, sizeof *p);
     const int n = (int)mod_fvec_count(&mod->prep_rows);
     p->files = (const char**)calloc((size_t)n + 1, sizeof *p->files);
     p->settings = (openpete_prep_setting_t*)calloc((size_t)n + 1, sizeof *p->settings);
     p->discs = (openpete_prep_disc_t*)calloc((size_t)n + 1, sizeof *p->discs);
     p->images = calloc((size_t)n + 1, sizeof *p->images);
-    if (!loaded) loaded = p->config = openpete_mod_config_read(mod->dir, mod->log_tag);
+    if (!loaded) loaded = p->config = openpete_mod_config_read_edited(mod->dir, mod->log_tag, edits ? edits->n : 0, edits ? edits->rows : NULL);
     if (!p->files || !p->settings || !p->discs || !p->images || !loaded ||
-        openpete_paths_data_dir("prepared", p->root, sizeof p->root, 1) != 0) {
+        openpete_paths_prepared_dir(p->root, sizeof p->root, 1) != 0) {
         prep_inputs_free(p);
         return -1;
     }
@@ -8050,56 +8391,65 @@ static int prep_inputs_make(const struct openpete_mod* mod, const openpete_mod_c
     in->engine = openpete_build_version();
     in->version = mod->prep_version;
     in->files = p->files;
-    in->object = mod->obj_from_src ? NULL : mod->obj_path;
+    in->object = mod->obj_from_src ? NULL : mod_obj_src(mod);
     in->settings = p->settings;
     in->discs = p->discs;
     in->verify = mod->prep_verify;
     return 0;
 }
 
-/** @brief Keep a mod off for this session and say why, in the log and on its row. */
+/** @brief Keep a mod off until its next enable and say why, in the log and on its row.
+ *
+ * What was chosen for it is chosen anew then: a held mod has no selection. */
 __attribute__((format(printf, 2, 3)))
 static void prep_hold(struct openpete_mod* mod, const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(mod->held, sizeof mod->held, fmt, ap);
     va_end(ap);
+    mod->prep_sel.state = MOD_PREP_NONE;
     OPL_ERROR_F("mods", "%s: stays off: %s", mod->id, mod->held);
 }
 
-/** @brief Log each made file the engine takes from the mod's folder instead, and count them.
+/** @brief Log each made file the engine takes from the mod's folder instead, count them and list them for the menu.
  * @param mod The mod.
  * @param f The outcome, a hit.
- * @return The number. */
-static int prep_note_overridden(const struct openpete_mod* mod, const openpete_prep_found_t* f) {
-    int n = 0;
+ * @param sel Receives the number and the list. */
+static void prep_note_overridden(const struct openpete_mod* mod, const openpete_prep_found_t* f, mod_prep_sel_t* sel) {
+    size_t at = 0;
     for (int i = 0; i < f->output_count; i++) {
         char by[OPENPETE_PATH_MAX];
         if (!openpete_mod_files_overridden(mod->dir, f->outputs[i], game_get_id(), by, sizeof by)) continue;
-        n++;
+        sel->overridden++;
+        const size_t len = strlen(f->outputs[i]);
+        if (at + len + 2 <= sizeof sel->own) {
+            memcpy(sel->own + at, f->outputs[i], len);
+            at += len;
+            sel->own[at++] = '\n';
+        }
         OPL_WARN_F("mods", "%s: %s in the mod's folder is used in place of the generated %s; delete it to use the "
                    "generated one", mod->id, by, f->outputs[i]);
     }
-    return n;
 }
 
 /** @brief Turn the outcome of a lookup or a run into what the mod's entry reads.
  *
- * A mod with `required = false` enters without a directory when its step
- * failed.
+ * This alone decides whether a mod runs without files: one with
+ * `required = false` does, whatever kept its step from giving them.
  * @param mod The mod, for its id.
  * @param optional The manifest's `required = false`.
  * @param f The outcome.
  * @return The result, or MOD_PREP_NONE when the mod may not enter. */
 static mod_prep_sel_t prep_select(const struct openpete_mod* mod, int optional, const openpete_prep_found_t* f) {
     mod_prep_sel_t sel = { .state = MOD_PREP_NONE };
+    if (f->key) snprintf(sel.asked, sizeof sel.asked, "%s", openpete_prep_key_hex(f->key));
     if (f->state == OPENPETE_PREP_HIT) {
         snprintf(sel.dir, sizeof sel.dir, "%s", f->dir);
         snprintf(sel.key, sizeof sel.key, "%s", openpete_prep_key_hex(f->key));
         memcpy(sel.digest, f->digest, sizeof sel.digest);
         sel.state = MOD_PREP_READY;
         OPL_INFO_F("mods", "%s: prepared files: %s", mod->id, sel.dir);
-        sel.overridden = prep_note_overridden(mod, f);
+        prep_note_overridden(mod, f, &sel);
     } else if (optional) {
         sel.state = MOD_PREP_WITHOUT;
         snprintf(sel.why, sizeof sel.why, "%s", f->why[0] ? f->why : "unknown reason");
@@ -8112,10 +8462,12 @@ static mod_prep_sel_t prep_select(const struct openpete_mod* mod, int optional, 
  * @param mod The mod.
  * @param f The outcome. */
 static void prep_settle(struct openpete_mod* mod, const openpete_prep_found_t* f) {
-    mod->held[0] = 0;
+    s_files_moved = 1;
     mod->prep_sel = prep_select(mod, mod->prep_optional, f);
     if (mod->prep_sel.state == MOD_PREP_NONE)
         prep_hold(mod, "its files could not be prepared: %s", f->why[0] ? f->why : "unknown reason");
+    else
+        mod->held[0] = 0;
 }
 
 /** @brief Load a copy of a mod's object and return its prepare step (an openpete_prep_open_fn). */
@@ -8184,56 +8536,66 @@ static void prep_lookup(const struct openpete_mod* mod, const prep_inputs_t* p, 
     openpete_prep_lookup_finish(job, f);
 }
 
-/** @brief Run a mod's prepare step on the conversion lane and wait for it, at most OPENPETE_PREP_STOP_MS once it was asked to stop.
+/** @brief Start a task that gets a mod's files.
+ * @param mod The mod, or the parsed manifest of its change; its object is that of mod_obj_src.
+ * @param edits Settings to put over those of config.toml, or NULL.
+ * @param retry Pass over a remembered failure.
+ * @param again Pass over a stored result as well.
+ * @return The task, or NULL when out of memory or when the edits do not fit config.toml. */
+static openpete_prep_task_t* prep_task_new(const struct openpete_mod* mod, const openpete_mod_edits_t* edits, int retry,
+                                           int again) {
+    prep_inputs_t p;
+    if (prep_inputs_make(mod, NULL, edits, &p) != 0) return NULL;
+    const openpete_prep_task_desc_t desc = {
+        .step = { .in = &p.in, .config = p.config, .edits = edits, .log_tag = mod->log_tag, .object = mod_obj_src(mod),
+                  .kind = mod->obj_kind, .open = prep_open },
+        .flags = retry ? OPENPETE_PREP_RETRY : 0u,
+        .again = again,
+    };
+    p.config = NULL;
+    openpete_prep_task_t* t = openpete_prep_task_start(&desc);
+    prep_inputs_free(&p);
+    return t;
+}
+
+/** @brief Run a mod's prepare step for the boot screen and wait for it, at most OPENPETE_PREP_STOP_MS once it was asked to stop.
  * @param mod The mod.
  * @param p Its inputs; the step takes the config over.
  * @param ui The screen, or NULL.
  * @param f The lookup's outcome, whose key the step takes over; receives the run's. */
 static void prep_run(const struct openpete_mod* mod, prep_inputs_t* p, const prep_ui_t* ui, openpete_prep_found_t* f) {
-    const openpete_prep_step_desc_t desc = {
+    const openpete_prep_task_desc_t desc = { .step = {
         .in = &p->in, .key = f->key, .config = p->config, .log_tag = mod->log_tag,
         .object = mod->obj_path, .kind = mod->obj_kind, .open = prep_open,
-    };
+    } };
+    f->key = NULL;
+    openpete_prep_found_free(f);
     memset(f, 0, sizeof *f);
     p->config = NULL;
     openpete_prep_end_watch(1);
-    openpete_prep_step_t* step = openpete_prep_step_start(&desc);
-    if (!step) {
+    openpete_prep_task_t* task = openpete_prep_task_start(&desc);
+    if (!task) {
         openpete_prep_end_watch(0);
         f->state = OPENPETE_PREP_ERROR;
         snprintf(f->why, sizeof f->why, "out of memory");
         return;
     }
-    Uint64 stop_at = 0;
     if (ui) ui->skippable(1);
-    while (!openpete_prep_step_done(step)) {
-        if (!stop_at && prep_ui_stop(ui)) {
-            openpete_prep_step_cancel(step);
-            stop_at = SDL_GetTicks() + OPENPETE_PREP_STOP_MS; /* clock-guard: wall */
-        }
-        if (stop_at && SDL_GetTicks() >= stop_at) break; /* clock-guard: wall */
+    while (!openpete_prep_task_poll(task)) {
+        if (prep_ui_stop(ui)) openpete_prep_task_cancel(task);
         if (ui) {
-            uint64_t done, total;
-            char label[96], stage[192];
-            openpete_prep_step_progress(step, &done, &total, label, sizeof label);
+            openpete_prep_progress_t at;
+            char stage[192];
+            openpete_prep_task_progress(task, &at);
             snprintf(stage, sizeof stage, "Preparing %.60s%s%s", mod->name[0] ? mod->name : mod->id,
-                     label[0] ? ": " : "", label);
-            ui->progress(stage, total ? (int)((double)done / (double)total * 1000.0) : 0, total ? 1000 : 0);
+                     at.label[0] ? ": " : "", at.label);
+            ui->progress(stage, at.total ? (int)((double)at.done / (double)at.total * 1000.0) : 0, at.total ? 1000 : 0);
         }
         SDL_Delay(5);
     }
     if (ui) ui->skippable(0);
-    if (openpete_prep_step_done(step)) {
-        openpete_prep_step_finish(step, f);
-        openpete_prep_end_watch(0);
-        return;
-    }
-    openpete_prep_step_abandon(step);
+    openpete_prep_task_finish(task, f);
     openpete_prep_end_watch(0);
-    OPL_ERROR_F("mods", "%s: its prepare step did not stop within %d ms; its next call does not return",
-                mod->id, OPENPETE_PREP_STOP_MS);
-    f->state = OPENPETE_PREP_CANCELLED;
-    snprintf(f->why, sizeof f->why, "cancelled");
 }
 
 /** @brief Report whether OPENPETE_MODS_PREPARE_REBUILD, a comma-separated list, names a mod. */
@@ -8278,7 +8640,7 @@ static int prep_find(struct openpete_mod* mod, prep_inputs_t* p, const prep_ui_t
     memset(f, 0, sizeof *f);
     memset(p, 0, sizeof *p);
     if (mod_pick_object(mod, s_sdk_dir) <= 0) return 0;
-    if (prep_inputs_make(mod, NULL, p) != 0) {
+    if (prep_inputs_make(mod, NULL, NULL, p) != 0) {
         f->state = OPENPETE_PREP_ERROR;
         snprintf(f->why, sizeof f->why, "no place to keep them");
     } else {
@@ -8320,24 +8682,49 @@ static void prep_make(struct openpete_mod* mod, prep_inputs_t* p, const prep_ui_
     openpete_prep_found_free(f);
 }
 
-/** @brief Look for the stored result of a mod's present inputs without a run and without reading a disc image.
- * @param mod The mod, its object chosen.
- * @param loaded The settings its entry will read, or NULL for those of config.toml.
- * @param retry Forget a remembered failure, so that the next start runs the step again.
- * @param f Receives the outcome, for openpete_prep_found_free. */
-static void prep_stored(const struct openpete_mod* mod, const openpete_mod_config_t* loaded, int retry,
-                        openpete_prep_found_t* f) {
-    const openpete_prep_ctl_t ctl = { .flags = OPENPETE_PREP_NO_DISC_READ };
-    prep_inputs_t p;
-    memset(f, 0, sizeof *f);
-    f->state = OPENPETE_PREP_ERROR;
-    if (prep_inputs_make(mod, loaded, &p) != 0) return;
-    openpete_prep_lookup(&p.in, &ctl, f);
-    if (retry && f->state == OPENPETE_PREP_FAILED) openpete_prep_failure_forget(&p.in, f->key);
-    prep_inputs_free(&p);
+/** @brief Keep a mod off at boot for a reason that can pass, and have its enable queued for the first tick. */
+__attribute__((format(printf, 2, 3)))
+static void prep_hold_later(struct openpete_mod* mod, const char* fmt, ...) {
+    char why[OPENPETE_PREP_WHY_MAX];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(why, sizeof why, fmt, ap);
+    va_end(ap);
+    prep_hold(mod, "%s", why);
+    mod->enter_later = 1;
 }
 
-/** @brief Test, as the last step before a mod's entry, that its result belongs to the manifest and to the settings already loaded for it.
+/* How a key asked for earlier stands to the inputs now. */
+typedef enum { KEY_SAME = 0, KEY_OTHER, KEY_UNKNOWN } key_is_t;
+
+/** @brief Compare a key with that of a mod's inputs as they are now.
+ *
+ * Without @p read only config.toml is read, and a file or disc whose hash
+ * this process does not know for its size and time leaves the answer open.
+ * @param mod The mod, or the parsed manifest of its change.
+ * @param loaded The settings its entry will read, or NULL for those of config.toml.
+ * @param edits Settings to put over them, or NULL.
+ * @param read The files may be read.
+ * @param want The key.
+ * @return How it stands. */
+static key_is_t prep_key_is(const struct openpete_mod* mod, const openpete_mod_config_t* loaded,
+                            const openpete_mod_edits_t* edits, int read, const char* want) {
+    const openpete_prep_ctl_t ctl = {
+        .flags = OPENPETE_PREP_KEY_ONLY | OPENPETE_PREP_NO_DISC_READ | (read ? 0u : OPENPETE_PREP_NO_FILE_READ),
+    };
+    prep_inputs_t p;
+    if (prep_inputs_make(mod, loaded, edits, &p) != 0) return KEY_OTHER;
+    openpete_prep_found_t f;
+    openpete_prep_lookup(&p.in, &ctl, &f);
+    const key_is_t is = f.state == OPENPETE_PREP_UNKNOWN ? KEY_UNKNOWN
+                        : f.state == OPENPETE_PREP_MISS && strcmp(openpete_prep_key_hex(f.key), want) == 0 ? KEY_SAME
+                                                                                                         : KEY_OTHER;
+    openpete_prep_found_free(&f);
+    prep_inputs_free(&p);
+    return is;
+}
+
+/** @brief Test, as the last step before a mod's entry at boot or in a reload, that its result belongs to the manifest and to the settings already loaded for it.
  *
  * A mismatch holds the mod: its object is loaded by now, and another one may
  * be what the new files need.
@@ -8345,124 +8732,937 @@ static void prep_stored(const struct openpete_mod* mod, const openpete_mod_confi
  * @return 0 when it may enter, -1 when it is held. */
 static int prep_entry_check(struct openpete_mod* mod) {
     if (!mod->prep_declared || mod->prep_sel.state == MOD_PREP_WITHOUT) return 0;
-    openpete_prep_found_t f;
-    prep_stored(mod, openpete_mods_config_table(mod), 0, &f);
-    const int same = mod->prep_sel.state == MOD_PREP_READY && f.state == OPENPETE_PREP_HIT &&
-                     strcmp(openpete_prep_key_hex(f.key), mod->prep_sel.key) == 0;
-    openpete_prep_found_free(&f);
-    if (same) return 0;
-    prep_hold(mod, "its files or settings changed while it was loaded; restart the game");
+    const openpete_mod_config_t* const cfg = openpete_mods_config_table(mod);
+    key_is_t is = mod->prep_sel.state == MOD_PREP_READY ? prep_key_is(mod, cfg, NULL, 0, mod->prep_sel.asked) : KEY_OTHER;
+    if (is == KEY_UNKNOWN) is = prep_key_is(mod, cfg, NULL, 1, mod->prep_sel.asked);
+    if (is == KEY_SAME) return 0;
+    prep_hold_later(mod, "its files or settings changed while it was loaded");
     return -1;
 }
 
-/** @brief Decide whether a mod that was off at boot may enter now: with a stored result, or without one when `required = false` allows it.
+/* ---- the prepare step beside a running game ------------------------------ */
+
+/* How often inputs that somebody else changes start a mod over, and how long
+ * files that are written all the time are waited for. */
+#define PREP_SETTLE_MS 10000
+static const char k_restless[] = "something keeps changing its files or settings; try again when nothing writes to them";
+static const char k_ends[] = "the game ends";
+static const char k_blocked[] = "another mod is still making files and does not stop. Start the game again to get them";
+static const char k_undone[] = "the settings are back to those the mod runs with";
+
+/** @brief Count one more start after a change of the inputs.
+ * @param tries The count.
+ * @return 1 when it may start over, 0 when it has done so often enough. */
+static int start_over(int* tries) { return ++*tries < PREP_TRIES; }
+
+/** @brief Report whether files whose last writing is too recent to trust their time may be waited for.
+ * @param by When they are given up; set by the first call.
+ * @return 1 while they may. */
+static int may_settle(Uint64* by) {
+    const Uint64 now = SDL_GetTicks(); /* clock-guard: wall */
+    if (!*by) *by = now + PREP_SETTLE_MS;
+    return now < *by;
+}
+
+/** @brief Take requests from outside to end the process while any task lives, and serve one as the player's quit.
  *
- * A run belongs to the start, so any other mod stays off until then. To
- * switch it on is to ask for another try: a remembered failure is forgotten.
- * The settings are loaded again first, since the entry reads them from the
- * mod's table and config.toml may have changed since boot.
- * @param mod The mod, with a prepare step.
- * @return 0, or -1 with the reason on the mod's row. */
-static int prep_choose_late(struct openpete_mod* mod) {
-    openpete_prep_found_t f = { 0 };
-    const int pt_was = openpete_present_thread_borrow();   /* the Mods tab reads the settings and the reason */
+ * One that came as the last task ended is served too. The quit stops what
+ * runs (prep_tasks_end). */
+static void prep_watch(void) {
+    static _Atomic int s_on;
+    int live = 0;
+    for (int i = 0; i < mod_count(); i++) live |= mod_at(i)->task != NULL;
+    if (atomic_exchange(&s_on, live) != live) openpete_prep_end_watch(live);
+    if (!openpete_prep_end_take()) return;
+    OPL_INFO_F("mods", "%s", "the game was asked to end during a prepare step: it quits");
+    openpete_quit();
+}
+
+/** @brief Take the outcome of a mod's ended task and free the task.
+ * @param mod The mod.
+ * @param f Receives the outcome, for openpete_prep_found_free. */
+static void task_take(struct openpete_mod* mod, openpete_prep_found_t* f) {
+    openpete_prep_task_finish(mod->task, f);
+    mod->task = NULL;
+    if (f->state == OPENPETE_PREP_HIT) atomic_fetch_add(&s_prep_hits, 1);
+    openpete_prep_shelf_changed();
+}
+
+/** @brief Cancel a mod's task that waits behind a step that was given up and has not ended, since that wait might never end.
+ * @param mod The mod, with a task.
+ * @return 1 when it was cancelled. */
+static int task_unblock(struct openpete_mod* mod) {
+    openpete_prep_progress_t at;
+    openpete_prep_task_progress(mod->task, &at);
+    if (at.phase != OPENPETE_PREP_WAITING || !openpete_prep_lane_blocked()) return 0;
+    OPL_ERROR_F("mods", "%s: its files wait for %s, whose prepare step does not stop", mod->id, at.label);
+    openpete_prep_task_cancel(mod->task);
+    return 1;
+}
+
+/** @brief Report whether a mod's task has ended, on request waiting for that.
+ *
+ * The wait goes on polling the other mods' tasks, since one that was
+ * cancelled and does not stop has to be abandoned to free this one. Behind an
+ * abandoned step the task is cancelled, since that wait might never end, and
+ * so it is when the game quits.
+ * @param mod The mod, with a task.
+ * @param sync Wait.
+ * @return 1 when it has ended. */
+static int task_ended(struct openpete_mod* mod, int sync) {
+    while (!openpete_prep_task_poll(mod->task)) {
+        if (!sync) return 0;
+        (void)task_unblock(mod);
+        for (int i = 0; i < mod_count(); i++)
+            if (mod_at(i)->task) (void)openpete_prep_task_poll(mod_at(i)->task);
+        prep_watch();
+        if (openpete_shutdown_requested()) openpete_prep_task_cancel(mod->task);
+        SDL_Delay(1);
+    }
+    return 1;
+}
+
+/** @brief Forget what kept a mod and its dependencies from their files, before an enable a person or a schedule asks for.
+ * @param mod The mod.
+ * @param depth Dependency depth of @p mod. */
+static void prep_try_again(struct openpete_mod* mod, int depth) {
+    if (mod->entered || depth > MOD_PREP_DEPTH) return;
+    if (mod->prep_sel.state == MOD_PREP_WITHOUT) mod->prep_sel.state = MOD_PREP_NONE;
+    for (int d = 0; d < mod_dep_count(mod); d++) {
+        struct openpete_mod* dep = mod_by_id(mod_dep_at(mod, d)->id);
+        if (dep) prep_try_again(dep, depth + 1);
+    }
+}
+
+/** @brief Read the settings of a mod that is off again when config.toml is another file than the one they came from. */
+static void prep_settings_now(struct openpete_mod* mod) {
+    char key[65];
+    if (config_compute_key(mod->dir, key) == 0 && strcmp(key, mod->cfg_key) == 0) return;
+    const int pt_was = openpete_present_thread_borrow();   /* the Mods tab reads them */
     openpete_mods_config_load(mod, mod->dir, mod->log_tag);
-    (void)config_compute_key(mod->dir, mod->cfg_key);
-    prep_stored(mod, openpete_mods_config_table(mod), !mod->prep_optional, &f);
-    if (f.state == OPENPETE_PREP_HIT || (f.state == OPENPETE_PREP_FAILED && mod->prep_optional)) prep_settle(mod, &f);
-    else if (mod->boot_on) prep_hold(mod, "its files are prepared when the game starts; restart the game");
-    else {
-        char where[MOD_PATH_MAX + 16];
-        enabled_list_name(s_mods_root_dir, where, sizeof where);
-        prep_hold(mod, "its files are prepared when the game starts; add it to %s and restart the game", where);
-    }
+    snprintf(mod->cfg_key, sizeof mod->cfg_key, "%s", key);
     openpete_present_thread_return(pt_was);
-    openpete_prep_found_free(&f);
-    return mod->held[0] ? -1 : 0;
 }
 
-/** @brief Have the next start run the step of a mod that runs without files, as the player asks by switching it on.
- *
- * The remembered failure of the inputs the next start will read is forgotten,
- * and the mod's row says what follows. Another mod is left as it is.
- * @param mod The mod. */
-static void prep_ask_again(struct openpete_mod* mod) {
-    if (mod->prep_sel.state != MOD_PREP_WITHOUT) return;
+/** @brief Take a mod's outcome over (prep_settle) where the Mods tab does not read it meanwhile.
+ * @param mod The mod.
+ * @param f The outcome.
+ * @return 0 when the mod may enter, -1 when it is held. */
+static int prep_decide(struct openpete_mod* mod, const openpete_prep_found_t* f) {
+    const int pt_was = openpete_present_thread_borrow();
+    prep_settle(mod, f);
+    openpete_present_thread_return(pt_was);
+    return mod->prep_sel.state == MOD_PREP_NONE ? -1 : 0;
+}
+
+/** @brief Make an outcome of a reason that is none of the store's or the step's.
+ * @param why The reason.
+ * @return The outcome, which holds nothing to free. */
+static openpete_prep_found_t prep_no_files(const char* why) {
+    openpete_prep_found_t f = { .state = OPENPETE_PREP_ERROR };
+    snprintf(f.why, sizeof f.why, "%s", why);
+    return f;
+}
+
+/** @brief Give up an enable's files.
+ * @param mod The mod.
+ * @param why The reason.
+ * @return As prep_decide. */
+static int prep_give_up(struct openpete_mod* mod, const char* why) {
+    const openpete_prep_found_t f = prep_no_files(why);
+    return prep_decide(mod, &f);
+}
+
+/** @brief Report whether settings were written for a mod that is off since this was asked last. */
+static int applied_since(struct openpete_mod* mod) {
+    const int n = atomic_load(&mod->applied), since = n != mod->applied_seen;
+    mod->applied_seen = n;
+    return since;
+}
+
+/** @brief Take the outcome of the task an enable waited for.
+ * @param mod The mod; its task has ended.
+ * @param req The enable.
+ * @return 0 when the mod has a selection or another task is to follow, -1 when it stays off. */
+static int prep_take(struct openpete_mod* mod, toggle_req_t* req) {
+    const int stopped = openpete_prep_task_cancelled(mod->task);
     openpete_prep_found_t f;
-    prep_stored(mod, NULL, 1, &f);
-    if (f.state == OPENPETE_PREP_FAILED || f.state == OPENPETE_PREP_MISS) {
-        const int pt_was = openpete_present_thread_borrow();   /* the Mods tab reads the text */
-        snprintf(mod->prep_sel.why, sizeof mod->prep_sel.why, "the next start with the mod on makes them again");
-        openpete_present_thread_return(pt_was);
-        OPL_INFO_F("mods", "%s: runs without prepared files: %s", mod->id, mod->prep_sel.why);
+    int rc = 0;
+    task_take(mod, &f);
+    if (f.state == OPENPETE_PREP_CHANGED) {
+        if (!applied_since(mod) && !start_over(&req->tries)) rc = prep_give_up(mod, k_restless);
+    } else if (f.state == OPENPETE_PREP_CANCELLED && stopped) {
+        if (openpete_shutdown_requested()) rc = -1;
+        else if ((req->sync || req->behind) && openpete_prep_lane_blocked()) rc = prep_give_up(mod, k_blocked);
+        req->behind = 0;
+    } else {
+        rc = prep_decide(mod, &f);
+    }
+    openpete_prep_found_free(&f);
+    return rc;
+}
+
+/** @brief Test the selection of a waiting enable against the inputs as they are now.
+ *
+ * Going without files stands until somebody applies a setting: there are none
+ * that could belong to other inputs.
+ * @param mod The mod, its settings read.
+ * @param req The enable.
+ * @return 1 when it holds, 0 when files have to be looked for, -1 when the mod stays off because its inputs do not stand still. */
+static int prep_holds(struct openpete_mod* mod, toggle_req_t* req) {
+    if (mod->prep_sel.state == MOD_PREP_NONE || mod->make_again) return 0;
+    if (mod->prep_sel.state == MOD_PREP_WITHOUT) return !applied_since(mod);
+    const key_is_t is = prep_key_is(mod, openpete_mods_config_table(mod), NULL, req->sync, mod->prep_sel.asked);
+    if (is == KEY_SAME) return 1;
+    if (is == KEY_UNKNOWN ? may_settle(&req->settle_by) : applied_since(mod) || start_over(&req->tries)) return 0;
+    return prep_give_up(mod, k_restless) == 0 ? 1 : -1;
+}
+
+/** @brief Start the task of a waiting enable, for the inputs as they are now.
+ * @param mod The mod, not entered and without a task.
+ * @param req The enable.
+ * @return 0, or -1 when the mod stays off. */
+static int prep_enable_start(struct openpete_mod* mod, toggle_req_t* req) {
+    char stamp[65];
+    (void)applied_since(mod);   /* the task has them all */
+    mod->prep_sel.state = MOD_PREP_NONE;
+    src_stamp_now(mod, stamp);
+    if (strcmp(stamp, mod->src_stamp) != 0) mod->obj_from_src = 0;   /* its object is of older sources */
+    mod->task = prep_task_new(mod, NULL, 1, mod->make_again);
+    mod->make_again = 0;
+    req->remade = 1;
+    return mod->task ? 0 : prep_give_up(mod, "no memory or no place to keep them");
+}
+
+/** @brief Take a waiting enable of a mod with a prepare step one step on: a result chosen for the inputs as they are, a task, or a reason to stay off.
+ *
+ * A mod that may run without files does not wait behind a step that does not
+ * stop; one that needs them does, until its thread returns or the player cancels.
+ * @param mod The mod, not entered.
+ * @param req The enable.
+ * @return 0 with a selection whose key holds now, 1 while a task runs, -1 when the mod stays off. */
+static int prep_get(struct openpete_mod* mod, struct toggle_req* req) {
+    for (;;) {
+        if (mod->task) {
+            mod->task_for = MOD_TASK_ENABLE;
+            if (mod->prep_optional && !req->sync) req->behind |= task_unblock(mod);
+            if (!task_ended(mod, req->sync)) return 1;
+            if (prep_take(mod, req) != 0) return -1;
+        }
+        prep_settings_now(mod);
+        const int holds = prep_holds(mod, req);
+        if (holds != 0) return holds > 0 ? 0 : -1;
+        if (prep_enable_start(mod, req) != 0) return -1;
+    }
+}
+
+/* ---- a change of a running mod ------------------------------------------- */
+
+/** @brief Drop the settings of a mod's change and tell the player, in the log and on the screen.
+ * @param mod The mod.
+ * @param why The reason. */
+static void change_unsaved(struct openpete_mod* mod, const char* why) {
+    mod_change_t* c = &mod->change;
+    if (!c->edits.n) return;
+    OPL_WARN_F("mods", "%s: %d setting(s) not saved: %s", mod->id, c->edits.n, why);
+    openpete_osd_notify("host", "mods.config", 0, "%s: SETTING%s NOT SAVED", mod->name[0] ? mod->name : mod->id,
+                        c->edits.n > 1 ? "S" : "");
+    mod->ask_told = 1;
+    toggle_in_lock();
+    openpete_mod_edits_clear(&c->edits);
+    toggle_in_unlock();
+}
+
+/** @brief End a mod's change, whatever came of it: stop what works for it and forget what it was to do. */
+static void change_end(struct openpete_mod* mod) {
+    mod_change_t* c = &mod->change;
+    if (mod->task && mod->task_for == MOD_TASK_CHANGE) openpete_prep_task_cancel(mod->task);
+    c->active = c->moved = c->again = c->retry = c->restart = c->tries = 0;
+    c->settle_by = 0;
+    c->chosen.state = MOD_PREP_NONE;
+}
+
+/** @brief Give up a mod's change: nothing is written, and the mod stays what it is.
+ * @param mod The mod; one without a change is left alone.
+ * @param why The reason. */
+static void change_drop(struct openpete_mod* mod, const char* why) {
+    mod_change_t* c = &mod->change;
+    if (!c->active) return;
+    change_unsaved(mod, why);
+    OPL_WARN_F("mods", "%s: the change is dropped: %s - keeping the running mod", mod->id, why);
+    snprintf(c->why, sizeof c->why, "%s", why);
+    c->restless = strcmp(why, k_restless) == 0;
+    s_files_moved = 1;
+    change_end(mod);
+}
+
+/** @brief End what a mod's change was to do for its settings: they are not saved, and what else it was begun for goes on without them.
+ * @param mod The mod, with a change that no task works for.
+ * @param why The reason. */
+static void change_fail(struct openpete_mod* mod, const char* why) {
+    mod_change_t* c = &mod->change;
+    if (!c->edits.n || !c->moved || strcmp(why, k_restless) == 0) {
+        change_drop(mod, why);
+        return;
+    }
+    change_unsaved(mod, why);
+    c->chosen.state = MOD_PREP_NONE;
+    c->restart = 1;
+}
+
+/** @brief Parse a mod's manifest as it is now, for a change.
+ * @param mod The mod.
+ * @return The manifest with the object the change will run, for change_next_free; NULL when it does not parse or names another mod. */
+static struct openpete_mod* change_next(const struct openpete_mod* mod) {
+    struct openpete_mod* next = (struct openpete_mod*)calloc(1, sizeof *next);
+    if (!next) return NULL;
+    next->keys_only = 1;
+    if (parse_manifest(mod->dir, next, NULL) != 0 || strcmp(next->id, mod->id) != 0) {
+        mod_rows_free(next);
+        free(next);
+        return NULL;
+    }
+    const int fresh = mod->staged[0] != 0;
+    snprintf(next->obj_path, sizeof next->obj_path, "%s", fresh ? mod->staged : mod_obj_src(mod));
+    next->obj_kind = fresh ? MOD_OBJ_GAME : mod->obj_kind;
+    next->obj_from_src = fresh || mod->obj_from_src;
+    return next;
+}
+
+/** @brief Free what change_next returned. */
+static void change_next_free(struct openpete_mod* next) {
+    if (!next) return;
+    mod_rows_free(next);
+    free(next);
+}
+
+/** @brief Report whether a change comes to what the mod runs with already. */
+static int change_idle(const struct openpete_mod* mod) {
+    const mod_change_t* c = &mod->change;
+    return c->quiet && !c->edits.n && strcmp(c->chosen.dir, mod->prep_sel.dir) == 0;
+}
+
+/** @brief Write a change's settings, now that their files are there, and ask for the reload.
+ * @param mod The mod; its change holds what the reload takes. */
+static void change_finish(struct openpete_mod* mod) {
+    mod_change_t* c = &mod->change;
+    if (c->edits.n && openpete_mods_config_write(mod->dir, mod->log_tag, c->edits.n, c->edits.rows) != 0) {
+        change_fail(mod, "config.toml could not be written");
+        return;
+    }
+    if (c->edits.n) openpete_bugrec_taint(BUGREC_TAINT_MOD_CONFIG);
+    if (!change_idle(mod)) mod->cfg_reload_pending = 1;
+    toggle_in_lock();
+    openpete_mod_edits_clear(&c->edits);
+    toggle_in_unlock();
+    mod->prep_next = c->chosen;
+    c->why[0] = 0;
+    change_end(mod);
+}
+
+static void change_choose(struct openpete_mod* mod, const openpete_prep_found_t* f);
+
+/** @brief Start, or start over, the task of a mod's change with everything the change holds by now, or give its files up when its inputs do not stand still.
+ * @param mod The mod; neither a task nor a shader job works for it. */
+static void change_start(struct openpete_mod* mod) {
+    mod_change_t* c = &mod->change;
+    c->restart = 0;
+    c->chosen.state = MOD_PREP_NONE;
+    if (c->tries >= PREP_TRIES) {
+        const openpete_prep_found_t f = prep_no_files(k_restless);
+        change_choose(mod, &f);
+        return;
+    }
+    if (mod_stage(mod) != 0) {
+        change_drop(mod, "its sources do not compile");
+        return;
+    }
+    struct openpete_mod* next = change_next(mod);
+    if (!next) {
+        change_drop(mod, "its manifest cannot be used");
+    } else if (!next->prep_declared) {
+        memset(&c->chosen, 0, sizeof c->chosen);
+        change_finish(mod);
+    } else {
+        c->optional = next->prep_optional;
+        mod->task = prep_task_new(next, &c->edits, c->retry, c->again);
+        mod->task_for = MOD_TASK_CHANGE;
+        if (!mod->task) change_fail(mod, "its files could not be prepared: no memory, or the settings do not fit config.toml");
+    }
+    change_next_free(next);
+}
+
+/** @brief Start the off-thread compile of the shaders a change's reload registers, as a live enable does (prep_start).
+ *
+ * A schedule's reload compiles on its own tick.
+ * @param mod The mod, its change's files chosen.
+ * @param next The manifest the reload reads.
+ * @return 1 when a job runs in mod->prep, 0 when there is nothing to compile. */
+static int change_shaders(struct openpete_mod* mod, struct openpete_mod* next) {
+    if (mod->change.sync || change_idle(mod)) return 0;
+    prep_shaders_t* ps = (prep_shaders_t*)calloc(1, sizeof *ps);
+    if (!ps) return 0;
+    next->prep_sel = mod->change.chosen;
+    next->dl = mod->dl;   /* a mod with code registers what lies in shaders/ */
+    prep_collect(next, ps, 0);
+    if (ps->n) mod->prep = mod_prep_submit(mod->id, prep_shaders_run, ps, prep_shaders_free);
+    else prep_shaders_free(ps);
+    return mod->prep != NULL;
+}
+
+/** @brief Go on with what was chosen for a change when it belongs to the inputs as they are now, else start over.
+ * @param mod The mod.
+ * @param compiled Its shaders are compiled. */
+static void change_commit(struct openpete_mod* mod, int compiled) {
+    mod_change_t* c = &mod->change;
+    struct openpete_mod* next = mod_stage(mod) == 0 ? change_next(mod) : NULL;
+    if (!next) {
+        change_drop(mod, "its manifest or its sources cannot be used");
+        return;
+    }
+    const key_is_t is = c->chosen.state == MOD_PREP_WITHOUT ? KEY_SAME
+                                                            : prep_key_is(next, NULL, &c->edits, c->sync, c->chosen.asked);
+    if (is == KEY_SAME) {
+        if (compiled || !change_shaders(mod, next)) change_finish(mod);
+    } else if (is == KEY_UNKNOWN ? may_settle(&c->settle_by) : start_over(&c->tries)) {
+        c->again = 0;   /* the files were made: the next lookup finds them when nothing changed */
+        c->restart = 1;
+    } else {
+        const openpete_prep_found_t f = prep_no_files(k_restless);
+        change_choose(mod, &f);
+    }
+    change_next_free(next);
+}
+
+/** @brief Choose what a change runs with from the outcome of its files.
+ *
+ * A mod that has files keeps them, its settings and its object when the new
+ * files do not come, also when it may run without.
+ * @param mod The mod.
+ * @param f The outcome. */
+static void change_choose(struct openpete_mod* mod, const openpete_prep_found_t* f) {
+    mod_change_t* c = &mod->change;
+    c->chosen = prep_select(mod, c->optional && mod->prep_sel.state != MOD_PREP_READY, f);
+    c->restless = strcmp(f->why, k_restless) == 0;
+    if (c->chosen.state != MOD_PREP_NONE) change_commit(mod, 0);
+    else change_fail(mod, f->why);
+}
+
+/** @brief Take the outcome of a change's task.
+ * @param mod The mod; its task has ended. */
+static void change_take(struct openpete_mod* mod) {
+    mod_change_t* c = &mod->change;
+    openpete_prep_found_t f;
+    task_take(mod, &f);
+    if (f.state == OPENPETE_PREP_CANCELLED) snprintf(f.why, sizeof f.why, "%s", k_blocked);
+    if (!c->active || c->restart) {
+        /* dropped, or of older settings */
+    } else if (f.state == OPENPETE_PREP_CANCELLED && openpete_shutdown_requested()) {
+        change_drop(mod, k_ends);
+    } else if (f.state == OPENPETE_PREP_CHANGED && start_over(&c->tries)) {
+        c->restart = 1;
+    } else {
+        if (f.state == OPENPETE_PREP_CHANGED) snprintf(f.why, sizeof f.why, "%s", k_restless);
+        change_choose(mod, &f);
     }
     openpete_prep_found_free(&f);
 }
 
-/** @brief Keep a mod off when one it depends on is held.
+/** @brief Take the compiled shaders of a change that still stands, or drop those of one that does not.
+ * @param mod The mod; its shader job has ended. */
+static void change_compiled(struct openpete_mod* mod) {
+    mod_prep_release(mod->prep);
+    mod->prep = NULL;
+    if (mod->change.chosen.state != MOD_PREP_NONE) change_commit(mod, 1);
+    else openpete_mods_shader_prepare_forget(mod->dir);
+}
+
+/** @brief Take a mod's change as far as it goes now; a schedule's goes to its end. */
+static void change_step(struct openpete_mod* mod) {
+    mod_change_t* c = &mod->change;
+    do {
+        if (mod->task && mod->task_for == MOD_TASK_CHANGE) {
+            if (!task_ended(mod, c->sync)) return;
+            change_take(mod);
+        }
+        if (mod->prep && mod->entered) {
+            while (c->sync && !mod_prep_done(mod->prep)) SDL_Delay(1);
+            if (!mod_prep_done(mod->prep)) return;
+            change_compiled(mod);
+        }
+        if (c->active && c->restart && !mod->task) change_start(mod);
+    } while (c->active && c->sync);
+}
+
+/** @brief Begin a change of a running mod, or have the one that waits start over.
+ *
+ * How often inputs may change before it is given up counts from its
+ * beginning, and from the last time a person asked.
+ * @param mod The mod, entered.
+ * @param what CHANGE_*: who asks.
+ * @param sync The sim thread waits for it. */
+static void change_begin(struct openpete_mod* mod, unsigned what, int sync) {
+    mod_change_t* c = &mod->change;
+    c->quiet = (what & CHANGE_QUIET) && (!c->active || c->quiet);
+    if (!c->active || (what & (CHANGE_AGAIN | CHANGE_RETRY))) {
+        c->tries = 0;
+        c->settle_by = 0;
+    }
+    c->active = c->restart = 1;
+    c->chosen.state = MOD_PREP_NONE;
+    c->moved |= (what & CHANGE_MOVED) != 0;
+    c->again |= (what & CHANGE_AGAIN) != 0;
+    c->retry |= (what & CHANGE_RETRY) != 0;
+    c->sync = sync;
+    if (mod->task && mod->task_for == MOD_TASK_CHANGE) openpete_prep_task_cancel(mod->task);
+    change_step(mod);
+}
+
+/** @brief Read a setting's value in the type an edit has: from a table, else the default of the mod's row for it.
+ * @param mod The mod.
+ * @param cfg The table.
+ * @param like The edit.
+ * @param buf Holds a text value, 128 bytes.
+ * @param out Receives the value.
+ * @return 1, or 0 when neither knows the setting. */
+static int change_value_now(const struct openpete_mod* mod, const openpete_mod_config_t* cfg,
+                            const openpete_mods_cfg_edit_t* like, char* buf, openpete_mods_cfg_edit_t* out) {
+    char text[256];
+    const mod_cfg_row_t* row = NULL;
+    for (int i = 0; i < mod_cfg_count(mod) && !row; i++)
+        if (strcmp(mod_cfg_at(mod, i)->key, like->key) == 0) row = mod_cfg_at(mod, i);
+    const int have = openpete_mod_config_text(cfg, like->key, text, sizeof text);
+    if (!have && !row) return 0;
+    *out = *like;
+    out->sval = buf;
+    buf[0] = 0;
+    if (like->type == 's') (void)openpete_mod_config_str(cfg, like->key, row ? row->def_s : "", buf, 128);
+    else if (like->type == 'd') out->fval = openpete_mod_config_float(cfg, like->key, row ? row->def_d : 0.0);
+    else if (like->type == 'b') out->ival = openpete_mod_config_bool(cfg, like->key, row && row->def_i);
+    else out->ival = openpete_mod_config_int(cfg, like->key, row ? row->def_i : 0);
+    return 1;
+}
+
+/** @brief Report whether a table, or without a row in it the default, gives a setting the value of an edit. */
+static int change_has(const struct openpete_mod* mod, const openpete_mod_config_t* cfg, const openpete_mods_cfg_edit_t* e) {
+    char buf[128];
+    openpete_mods_cfg_edit_t now;
+    return cfg && change_value_now(mod, cfg, e, buf, &now) && openpete_mod_edit_same(&now, e);
+}
+
+/** @brief Report whether a mod's [prepare] block declares a setting. */
+static int prep_names_setting(const struct openpete_mod* mod, const char* key) {
+    for (int i = 0; i < (int)mod_fvec_count(&mod->prep_rows); i++)
+        if (mod_prep_at(mod, i)->kind == MOD_PREP_ROW_CONFIG && strcmp(mod_prep_at(mod, i)->text, key) == 0) return 1;
+    return 0;
+}
+
+/** @brief Add settings to the change of a running mod with a prepare step.
+ *
+ * One that has its value already, pending or running, adds nothing, and one
+ * that goes back to the running value leaves the change. The file has to hold
+ * the running value too: a hand can have left another one there. A setting
+ * the files depend on makes a task that runs start over; the others are
+ * written with the rest.
+ * @param mod The mod, entered.
+ * @param n The number of settings.
+ * @param e The settings.
+ * @param sync The sim thread waits for the files. */
+static void change_apply(struct openpete_mod* mod, int n, const openpete_mods_cfg_edit_t* e, int sync) {
+    mod_change_t* c = &mod->change;
+    openpete_mod_config_t* const file = openpete_mod_config_read(mod->dir, mod->log_tag);
+    const openpete_mod_config_t* const cfg = openpete_mods_config_table(mod);
+    int changed = 0, listed = 0;
+    toggle_in_lock();
+    for (int i = 0; i < n; i++) {
+        const int runs = change_has(mod, cfg, &e[i]) && change_has(mod, file, &e[i]);
+        const int moved = runs ? openpete_mod_edits_drop(&c->edits, e[i].key) : openpete_mod_edits_set(&c->edits, &e[i]) > 0;
+        changed |= moved;
+        listed |= moved && prep_names_setting(mod, e[i].key);
+    }
+    toggle_in_unlock();
+    openpete_mod_config_free(file);
+    if (!changed) return;
+    if (c->active && !c->edits.n && !c->moved) {
+        change_drop(mod, k_undone);
+        c->why[0] = 0;   /* what the player did is no reason to show */
+    } else if (!c->active || listed || sync) {
+        change_begin(mod, CHANGE_SETTINGS | CHANGE_RETRY, sync);
+    }
+}
+
+/** @brief Add the sizes and times of the files a mod's prepare step may read to a hash, without reading them. */
+static void prep_stamp_inputs(const struct openpete_mod* mod, openpete_sha256_ctx* h) {
+    prep_inputs_t p;
+    if (prep_inputs_make(mod, NULL, NULL, &p) != 0) return;
+    char stamp[65];
+    openpete_prep_files_stamp(&p.in, stamp);
+    openpete_sha256_update(h, stamp, strlen(stamp));
+    prep_inputs_free(&p);
+}
+
+/** @brief Report whether the files a running mod has are those of its manifest, settings and files as they are now, as far as that is known without reading them. */
+static int change_stands(const struct openpete_mod* mod) {
+    struct openpete_mod* next = change_next(mod);
+    const int stands = next && next->prep_declared && prep_key_is(next, NULL, NULL, 0, mod->prep_sel.asked) == KEY_SAME;
+    change_next_free(next);
+    return stands;
+}
+
+/** @brief Begin a change when a mod's inputs are others than those the hot-reload poll saw last.
+ *
+ * What failed or was cancelled is not tried again until something moves, and
+ * what was given up because it kept moving not before two looks in a row
+ * find the same and what it runs with instead is loaded.
+ * @param mod The mod, entered, with a prepare step.
+ * @param seen The hashes of its sources, settings and shaders.
+ * @param quiet They are those it runs with. */
+static void change_poll_inputs(struct openpete_mod* mod, const char* seen, int quiet) {
+    char toml[MOD_PATH_MAX + 16];
+    uint8_t manifest[32] = { 0 }, all[32];
+    openpete_sha256_ctx h;
+    snprintf(toml, sizeof toml, "%s/mod.toml", mod->dir);
+    (void)openpete_mod_file_digest(toml, manifest);
+    openpete_sha256_init(&h);
+    openpete_sha256_update(&h, seen, strlen(seen));
+    openpete_sha256_update(&h, manifest, sizeof manifest);
+    prep_stamp_inputs(mod, &h);
+    openpete_sha256_final(&h, all);
+    char now[65];
+    for (int i = 0; i < 32; i++) snprintf(now + 2 * i, 3, "%02x", all[i]);
+    mod_change_t* c = &mod->change;
+    const int moved = strcmp(now, mod->poll_tried) != 0;
+    snprintf(mod->poll_tried, sizeof mod->poll_tried, "%s", now);
+    if (c->restless ? moved || c->active : !moved) return;
+    c->restless = 0;
+    if (quiet && !c->active && change_stands(mod)) return;
+    if (c->active) c->tries++;   /* at the last one change_start gives the files up, once nothing works for them */
+    change_begin(mod, CHANGE_MOVED | (quiet ? CHANGE_QUIET : 0u), 0);
+}
+
+/** @brief Make a mod's files anew, as the player asks: for the running mod, for the enable that failed, or for later.
+ * @param mod The mod, with a prepare step. */
+static void prep_rebuild(struct openpete_mod* mod) {
+    if (mod->entered) {
+        change_begin(mod, CHANGE_MOVED | CHANGE_AGAIN | CHANGE_RETRY, 0);
+        return;
+    }
+    openpete_prep_progress_t at = { 0 };
+    if (mod->task) openpete_prep_task_progress(mod->task, &at);
+    if (at.phase != OPENPETE_PREP_LOOKING) return;   /* they are being made */
+    mod->make_again = 1;
+    if (mod->task) openpete_prep_task_cancel(mod->task);   /* an enable starts it again; one for later is started below */
+    if (mod->task && mod->task_for == MOD_TASK_ENABLE) return;
+    if (mod->held[0]) {
+        (void)request_ask(mod->id, REQ_TOGGLE, 1, 0);
+        return;
+    }
+    openpete_prep_found_t f;
+    if (mod->task && openpete_prep_task_poll(mod->task)) {
+        task_take(mod, &f);
+        openpete_prep_found_free(&f);
+    }
+    if (mod->task) return;
+    mod->make_again = 0;
+    mod->task_for = MOD_TASK_STORE;
+    mod->task = prep_task_new(mod, NULL, 1, 1);
+}
+
+/** @brief At a tick boundary or in a paused pass, take every task that no enable waits for one step on. */
+static void prep_pump(void) {
+    for (int i = 0; i < mod_count(); i++) {
+        struct openpete_mod* mod = mod_at(i);
+        change_step(mod);
+        if (!mod->task || mod->task_for != MOD_TASK_STORE || !openpete_prep_task_poll(mod->task)) continue;
+        openpete_prep_found_t f;
+        task_take(mod, &f);
+        if (f.state != OPENPETE_PREP_CANCELLED) {
+            (void)prep_decide(mod, &f);
+            mod_select_assets(mod);
+        }
+        openpete_prep_found_free(&f);
+    }
+    prep_watch();
+}
+
+/* ---- what the menus show of it --------------------------------------------- */
+
+static atomic_int s_files_copies;  /* how often files_publish wrote */
+static atomic_int s_files_working; /* the first mod a menu can cancel, as index + 1; 0 for none */
+static atomic_int s_files_others;  /* how many more there are */
+
+/** @brief Find the player's enable of a mod that waits. */
+static const toggle_req_t* enable_waiting(const struct openpete_mod* mod) {
+    for (size_t r = 0; r < mod_fvec_count(&s_toggle_q); r++) {
+        const toggle_req_t* q = (const toggle_req_t*)mod_fvec_at(&s_toggle_q, r);
+        if (q->act == REQ_TOGGLE && q->on && strcmp(q->id, mod->id) == 0) return q;
+    }
+    return NULL;
+}
+
+/** @brief Find the mod whose task an enable waits for: the mod itself or one it enters with it.
+ * @return The mod, or NULL. */
+static struct openpete_mod* task_awaited(struct openpete_mod* mod, int depth) {
+    if (mod->task) return mod;
+    if (mod->entered || depth > MOD_PREP_DEPTH) return NULL;
+    for (int d = 0; d < mod_dep_count(mod); d++) {
+        struct openpete_mod* dep = mod_by_id(mod_dep_at(mod, d)->id);
+        struct openpete_mod* at = dep && !dep->entered ? task_awaited(dep, depth + 1) : NULL;
+        if (at) return at;
+    }
+    return NULL;
+}
+
+/** @brief Return the name a player knows a mod by. */
+static const char* mod_name_of(const char* id) {
+    const struct openpete_mod* mod = mod_by_id(id);
+    return mod && mod->name[0] ? mod->name : id;
+}
+
+/** @brief Fill in where a task is.
+ * @param mod The mod whose row it is for.
+ * @param at The mod whose task it is.
+ * @param out Receives the step, how far it is, the label and the other mod. */
+static void files_of_task(const struct openpete_mod* mod, struct openpete_mod* at, openpete_mods_files_t* out) {
+    static const openpete_mods_step_t k_step[] = {
+        [OPENPETE_PREP_LOOKING] = OPENPETE_MODS_STEP_CHECKING, [OPENPETE_PREP_WAITING] = OPENPETE_MODS_STEP_WAITING,
+        [OPENPETE_PREP_RUNNING] = OPENPETE_MODS_STEP_MAKING,   [OPENPETE_PREP_STOPPING] = OPENPETE_MODS_STEP_STOPPING,
+        [OPENPETE_PREP_ENDED] = OPENPETE_MODS_STEP_CHECKING,
+    };
+    openpete_prep_progress_t p;
+    openpete_prep_task_progress(at->task, &p);
+    out->step = k_step[p.phase];
+    out->done = p.done;
+    out->total = p.total;
+    if (p.phase == OPENPETE_PREP_WAITING && !p.label[0]) {
+        out->step = OPENPETE_MODS_STEP_CHECKING;   /* its turn has come, or nobody holds it up */
+    } else if (p.phase == OPENPETE_PREP_WAITING) {
+        out->stuck = openpete_prep_lane_blocked();
+        snprintf(out->other, sizeof out->other, "%.*s", (int)sizeof out->other - 1, mod_name_of(p.label));
+        return;
+    }
+    snprintf(out->label, sizeof out->label, "%s", p.label);
+    if (at != mod) snprintf(out->other, sizeof out->other, "%s", mod_name_of(at->id));
+}
+
+/** @brief Describe a mod's files as they are at this boundary.
+ * @param mod The mod.
+ * @param out Receives the description.
+ * @return What its row can cancel. */
+static mod_ask_t files_describe(struct openpete_mod* mod, openpete_mods_files_t* out) {
+    const mod_change_t* c = &mod->change;
+    const mod_prep_sel_t* sel = &mod->prep_sel;
+    const mod_ask_t ask = !mod->entered && enable_waiting(mod) ? MOD_ASK_ENABLE
+                          : c->active                          ? MOD_ASK_CHANGE
+                          : mod->task && mod->task_for == MOD_TASK_STORE && !openpete_prep_task_cancelled(mod->task)
+                              ? MOD_ASK_STORE
+                              : MOD_ASK_NONE;
+    memset(out, 0, sizeof *out);
+    out->prepares = mod->prep_declared;
+    out->pending = c->edits.n;
+    out->present = sel->state == MOD_PREP_READY;
+    out->in_use = mod->entered;
+    out->overridden = sel->overridden;
+    snprintf(out->own, sizeof out->own, "%s", sel->own);
+    if (!c->active) snprintf(out->dropped, sizeof out->dropped, "%s", c->why);
+    struct openpete_mod* const at = ask == MOD_ASK_ENABLE ? task_awaited(mod, 0) : mod->task ? mod : NULL;
+    if (at) files_of_task(mod, at, out);
+    else if (ask != MOD_ASK_NONE) out->step = mod->prep ? OPENPETE_MODS_STEP_COMPILING : OPENPETE_MODS_STEP_CHECKING;
+    out->cancellable = ask != MOD_ASK_NONE;
+    out->enabling = ask == MOD_ASK_ENABLE;
+    return ask;
+}
+
+/** @brief Tell the player how what they asked for has ended, once.
+ *
+ * Nothing is told of a cancel, of files that were there already, and of
+ * settings whose own notice is on the screen.
+ * @param mod The mod, whose ask is over. */
+static void files_notice(struct openpete_mod* mod) {
+    const char* const name = mod_name_of(mod->id);
+    const int cancelled = mod->ask == MOD_ASK_CHANGE && strcmp(mod->change.why, "cancelled") == 0;
+    const char* say = NULL;
+    if (mod->ask == MOD_ASK_ENABLE && !mod->entered) say = mod->held[0] ? "STAYS OFF" : NULL;
+    else if (mod->ask == MOD_ASK_STORE && mod->held[0]) say = "FILES NOT MADE";
+    else if (mod->ask == MOD_ASK_CHANGE && mod->change.why[0]) say = cancelled ? NULL : "FILES NOT MADE";
+    else if (mod->ask == MOD_ASK_ENABLE && mod->prep_sel.state == MOD_PREP_WITHOUT) say = "ON WITHOUT ITS FILES";
+    else if (mod->ask_made && (mod->ask != MOD_ASK_STORE || mod->prep_sel.state == MOD_PREP_READY)) say = "FILES READY";
+    if (!say || mod->ask_told) return;
+    char key[OPENPETE_OSD_KEY_MAX];
+    snprintf(key, sizeof key, "files.%.*s", (int)(sizeof key - sizeof "files."), mod->id);
+    openpete_osd_notify("host", key, 0, "%s: %s", name, say);
+    OPL_INFO_F("mods", "%s: notice: %s", mod->id, say);
+}
+
+/** @brief Copy one mod's description to where the menus read it, and end what its row showed.
+ * @param mod The mod.
+ * @return 1 when its row can cancel something. */
+static int files_publish_one(struct openpete_mod* mod) {
+    openpete_mods_files_t now;
+    const mod_ask_t ask = files_describe(mod, &now);
+    if (mod->ask != MOD_ASK_NONE && ask != mod->ask) files_notice(mod);
+    if (ask != mod->ask) mod->ask_made = mod->ask_told = 0;
+    mod->ask = ask;
+    mod->ask_made |= now.step == OPENPETE_MODS_STEP_MAKING || now.step == OPENPETE_MODS_STEP_WAITING;
+    toggle_in_lock();
+    mod->files = now;
+    toggle_in_unlock();
+    return now.cancellable;
+}
+
+/** @brief At a tick boundary or in a paused pass, bring what the menus show up to date.
+ *
+ * While nothing is asked for and nothing has changed it reads four fields of
+ * each mod and writes nothing. */
+static void files_publish(void) {
+    int live = openpete_prep_shelf_step() || mod_fvec_count(&s_toggle_q) > 0;
+    for (int i = 0; i < mod_count() && !live; i++) {
+        const struct openpete_mod* mod = mod_at(i);
+        live = mod->task || mod->prep || mod->change.active;
+    }
+    if (!live && !atomic_load_explicit(&s_files_moved, memory_order_relaxed)) return;
+    atomic_store(&s_files_moved, live);   /* the end of what is live is one more change */
+    atomic_fetch_add(&s_files_copies, 1);
+    int first = 0, all = 0;
+    for (int i = 0; i < mod_count(); i++) {
+        if (!files_publish_one(mod_at(i))) continue;
+        if (!all++) first = i + 1;
+    }
+    atomic_store(&s_files_others, all > 1 ? all - 1 : 0);
+    atomic_store(&s_files_working, first);
+}
+
+int openpete_mods_files_working(int* others) {
+    if (others) *others = atomic_load_explicit(&s_files_others, memory_order_relaxed);
+    return atomic_load_explicit(&s_files_working, memory_order_relaxed) - 1;
+}
+
+int openpete_mods_files(int i, openpete_mods_files_t* out) {
+    if (i < 0 || i >= mod_count() || !out) return 0;
+    toggle_in_lock();
+    *out = mod_at(i)->files;
+    toggle_in_unlock();
+    return 1;
+}
+
+int openpete_mods_cfg_pending(int i, const char* key, openpete_mods_cfg_edit_t* out, char* text, size_t cap) {
+    if (i < 0 || i >= mod_count()) return 0;
+    toggle_in_lock();
+    const openpete_mods_cfg_edit_t* e = openpete_mod_edits_find(&mod_at(i)->change.edits, key);
+    if (e) {
+        *out = *e;
+        snprintf(text, cap, "%s", e->type == 's' && e->sval ? e->sval : "");
+    }
+    toggle_in_unlock();
+    if (!e) return 0;
+    out->key = key;
+    out->sval = text;
+    return 1;
+}
+
+/** @brief Report how a stored result's mod stands: as openpete_mods_stored_t's loaded. */
+static int stored_loaded(const char* id, const char* game) {
+    if (mod_by_id(id)) return strcmp(game, game_get_id()) == 0;
+    for (int i = 0; i < openpete_mods_refused_count(); i++) {
+        const char *refused = NULL, *why = NULL;
+        if (openpete_mods_refused_at(i, &refused, &why) && strcmp(refused, id) == 0) return 0;
+    }
+    return -1;
+}
+
+int openpete_mods_stored(openpete_mods_stored_t* rows, int cap) {
+    openpete_prep_shelf_row_t got[MODS_STORED_SHOWN];
+    openpete_prep_shelf_ask();
+    const int n = openpete_prep_shelf_list(got, cap < MODS_STORED_SHOWN ? cap : MODS_STORED_SHOWN);
+    for (int i = 0; i < n && i < cap && i < MODS_STORED_SHOWN; i++) {
+        rows[i] = (openpete_mods_stored_t){ .bytes = got[i].bytes, .loaded = stored_loaded(got[i].id, got[i].game),
+                                            .deleting = got[i].busy };
+        snprintf(rows[i].id, sizeof rows[i].id, "%.*s", (int)sizeof rows[i].id - 1, got[i].id);
+        snprintf(rows[i].game, sizeof rows[i].game, "%s", got[i].game);
+        snprintf(rows[i].why, sizeof rows[i].why, "%s", got[i].why);
+    }
+    return n;
+}
+
+int openpete_mods_stored_open(const char* id, const char* game) {
+    char root[OPENPETE_PATH_MAX], dir[OPENPETE_PATH_MAX + 128];
+    if (!openpete_prep_path_ok(id) || !openpete_prep_path_ok(game) ||
+        openpete_paths_prepared_dir(root, sizeof root, 0) != 0)
+        return -1;
+    snprintf(dir, sizeof dir, "%s/%s/%s", root, id, game);
+    return folder_show(dir, "stored files");
+}
+
+/** @brief Stop every task before the session ends, waiting at most OPENPETE_PREP_STOP_MS for all of them together. */
+static void prep_tasks_end(void) {
+    for (int i = 0; i < mod_count(); i++) {
+        struct openpete_mod* mod = mod_at(i);
+        change_drop(mod, k_ends);
+        if (mod->task) openpete_prep_task_cancel(mod->task);
+    }
+    for (int i = 0; i < mod_count(); i++) {
+        struct openpete_mod* mod = mod_at(i);
+        if (!mod->task) continue;
+        while (!openpete_prep_task_poll(mod->task)) SDL_Delay(1);
+        openpete_prep_found_t f;
+        task_take(mod, &f);
+        openpete_prep_found_free(&f);
+    }
+    prep_watch();   /* nothing is left to watch for */
+    for (size_t q = 0; q < toggle_take_requests(); q++) {
+        toggle_req_t* req = (toggle_req_t*)mod_fvec_at(&s_toggle_q, q);
+        if (req->act == REQ_APPLY) OPL_WARN_F("mods", "%s: %d setting(s) not saved: %s", req->id, req->edits.n, k_ends);
+        openpete_mod_edits_clear(&req->edits);
+    }
+}
+
+/** @brief Keep a mod off when one it depends on is held, for the reason that one has now.
  * @param mod The mod.
  * @param dep The dependency, or NULL.
  * @return 1 when the mod is held. */
 static int prep_hold_for(struct openpete_mod* mod, const struct openpete_mod* dep) {
     if (!dep || !dep->held[0]) return 0;
-    if (!mod->held[0]) prep_hold(mod, "it needs %s, which stays off: %.300s", dep->id, dep->held);
+    char why[OPENPETE_PREP_WHY_MAX];
+    snprintf(why, sizeof why, "it needs %s, which stays off: %.300s", dep->id, dep->held);
+    if (strcmp(why, mod->held) != 0) {
+        const int pt_was = openpete_present_thread_borrow();   /* the Mods tab reads it */
+        prep_hold(mod, "%s", why);
+        openpete_present_thread_return(pt_was);
+    }
+    mod->enter_later |= dep->enter_later;
     return 1;
-}
-
-/** @brief Test a reload's manifest, settings and object for a stored result, and keep it for the swap.
- *
- * A `required = false` mod whose step failed for the change goes on without
- * files, as it does at a start.
- * @param mod The mod; receives prep_next.
- * @param next The new manifest, parsed; receives the object.
- * @param dl The object the reload would swap in.
- * @param path The object's path.
- * @param from_src The object was built from the present src/.
- * @return 0 when the reload may go on, else -1, logged. */
-static int prep_reload_take(struct openpete_mod* mod, struct openpete_mod* next, void* dl, const char* path,
-                            int from_src) {
-    if (mod_check_prepare(mod->id, dl, next->prep_declared) != 0) return -1;
-    memset(&mod->prep_next, 0, sizeof mod->prep_next);
-    if (!next->prep_declared) return 0;
-    snprintf(next->obj_path, sizeof next->obj_path, "%s", path);
-    next->obj_from_src = from_src;
-    openpete_prep_found_t f;
-    prep_stored(next, NULL, 0, &f);
-    const int failed = f.state == OPENPETE_PREP_FAILED;
-    if (f.state == OPENPETE_PREP_HIT || failed) mod->prep_next = prep_select(mod, next->prep_optional, &f);
-    const int go = mod->prep_next.state != MOD_PREP_NONE;
-    if (go) mod->obj_from_src = from_src;
-    else if (failed)
-        OPL_WARN_F("mods", "%s: the files of the change could not be prepared: %s - keeping the running mod", mod->id, f.why);
-    else
-        OPL_WARN_F("mods", "%s: the change needs its files prepared again, which the next start does - keeping the "
-                   "running mod", mod->id);
-    openpete_prep_found_free(&f);
-    return go ? 0 : -1;
 }
 
 /** @brief Test before a reload that the change has its prepared files, when the mod has or gets a prepare step.
  *
- * Without them the running mod stays with the files it has; the next start
- * prepares. A manifest that does not parse is the swap's to report for a mod
- * without a prepare step, and keeps a running mod that has one. One without
- * the block, before and after the change, is not parsed here, so its warnings
- * come once.
- * @param mod The mod.
+ * The files are those of a finished change, and the test is that the
+ * manifest, the settings and the object are still the ones they were made
+ * for. Otherwise the running mod stays and a change begins, which asks for
+ * the reload again. A manifest without the block, before and after, is not
+ * parsed here, so its warnings come once.
+ * @param mod The mod; its prep_next is what the swap takes.
  * @param prepares The changed manifest has a [prepare] block.
  * @param dl The object the reload would swap in.
- * @param path The object's path.
  * @param from_src The object was built from the present src/.
  * @return 0 when the reload may go on, else -1. */
-static int prep_reload_check(struct openpete_mod* mod, int prepares, void* dl, const char* path, int from_src) {
+static int prep_reload_check(struct openpete_mod* mod, int prepares, void* dl, int from_src) {
     if (!mod->prep_declared && !prepares) return mod_check_prepare(mod->id, dl, 0);
-    struct openpete_mod* next = (struct openpete_mod*)calloc(1, sizeof *next);
-    if (!next) return -1;
-    next->keys_only = 1;
-    const int rc = parse_manifest(mod->dir, next, NULL) == 0 ? prep_reload_take(mod, next, dl, path, from_src)
-                                                             : mod->prep_declared ? -1 : 0;
-    mod_rows_free(next);
-    free(next);
+    struct openpete_mod* next = change_next(mod);
+    if (!next) {
+        OPL_ERROR_F("mods", "%s: reload manifest unreadable - keeping the running object", mod->id);
+        return -1;
+    }
+    int rc = mod_check_prepare(mod->id, dl, next->prep_declared);
+    if (rc == 0 && !next->prep_declared) memset(&mod->prep_next, 0, sizeof mod->prep_next);
+    if (rc == 0 && next->prep_declared &&
+        (mod->prep_next.state == MOD_PREP_NONE ||
+         (mod->prep_next.state == MOD_PREP_READY &&
+          prep_key_is(next, NULL, NULL, mod->change.sync, mod->prep_next.asked) != KEY_SAME))) {
+        rc = -1;
+        if (!mod->change.active) change_begin(mod, CHANGE_MOVED, mod->change.sync);
+    }
+    if (rc == 0) mod->obj_from_src = from_src;
+    change_next_free(next);
     return rc;
 }
 
@@ -8475,9 +9675,10 @@ static const char* api_prepared_dir(openpete_mod_t* self) {
 static void prep_report(void) {
     openpete_prep_counts_t c;
     openpete_prep_counts(&c);
-    OPL_INFO_F("mods", "prepare counts: runs=%d hits=%d records=%d refusals=%d disc_hashes=%d active_max=%d abandoned=%d",
+    OPL_INFO_F("mods", "prepare counts: runs=%d hits=%d records=%d refusals=%d disc_hashes=%d active_max=%d abandoned=%d "
+               "menu_copies=%d store_counts=%d",
                c.runs, atomic_load(&s_prep_hits), c.records, c.refusals, openpete_prep_disc_hashes(), c.active_max,
-               c.abandoned);
+               c.abandoned, atomic_load(&s_files_copies), openpete_prep_shelf_counts());
 }
 
 int openpete_mods_prepare_abandoned(void) { return openpete_prep_lane_blocked(); }
@@ -8514,7 +9715,7 @@ static void prep_item_make(boot_plan_t* plan, prep_todo_t* it, const prep_ui_t* 
         return;
     }
     if (!dropped && !it->mod->held[0])
-        prep_hold(it->mod, "its files wait for %s, whose prepare step does not stop; restart the game", plan->stuck);
+        prep_hold_later(it->mod, "its files wait for %s, whose prepare step does not stop", plan->stuck);
     prep_inputs_free(&it->p);
     openpete_prep_found_free(&it->f);
 }
@@ -8552,6 +9753,44 @@ void openpete_mods_prepare_steps(const openpete_options_t* opts, const openpete_
     free(c.items);
     prep_report();
     openpete_prep_end_now();
+}
+
+/** @brief Return the key a binding of a mod answers to now, its override in [keys.mod.<id>] included. */
+static const char* binding_key(const struct openpete_mod* mod, const mod_binding_t* b) {
+    return openpete_keymap_mod_effective_key(mod->id, b->name, b->key);
+}
+
+/** @brief Warn of each binding of a later mod that answers to the same key as this one.
+ * @param i The index of the binding's mod.
+ * @param b The binding. */
+static void binding_conflicts(int i, const mod_binding_t* b) {
+    char key[80];
+    snprintf(key, sizeof key, "%s", binding_key(mod_at(i), b));
+    if (strcmp(key, "(unbound)") == 0) return;
+    for (int j = i + 1; j < mod_count(); j++)
+        for (int k = 0; k < mod_binding_count(mod_at(j)); k++) {
+            const mod_binding_t* other = mod_binding_at(mod_at(j), k);
+            if (strcmp(key, binding_key(mod_at(j), other)) == 0)
+                OPL_WARN_F("mods", "key \"%s\" bound by both %s (%s) and %s (%s)", key, mod_at(i)->id, b->purpose,
+                           mod_at(j)->id, other->purpose);
+        }
+}
+
+/** @brief Name every key that two loaded mods claim, with both purposes.
+ *
+ * It is legal, since reads are not exclusive, but surprising. The effective
+ * keys are compared, not the declared ones: a rebind in [keys.mod.<id>] is
+ * how a player resolves a clash, and must end the warning. */
+static void mods_binding_conflicts(void) {
+    for (int i = 0; i < mod_count(); i++)
+        for (int b = 0; b < mod_binding_count(mod_at(i)); b++) binding_conflicts(i, mod_binding_at(mod_at(i), b));
+}
+
+/** @brief Queue the enables of the mods a boot left out for a reason that can pass.
+ * @param sync The run has no player: they land on the first tick. */
+static void prep_queue_late(int sync) {
+    for (int i = 0; i < mod_count(); i++)
+        if (mod_at(i)->enter_later && mod_at(i)->boot_on) (void)request_ask(mod_at(i)->id, REQ_TOGGLE, 1, sync);
 }
 
 int openpete_mods_init(const openpete_options_t* opts) {
@@ -8666,41 +9905,7 @@ int openpete_mods_init(const openpete_options_t* opts) {
     }
 
 
-    /* Declared-bindings conflict scan: two enabled mods claiming the
-     * same host key is legal (reads are non-exclusive) but surprising -
-     * name both, with purposes, so the user can re-order or rebind.
-     *
-     * Compares the EFFECTIVE binding, not the declared one: rebinding a
-     * mod's key in [keys.mod.<id>] is the documented way to resolve one
-     * of these, so a scan blind to the override would keep warning about
-     * a clash the user has already fixed. */
-    for (int i = 0; i < mod_count(); i++)
-        for (int bi = 0; bi < mod_binding_count(mod_at(i)); bi++) {
-            const mod_binding_t* bind_i = mod_binding_at(mod_at(i), bi);
-            char key_i[80];
-            snprintf(key_i, sizeof key_i, "%s",
-                     openpete_keymap_mod_effective_key(
-                         mod_at(i)->id, bind_i->name,
-                         bind_i->key));
-            if (strcmp(key_i, "(unbound)") == 0) continue;
-            for (int j = i + 1; j < mod_count(); j++)
-                for (int bj = 0; bj < mod_binding_count(mod_at(j)); bj++) {
-                    const mod_binding_t* bind_j =
-                        mod_binding_at(mod_at(j), bj);
-                    const char* key_j = openpete_keymap_mod_effective_key(
-                        mod_at(j)->id, bind_j->name,
-                        bind_j->key);
-                    if (strcmp(key_i, key_j) == 0)
-                        OPL_WARN_F("mods", "key \"%s\" bound by both %s "
-                                   "(%s) and %s (%s)",
-                                   key_i,
-                                   mod_at(i)->id,
-                                   bind_i->purpose,
-                                   mod_at(j)->id,
-                                   bind_j->purpose);
-                }
-        }
-
+    mods_binding_conflicts();
     if (enabled > 0)
         OPL_INFO_F("mods", "%d mod%s active (dir: %s)", enabled,
                    enabled == 1 ? "" : "s", plan->mods_dir);
@@ -8709,8 +9914,9 @@ int openpete_mods_init(const openpete_options_t* opts) {
                    "deferred) - enable via the M-overlay Mods panel or "
                    "the O-menu", loaded - enabled,
                    loaded - enabled == 1 ? "" : "s");
-    toggle_parse_env();
-    cfg_apply_schedule_parse();
+    schedule_parse("OPENPETE_MODS_TOGGLE", "tick:id:0|1|p|r|c", "toggle", toggle_sched_row);
+    schedule_parse("OPENPETE_MODS_CFG_APPLY", "tick:id:key=int[:p]", "config-apply", cfg_sched_row);
+    prep_queue_late(opts && opts->headless);
 
     /* The working lists die with the boot; the live table owns the rows
      * copied into it. */

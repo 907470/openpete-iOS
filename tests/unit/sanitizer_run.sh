@@ -10,8 +10,10 @@
 # binary's `selftest` mode (exit 0 at once) probes that exact layout first.
 # Only where setarch is missing or refused does the test run with the
 # kernel's randomization, after a probe of the same form. When the probe
-# fails, the test exits 64, which ctest reports as skipped.
-bin=$1
+# fails, the test exits 64, which ctest reports as skipped; a binary that is
+# not there is a wrong call, 2.
+bin=${1:-}
+[ -f "$bin" ] && [ -x "$bin" ] || { echo "sanitizer_run: no program at '$bin'" >&2; exit 2; }
 shift
 arch=$(uname -m)
 if command -v setarch >/dev/null 2>&1 && setarch "$arch" -R true 2>/dev/null; then
@@ -21,5 +23,5 @@ if command -v setarch >/dev/null 2>&1 && setarch "$arch" -R true 2>/dev/null; th
 elif "$bin" selftest >/dev/null 2>&1; then
     exec "$bin" "$@"
 fi
-echo "sanitizer_run: the sanitizer runtime of $bin does not start here; skipped"
+echo "sanitizer_run: the sanitizer runtime of $bin does not start here: SKIP"
 exit 64

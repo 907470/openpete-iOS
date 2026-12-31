@@ -5,74 +5,14 @@
 # processes. Spyro 1 also: refused calls, disc identities, rebuild and repair,
 # cleaning beside a second process, failures and dependencies, the files the
 # engine finds in a result and in the mod's folder before it, a bug report and
-# savestates with a result, the launcher's skip and quit with a step that does not stop.
-#
-# Every leg reads the engine's `prepare counts:` line, so one whose pass never
-# ran fails.
+# savestates with a result, the author's command (tools/modtest.py prepare), the
+# launcher's skip and quit with a step that does not stop.
+# Its parts (boot, store, files, tool, launcher) share nothing and may run side by side.
 
-# shellcheck source=scripts/lib/xvfb.sh
-source scripts/lib/xvfb.sh
+# shellcheck source=tests/harness/mods_prepare_lib.sh
+source tests/harness/mods_prepare_lib.sh
 
-PS="$WORK/prepare-step"
-mkdir -p "$PS"
-
-# ps_mods <name>: a mods directory of its own with an enabled copy of the fixture.
-ps_mods() {
-    PSM="$PS/$1/mods" PSR="$PS/$1/root" PSP="$PS/$1/mods/prepare-probe" PSL="$PS/$1/log"
-    mkdir -p "$PSM" "$PSR"
-    cp -r "$MODS_SRC/prepare-probe" "$PSM/"
-    rm -rf "${PSP:?}/.build"
-    echo prepare-probe > "$PSM/enabled.txt"
-}
-# ps_boot [VAR=value...]: one short headless boot on the leg's own store, with the options PS_ARGS; the log is $PSL.
-PS_ARGS=()
-ps_boot() {
-    local PG_CAPTURE_TIMEOUT="${RUN_TIMEOUT:-300}"
-    local -a PG_CAPTURE_ENV=("OPENPETE_SANDBOX=$PSR" "OPENPETE_CARD_DIR=$PSR/cards" "$@")
-    pg_capture "$PSL" "" -- --frame-limit "${PS_FRAMES:-12}" --mods-dir "$PSM" "${PS_ARGS[@]}"
-}
-# ps_count <name>: a counter of the last boot.
-ps_count() { sed -n "s/.*prepare counts:.* $1=\([0-9]*\).*/\1/p" "$PSL" | tail -1; }
-# ps_want <label> <name=value>...: the counters of the last boot.
-ps_want() {
-    local label="$1" miss="" c got; shift
-    for c in "$@"; do
-        got="$(ps_count "${c%%=*}")"
-        [ "$got" = "${c#*=}" ] || miss="$miss ${c%%=*}=${got:-none} (want ${c#*=})"
-    done
-    if [ -z "$miss" ]; then ok "$label: $*"; else bad "$label:$miss"; cp "$PSL" "/tmp/prepare-step-failed.log" 2>/dev/null; fi
-}
-# ps_says / ps_silent <label> <regex>: a line of the last boot, and its absence.
-ps_says()   { if grep -qE "$2" "$PSL"; then ok "$1"; else bad "$1: no line matches $2"; fi; }
-ps_silent() { if grep -qE "$2" "$PSL"; then bad "$1: $(grep -m1 -E "$2" "$PSL")"; else ok "$1"; fi; }
-# ps_store: the store directory of the fixture under the leg's root.
-ps_store() { find "$PSR" -type d -path "*prepared/prepare-probe/$PG_GAME" | head -1; }
-# ps_keep / ps_kept <label>: a card, a savestate, and every setting of the leg's mods stand as they did.
-ps_files() { find "$PSR/cards" "$PSR/data/openpete/savestates" "$PSM" -type f ! -path '*/.build/*' -exec sha256sum {} + | sort; }
-ps_keep() {
-    mkdir -p "$PSR/cards" "$PSR/data/openpete/savestates"
-    echo card > "$PSR/cards/$PG_GAME-1.mcd"; echo state > "$PSR/data/openpete/savestates/kept.state"
-    PS_FILES="$(ps_files)"
-}
-ps_kept() {
-    if [ "$(ps_files)" = "$PS_FILES" ]; then ok "$1: saves and settings are as they were"
-    else bad "$1: $(diff <(echo "$PS_FILES") <(ps_files) | grep '^[<>]' | head -3 | tr '\n' ' ')"; fi
-}
-ps_gens()  { find "$(ps_store)" -mindepth 1 -maxdepth 1 -type d -name '*-[0-9]*' ! -name 'obj-*' -printf '%f\n' | sort; }
-# ps_image: the sector image of the game's disc; a cue whose name stands for a renamed image has it beside it.
-ps_image() {
-    local bin; bin="$(sed -n 's/^FILE "\(.*\)".*/\1/p' "$DISC" | head -1)"
-    bin="$(dirname "$DISC")/${bin%$'\r'}"
-    [ -e "$bin" ] || bin="${DISC%.cue}.bin"
-    printf '%s' "$bin"
-}
-# ps_mode <text>: the leg's gen.mode.
-ps_mode() { printf '[gen]\nmode = "%s"\n' "$1" > "$PSP/config.toml"; }
-# ps_crash_boot: a boot whose crash leaves no core (1 is the kernel's word for none, also with a handler that takes cores).
-ps_crash_boot() { ( prlimit --pid "$BASHPID" --core=1:1; ps_boot "$@" ); }
-PS_STOPPED='prepare-probe: stays off: its files could not be prepared: the game stopped while it made them, by a fault in the mod or because it was forced to close. To try again, switch the mod on \(off and on when it is on\) and restart the game$'
-# ps_wait <file glob>: wait up to 120 s for a file.
-ps_wait() { local i; for ((i = 0; i < 1200; i++)); do compgen -G "$1" > /dev/null && return 0; sleep 0.1; done; return 1; }
+if part_on boot; then
 
 say "prepare step: cold and warm boot on $PG_GAME"
 ps_mods cold
@@ -125,13 +65,12 @@ if ps_wait "$PS/killed/hold/step-started-*"; then
     ps_silent "the killed process entered nothing" 'probe: entered'
     ps_kept "the killed run"
     PS_FRAMES=900 ps_boot OPENPETE_MODS_TOGGLE=5:prepare-probe:1   # the first tick comes near VBL 570 on Spyro 2
-    ps_want "the next boot" runs=0 hits=0
+    ps_want "the next boot runs nothing before the switch" runs=1 records=1
     ps_says "it says that the game stopped" "$PS_STOPPED"
-    ps_silent "and the mod stays off" 'probe: entered'
-    ps_says "switched on it asks for a restart" 'prepare-probe: stays off: its files are prepared when the game starts; restart the game$'
+    ps_says "switched on it enters on that tick" 'live toggle: prepare-probe ENABLED \(tick 5\)'
+    ps_says "with the files" 'probe: entered, dir /'
     ps_boot
-    ps_want "which tries again" runs=1 hits=0 records=1
-    ps_says "it enters with the files" 'probe: entered, dir /'
+    ps_want "which the next start has" runs=0 hits=1
     if [ "$(find "$(ps_store)" -name record | wc -l)" = 1 ] && [ "$(ps_gens | wc -l)" = 1 ]; then ok "the incomplete result is gone"
     else bad "results after the next boot: $(ps_gens | tr '\n' ' ')"; fi
 else
@@ -278,8 +217,8 @@ if ps_wait "$PS/optional/hold/step-started-*"; then
     done
     PS_FRAMES=900 ps_boot OPENPETE_MODS_TOGGLE=5:prepare-probe:0,10:prepare-probe:1
     ps_says "switched off and on" 'live toggle: prepare-probe ENABLED'
-    ps_says "it says what follows" 'prepare-probe: runs without prepared files: the next start with the mod on makes them again$'
-    ps_boot; ps_want "the next start" runs=1 records=1
+    ps_says "it gets its files" 'prepare-probe runs with its new files from tick 10$'
+    ps_boot; ps_want "the next start" runs=0 hits=1
     ps_says "enters with the files" 'probe: entered, dir /'
 else
     bad "required = false: the step never started"; wait "$job"
@@ -353,6 +292,13 @@ printf 'X' | dd of="$PS/disc/game.bin" bs=1 seek=$(($(stat -c %s "$PS/disc/game.
 ps_boot; ps_want "one changed byte near the end" runs=1 records=1 disc_hashes=1
 PG_DISC="$keep_disc"
 rm -f "${PS:?}/disc/game.bin"
+
+fi
+fi # part boot
+
+if [ "$PG_GAME" = spyro-1 ]; then
+
+if part_on store; then
 
 say "prepare step: rebuild, repair and verify"
 ps_mods repair
@@ -454,12 +400,13 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
 }
 MEDDLE
 printf 'meddler\nprepare-probe\n' > "$PSM/enabled.txt"
-ps_boot
+PS_FRAMES=200 ps_boot
 ps_says "the change was made before the entry" 'meddler: wrote'
 ps_says "the mod does not enter with files of other settings" 'prepare-probe: stays off: its files or settings changed while it was loaded'
-ps_silent "no entry" 'probe: entered'
+ps_want "the first tick prepares for the new setting" runs=2 records=2
+ps_says "and the mod enters then" 'probe: scale at entry 3'
 sed -i '/meddler/d' "$PSM/enabled.txt"
-ps_boot; ps_want "the next start prepares" runs=1 records=1
+ps_boot; ps_want "the next start" runs=0 hits=1
 ps_says "and enters" 'probe: entered, dir .* scale=3'
 
 say "prepare step: a mod reloaded in the session"
@@ -471,15 +418,15 @@ ps_entries() {
     if [ "$n" = "$2" ]; then ok "$1: entered $n times"; else bad "$1: entered $n times, want $2"; fi
 }
 PS_FRAMES=200 ps_boot OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.other=4
-ps_want "an unlisted setting applied" runs=0 hits=1
+ps_want "an unlisted setting applied" runs=0 hits=2
 ps_entries "it reloads with the same files" 2
 ps_silent "and is not refused" 'keeping the running mod'
 PS_FRAMES=200 ps_boot OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.scale=3
-ps_want "a listed setting applied" runs=0 hits=1
-ps_entries "the running mod stays" 1
-ps_says "and the line names the next start" 'prepare-probe: the change needs its files prepared again, which the next start does - keeping the running mod'
-ps_boot; ps_want "the next start" runs=1 records=1
-ps_says "makes the files of the new setting" 'probe: entered, dir .* scale=3'
+ps_want "a listed setting applied" runs=1 records=1
+ps_entries "it reloads with new files" 2
+ps_says "on the tick of the Apply" 'prepare-probe runs with its new files from tick 20$'
+ps_boot; ps_want "the next start" runs=0 hits=1
+ps_says "has the files of the new setting" 'probe: entered, dir .* scale=3'
 printf '[gen]\nscale = 1\n' > "$PSP/config.toml"
 ps_boot
 PS_FRAMES=200 ps_boot OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.scale=3
@@ -493,21 +440,12 @@ ps_boot
 rm -f "${PSP:?}/config.toml"
 PS_FRAMES=200 ps_boot OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.fail=1
 ps_entries "a setting whose files could not be made" 1
-ps_says "says that, and why" 'prepare-probe: the files of the change could not be prepared: the probe was told to fail - keeping the running mod'
+ps_says "says that, and why" 'prepare-probe: 1 setting\(s\) not saved: the probe was told to fail$'
+printf '[gen]\nfail = 1\n' > "$PSP/config.toml"
 sed -i 's/^\[prepare\]/[prepare]\nrequired = false/' "$PSP/mod.toml"
 PS_FRAMES=200 ps_boot OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.other=5
 ps_entries "required = false after a failed step: any setting is applied" 2
 ps_says "without files" 'probe: entered, dir NULL'
-cp "$MODS_SRC/prepare-probe/mod.toml" "$PSP/mod.toml"
-rm -f "${PSP:?}/config.toml"
-rm -f "${PSL:?}"
-PS_FRAMES=3000 ps_boot OPENPETE_MOD_HOT_RELOAD=1 & job=$!
-for ((i = 0; i < 600; i++)); do grep -q 'probe: entered' "$PSL" 2> /dev/null && break; sleep 0.1; done
-sed -i 's/note-1/note-2/' "$PSP/src/prepare/gen.h"
-wait "$job"
-ps_entries "an edited source leaves the running mod" 1
-if [ "$(grep -c 'keeping the running mod' "$PSL")" = 1 ]; then ok "the poll tries it once"
-else bad "the poll tried it $(grep -c 'keeping the running mod' "$PSL") times"; fi
 
 say "prepare step: a mod without a step, reloaded"
 ps_mods plain
@@ -527,6 +465,10 @@ if [ "$n" = 2 ]; then ok "it enters again"; else bad "a mod without a step enter
 n="$(sed '1,/plain: entered/d' "$PSL" | grep -c 'sim_neutral is obsolete')"
 if [ "$n" = 1 ]; then ok "a warning about its manifest comes once"; else bad "a warning about the manifest comes $n times in one reload"; fi
 
+fi # part store
+
+if part_on files; then
+
 say "prepare step: files the engine finds by itself"
 # ps_found: a boot of 6000 yields, in which Spyro charges, with a line for each file at its first use. The title draws the
 # replaced texture a few times only, and not before it is decoded beside the game: a run that never drew it is made again.
@@ -541,17 +483,6 @@ ps_found() {
         say "run $try drew no replaced title texture"
     done
     PS_ARGS=()
-}
-# ps_from <label> <directory> <image side>: the last boot took every kind of file from there.
-ps_from() {
-    local label="$1" dir="$2" side="$3" got
-    got="$(cut -f1,5 "$PS/served.tsv" 2> /dev/null | grep '^title_ui' | cut -f2 | sort -u)"
-    if [ "$got" = "$dir/textures" ]; then ok "$label: the game's texture"; else bad "$label: the game's texture is drawn from '${got:-nothing}'"; fi
-    got="$(sed -n 's/.*texture: id 0x0f21 \([0-9x]*\) .*/\1/p' "$PSL" | tail -1)"
-    if [ "$got" = "${side}x$side" ]; then ok "$label: a texture of its own"; else bad "$label: its own texture is ${got:-absent}, want ${side}x$side"; fi
-    ps_says "$label: the game's sound" "sfxpack: $dir/sfx/spyroCharge.wav replaces [0-9a-f]{16}\$"
-    ps_says "$label: the sound the entry plays" "sfx_play: $dir/sfx/own/probe.wav loaded\$"
-    ps_says "$label: a track" "wav override selected: track 20 -> $dir/music/track_20.wav\$"
 }
 # ps_put <directory> <image side>: the author's files of the same paths.
 ps_put() {
@@ -736,34 +667,59 @@ sed -i 's|^files .*|files = ["data/*.txt"]|' "$PSP/mod.toml"
 ps_boot; ps_says "sources that no pattern covers" '`files` in \[prepare\] names no pattern for 3 compiled source\(s\) \(src/assets.c, src/gen.c, src/main.c\)'
 ps_want "is a warning" runs=1 records=1
 
+fi # part files
+
+if part_on tool; then
+
+say "prepare step: modtest.py prepare"
+ps_mods tool
+PST="$PS/tool"
+# ps_tool <exit status> <label> [options...]: one run of the command on the leg's mod; its output is $PSL.
+ps_tool() {
+    local want="$1" label="$2" rc=0; shift 2
+    rm -f "${PSL:?}"
+    python3 tools/modtest.py prepare --game "$PG_GAME" "$PSP" "$@" > "$PSL" 2>&1 || rc=$?
+    if [ "$rc" = "$want" ]; then ok "$label is exit $want"; else bad "$label: exit $rc, want $want: $(tail -1 "$PSL")"; fi
+}
+ps_tool 0 "a first run" --store "$PSR" --manifest "$PST/a.tsv"
+ps_says "it makes the files" 'prepare-probe: made 3 file\(s\), 609[0-9]{3} bytes, for spyro-1 in [0-9.]+ s$'
+ps_says "it says what the step may read" 'settings: gen\.scale, gen\.mode, '
+if cmp -s "$PST/a.tsv" <(cd "$(ps_store)/$(ps_gens)/files" && find . -type f -printf '%P\n' | LC_ALL=C sort | while read -r f; do
+        printf '%s\t%s\t%s\n' "$f" "$(stat -c %s "$f")" "$(sha256sum < "$f" | cut -d' ' -f1)"; done); then
+    ok "the manifest is sorted and holds each file's path, size and SHA-256"
+else bad "the manifest differs from the store: $(tr '\n' ' ' < "$PST/a.tsv")"; fi
+ps_tool 0 "a second run with the store" --store "$PSR"
+ps_says "the second run finds them" 'prepare-probe: found 3 file\(s\), .* did not run'
+ps_tool 0 "--rebuild" --store "$PSR" --rebuild
+ps_says "--rebuild makes them again" 'prepare-probe: made 3 file\(s\)'
+ps_tool 0 "--twice" --twice --manifest "$PST/b.tsv"
+ps_says "--twice passes" 'PASS - made twice, the same 3 file\(s\) both times$'
+if cmp -s "$PST/a.tsv" "$PST/b.tsv"; then ok "two stores give one manifest"; else bad "the manifests of two stores differ"; fi
+ps_mode vary
+ps_tool 1 "a file that varies fails --twice" --twice --manifest "$PST/c.tsv"
+ps_says "it is named" '^    vary/same-name\.txt: other content, same size$'
+ps_says "so is a file that one run alone made" '^    vary/[0-9-]+\.txt: only the first run made it$'
+if [ "$(grep -cE '^    [^ ]+: (other content|only the|[0-9]+ bytes, then)' "$PSL")" = 3 ]; then ok "and no other file"
+else bad "--twice names other files too: $(grep -E '^    [^ ]+: ' "$PSL" | tr '\n' ' ')"; fi
+if [ -e "$PST/c.tsv" ]; then bad "a red --twice wrote a manifest"; else ok "and leaves no manifest"; fi
+ps_mode fail
+ps_tool 1 "a failed step" --store "$PSR"
+ps_says "it gives the step's reason" 'FAIL - no files for spyro-1: the probe was told to fail$'
+ps_tool 1 "a failure from an earlier run" --store "$PSR"
+ps_says "it says how to run the step again" 'did not run this time\. .* --rebuild runs the step again'
+sed -i 's/^int openpete_mod_prepare(/int wrong openpete_mod_prepare(/' "$PSP/src/gen.c"
+ps_tool 1 "a source that does not compile"
+ps_says "it gives the compiler's line" '^    src/gen\.c:[0-9]+:[0-9]+: error: '
+
+fi # part tool
+
+if part_on launcher; then
+
 say "prepare step: the launcher"
 if ! op_xvfb_set 1024x768; then
     echo "[modtest] prepare_step launcher legs: SKIP ($OP_XVFB_WHY)"
     bad "the launcher legs did not run"
 else
-# ps_window <gesture at the step> [flags...]: a windowed boot that makes the gesture 500 ms after the step's screen shows.
-# none makes no gesture; click and west go through the launcher's scripted input, once the log shows that the step runs.
-ps_window() {
-    local at="prepare+500:$1" act="" watch=""
-    case "$1" in none) at="" ;; click) at="" act="click=@skip.panel" ;; west) at="" act="pad=west" ;; esac
-    shift
-    mkdir -p "$PSR/gates"
-    rm -f "${PSR:?}/gates/step"
-    rm -f "${PSL:?}"
-    op_sandbox_xdg "$PSR"
-    if [ -n "$act" ]; then
-        ( until grep -q 'prepare: run started' "$PSL" 2> /dev/null; do sleep 0.1; done; touch "$PSR/gates/step" ) & watch=$!
-    fi
-    op_mem_run env OPENPETE_VIBRATION=0 "OPENPETE_SANDBOX=$PSR" "OPENPETE_CARD_DIR=$PSR/cards" \
-        "${OP_SANDBOX_XDG_ENV[@]}" "OPENPETE_LAUNCHER_QUIT_AT=$at" \
-        "OPENPETE_LAUNCHER_INPUT=${act:+step+500:$act}" "OPENPETE_LAUNCHER_INPUT_GATES=$PSR/gates" \
-        "OPENPETE_LAUNCHER_SHOT=$PSR/shot" OPENPETE_DEVUI_ROW_CENSUS=1 \
-        timeout -k 10 300 "${OP_XVFB[@]}" \
-        "$BIN" --game "$PG_GAME" --no-config --disc "$DISC" --disc-cache 0 --no-card --mute 1 \
-            --input-lock --vibration 0 --renderer vk --frame-limit "${PS_FRAMES:-30}" --mods-dir "$PSM" "$@" > "$PSL" 2>&1
-    PSRC=$?
-    [ -z "$watch" ] || kill "$watch" 2> /dev/null
-}
 for m in wait hang; do
     ps_mods "skip-$m"
     printf '[gen]\nmode = "%s"\n' "$m" > "$PSP/config.toml"
@@ -835,16 +791,16 @@ mkdir -p "$PSM/bystander"
 printf '[mod]\nid = "bystander"\nversion = "1"\n' > "$PSM/bystander/mod.toml"
 echo bystander > "$PSM/enabled.txt"
 OPENPETE_MODS_TOGGLE=20:prepare-probe:1,40:needs-probe:1 PS_FRAMES=200 ps_window none
-ps_want "enabled without a result" runs=0 hits=0
-ps_says "it stays off and names the list it is not in" "prepare-probe: stays off: its files are prepared when the game starts; add it to $PSM/enabled.txt and restart the game\$"
-ps_silent "it does not enter, also through the mod that needs it" 'probe: entered'
+ps_want "enabled without a result" runs=1 records=1
+ps_says "it enters on that tick" 'live toggle: prepare-probe ENABLED \(tick 20\)'
+ps_says "and the mod that needs it on its own" 'live toggle: needs-probe ENABLED \(tick 40\)'
 echo prepare-probe > "$PSM/enabled.txt"
 printf '[gen]\nassets = 2\n' > "$PSP/config.toml"
 printf '\n[[material]]\nfrag    = "shaders/probe.frag"\nchannel = "moby"\n' >> "$PSP/mod.toml"
 ps_boot; ps_want "the start with the mod on" runs=1 records=1
 echo bystander > "$PSM/enabled.txt"
 rm -r "${PSP:?}/.build/shaders"
-OPENPETE_MODS_TOGGLE=20:needs-probe:1 PS_FRAMES=600 ps_window none
+OPENPETE_MODS_TOGGLE=20:needs-probe:p PS_FRAMES=600 ps_window none
 ps_want "enabled with a result, through the mod that needs it" runs=0
 ps_says "it enters with its files" 'probe: entered, dir /.* note=note-1'
 ps_says "and its shader" 'probe: shader yes$'
@@ -879,6 +835,8 @@ ps_says "required = false after a failed step: enabled in the session" 'probe: e
 echo prepare-probe > "$PSM/enabled.txt"; ps_boot   # the failure again, which the enable has forgotten
 PS_FRAMES=150 ps_window none --devui-open 1
 ps_says "the Mods tab says why it runs without files" \
-    'row census: mod prepare-probe: Runs without its prepared files: the probe was told to fail'
+    'row census: mod prepare-probe: Runs without its files: the probe was told to fail'
 fi
+fi # part launcher
+
 fi

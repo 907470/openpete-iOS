@@ -64,6 +64,7 @@ export OPENPETE_VIBRATION=0
 
 OUT=""
 WINDOW=768x432
+pg_only "--build-dir= --out= --window=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;

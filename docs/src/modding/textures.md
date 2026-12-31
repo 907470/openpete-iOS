@@ -145,6 +145,11 @@ does, and the HQ record's quadrants and cells draw their sub-rects of it.
 A UV past the extent draws the image's edge texels. The orientation bits
 of `word1 >> 25` rotate and flip the corners as on a stock tile.
 
+An entry that reads the game's VRAM instead of an own texture should start
+its art at a multiple of 32 texels in u and v (16 for a cell): off that grid
+no [texture filter](glossary.md#texture-filter) reaches the tile, and single
+pixels along its edges can show the texels beside its art.
+
 The texture has no palette. Where the game would fade a stock texture on
 the same face through its fogged palette steps, an own texture fades
 toward the neutral texel instead, at which the face draws its corner

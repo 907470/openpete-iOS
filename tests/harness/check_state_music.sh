@@ -31,7 +31,8 @@ source scripts/lib/game.sh
 source scripts/lib/build_lock.sh
 
 GAMES=(spyro-1 spyro-2 spyro-3)
-[ $# -gt 0 ] && { GAMES=("$(pg_parse_game "$@")") || exit 64; }
+pg_only "--game: --game=" "$@" || exit 2
+[ $# -gt 0 ] && { GAMES=("$(pg_parse_game "$@")") || exit 2; }
 SAVE_KEY=3000
 LOAD_KEY=3100
 WINDOW=200

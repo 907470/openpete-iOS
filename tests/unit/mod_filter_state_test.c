@@ -50,10 +50,13 @@ int  openpete_native_get_texture_filter(void) { return s_native; }
 static uint32_t s_told, s_whole;   /* the serials of the table that the renderer was told of and of the one it has in the picture */
 void openpete_native_texture_filter_table(const openpete_texture_filter_table_t* t) { s_told = t->serial; }
 uint32_t openpete_native_texture_filter_whole(void) { return s_whole; }
+static int s_compiling = 1;   /* what the renderer says of a change under way */
+int openpete_native_texture_filter_compiling(void) { return s_compiling; }
 /* Results are kept on the disk (mod_filter_result.h) in the cases about them alone, so that the others check their files. */
 static int s_keep, s_caches;
 static const char* s_checker = "a checker";
 const char* openpete_mod_filter_checker(void) { return s_checker; }
+void openpete_mods_shader_count_runs(unsigned n, int worker) { (void)n; (void)worker; }
 void openpete_mods_shader_cache_path(const char* dir, const char* path, const char* suffix, char* out, size_t cap) {
     if (s_caches && !path[0]) {   /* the folder of a mod's modules */
         const char* const at = strrchr(dir, '/');
@@ -1255,6 +1258,9 @@ static void renderer_says(void) {
     s_whole = t.serial;
     STANDS("");
     s_whole = 0;
+    s_compiling = 0;
+    STANDS("");   /* under way, with everything at hand */
+    s_compiling = 1;
     STANDS("COMPILING");
     const openpete_filter_t* soft = t.filter[0];
     openpete_texture_filter_refused(soft->key, "a test");

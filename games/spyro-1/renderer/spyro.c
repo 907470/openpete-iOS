@@ -144,7 +144,7 @@ static void spyro_dump(CPUState* cpu, uint32_t startp, uint32_t endp) {
         uint32_t animHdr = cpu->read_word(model + 0x38u + animIdx * 4u);
         fprintf(stderr, "  --- part %d (%s): animIdx=%u animHdr=%08X\n",
                 s, k_part_name[s], animIdx, animHdr);
-        if (animHdr < 0x80000000u || animHdr >= 0x80800000u) { fprintf(stderr, "    (bad hdr ptr)\n"); continue; }
+        if (!openpete_psx_readable(animHdr, 4u)) { fprintf(stderr, "    (bad hdr ptr)\n"); continue; }
         ngte_dump_words(cpu, "animHdr[0x00..0x28]", animHdr, 0x0A);
         fprintf(stderr, "    m_AnimationVertices=%08X faces=%08X colors=%08X\n",
                 cpu->read_word(animHdr + 0x10), cpu->read_word(animHdr + 0x14),

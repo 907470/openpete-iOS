@@ -63,6 +63,7 @@ export OPENPETE_VIBRATION=0
 WIN_BUILD_DIR="build/windows-mingw"
 EXE=""
 OUT=""
+pg_only "--game: --game= --build-dir= --out= --out: --exe= --exe:" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) WIN_BUILD_DIR="${a#--build-dir=}";;
@@ -79,7 +80,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 # Per game: the bk2 and the VBL window its camera swings terrain across the

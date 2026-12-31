@@ -27,6 +27,7 @@
 
 #include "renderer/env_knob.h"
 #include "game_layout.h"
+#include "openpete_psx.h"              /* openpete_psx_readable */
 #include "openpete_native_render.h"   /* openpete_native_hide_player_active, openpete_native_hide_class */
 #include "renderer/particles.h"       /* particles_slot: the pool slot index */
 #include "psx_runtime_internal.h"
@@ -55,12 +56,6 @@ static uint32_t s_ctx_lo;     /* its entry address */
 static uint32_t s_ctx_hi;     /* the address of its frame allocation */
 static uint32_t s_tagged[3];  /* allocations tagged per owner, for the census */
 static uint32_t s_entered[3]; /* owner calls entered, for the census */
-
-/** @brief Whether `a` lies in main RAM's KSEG0 window.
- *
- * @param a A guest address.
- * @return 1 when it does, else 0. */
-static int ph_in_ram(uint32_t a) { return a >= 0x80000000u && a < 0x80800000u; }
 
 int player_hide_census_on(void) {
     static int v = -1;
@@ -120,9 +115,9 @@ void player_hide_note_entry(CPUState* cpu, uint32_t addr) {
     }
     if (!OW.moby_update || !OW.sparx_class) return;
     const uint32_t tbl = cpu->read_word(OW.moby_update);
-    if (!ph_in_ram(tbl)) return;
+    if (!openpete_psx_readable(tbl, 4u)) return;
     if (addr != cpu->read_word(tbl + OW.sparx_class * 4u)) return;
-    if (!ph_in_ram(cpu->a0)) return;
+    if (!openpete_psx_readable(cpu->a0, game_layout.moby.array_stride)) return;
     if (cpu->read_half(cpu->a0 + game_layout.moby.class_off) != OW.sparx_class) return;
     ph_enter(cpu, addr, PH_OWNER_SPARX);
 }
@@ -183,7 +178,7 @@ int player_hide_moby_any(void) {
 }
 
 int player_hide_class_shadow(CPUState* cpu, uint32_t moby) {
-    if (!ph_in_ram(moby)) return 0;
+    if (!openpete_psx_readable(moby, game_layout.moby.array_stride)) return 0;
     if (!openpete_native_hide_class(cpu->read_half(moby + game_layout.moby.class_off))) return 0;
     player_hide_count(PH_CAT_CLASS_SHADOW, 4, 1);
     s_class_shadow_tris += 4u;
@@ -191,7 +186,7 @@ int player_hide_class_shadow(CPUState* cpu, uint32_t moby) {
 }
 
 int player_hide_is_sparx_moby(CPUState* cpu, uint32_t moby) {
-    if (!OW.sparx_class || !ph_in_ram(moby)) return 0;
+    if (!OW.sparx_class || !openpete_psx_readable(moby, game_layout.moby.array_stride)) return 0;
     return cpu->read_half(moby + game_layout.moby.class_off) == OW.sparx_class;
 }
 
@@ -199,7 +194,7 @@ uint32_t player_hide_sparx_glow(CPUState* cpu) {
     if (!OW.sparx_class || !OW.sparx_glow_off) return 0u;
     const uint32_t head = game_layout.moby.array_head;
     const uint32_t arr = game_layout.moby.array_direct ? head : cpu->read_word(head);
-    if (!ph_in_ram(arr)) return 0u;
+    if (!openpete_psx_readable(arr, game_layout.moby.array_stride)) return 0u;
     for (uint32_t i = 0; i < 1024u; i++) {
         const uint32_t m = arr + i * game_layout.moby.array_stride;
         const uint8_t st = cpu->read_byte(m + game_layout.moby.state_off);
@@ -207,9 +202,9 @@ uint32_t player_hide_sparx_glow(CPUState* cpu) {
         if (st & 0x80u) continue;                /* dormant */
         if (cpu->read_half(m + game_layout.moby.class_off) != OW.sparx_class) continue;
         const uint32_t tag = cpu->read_word(m);
-        if (!ph_in_ram(tag)) return 0u;
+        if (!openpete_psx_readable(tag, 4u)) return 0u;
         const uint32_t rec = cpu->read_word(tag + OW.sparx_glow_off);
-        return ph_in_ram(rec) ? rec : 0u;
+        return openpete_psx_readable(rec, 4u) ? rec : 0u;
     }
     return 0u;
 }

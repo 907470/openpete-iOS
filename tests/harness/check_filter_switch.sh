@@ -8,6 +8,8 @@
 #   fast      the steps above
 #   together  one step from a mod's filter that leaves the mobys out, two filters
 #             at once, to one for every surface, each with time to be compiled
+#   back      to and fro between two mods' filters, bilinear and nearest, then the
+#             chosen mod switched off and on, as the mod list does it
 # Pass of leg fast: the filter drawn last is the one chosen last, and every pipeline of the
 # mods' materials holds an object of it when the run ends (the "filtered
 # materials at the end" line, counted from the objects); no pipeline failed; no
@@ -19,11 +21,15 @@
 # Pass of leg together: the same, and the surfaces that drew two filters, which
 # keep a form each until every material draws the new one, are put together then,
 # once, by a switch that compiles nothing.
+# Pass of leg back: the same, and a filter that was drawn before is drawn again
+# without a set of modules being prepared, from the cache or by a compile: the
+# count each change logs grows at the first change to each filter alone.
 # Engagement of leg fast: at least one step came while the one before was still being
 # compiled, at least four different filters were drawn, and materials have
 # pipelines at the end. Of leg together: the two filters were drawn, then the one.
+# Of leg back: every step was drawn, and both filters had sets prepared.
 #
-# Usage: tests/harness/check_filter_switch.sh [--game SLUG] [--out DIR]
+# Usage: tests/harness/check_filter_switch.sh [--game SLUG] [--leg fast|together|back]... [--out DIR]
 # Exit: 0 pass, 1 failures, 3 vacuous, 64 skip (no binary, disc or Xvfb).
 set -uo pipefail
 
@@ -33,10 +39,13 @@ source scripts/lib/game.sh
 # shellcheck source=scripts/lib/xvfb.sh
 source scripts/lib/xvfb.sh
 
-OUT="" ARGS=()
+OUT="" LEGS="" ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
+        --leg)
+            case "$2" in fast|together|back) LEGS="$LEGS $2" ;; *) echo "[filter-switch] no leg $2" >&2; exit 64 ;; esac
+            shift 2 ;;
         *) ARGS+=("$1"); shift ;;
     esac
 done
@@ -79,16 +88,17 @@ A=$((V + 620)) B=$((V + 1420)) C=$((V + 3020)) END=$((V + 5820))
 T="$((V + 60)):texture_filter=mod:filter-2,$((V + 63)):texture_filter=mod:filter-3,$((V + 66)):texture_filter=mod:filter-4"
 T+=",$A:texture_filter=bilinear,$((A + 3)):texture_filter=mod:filter-2,$B:texture_filter=nearest"
 T+=",$C:texture_filter=mod:filter-3,$((C + 2)):texture_filter=mod:filter-example,$((C + 4)):texture_filter=mod:filter-3,$((C + 6)):texture_filter=mod:filter-4"
-# run_leg <leg> <steps> <last VBL>: one windowed run and its verdict; returns what the check exits with.
+# run_leg <leg> <steps> <last VBL> [NAME=VALUE...]: one windowed run and its verdict; returns what the check exits with.
 run_leg() {
     local leg="$1" steps="$2" end="$3" log="$WORK/$GAME-$1.log" rc mark left
+    shift 3
     op_sandbox_xdg "$WORK/box" || exit 1
     # What a run is claimed at (scripts/lib/mem_claim.sh), far above its class: the
     # driver compiles inside the game, and the software device keeps what it built
     # for each filter.
     op_mem_claim 2100 "a game that changes its filter" || exit $?
     op_own_run env "OPENPETE_SANDBOX=$WORK/box" "OPENPETE_CARD_DIR=$WORK/box/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
-        OPENPETE_VIBRATION=0 OPENPETE_LOG=mods:debug "OPENPETE_LIVE_SWITCH=$steps" "${OP_XVFB[@]}" timeout -k 10 1500 "$PG_BIN" \
+        OPENPETE_VIBRATION=0 OPENPETE_LOG=mods:debug "OPENPETE_LIVE_SWITCH=$steps" "$@" "${OP_XVFB[@]}" timeout -k 10 1500 "$PG_BIN" \
         --no-config --disc "$PG_DISC" --disc-cache 0 --no-card --mute 1 --vibration 0 --input-lock --background 1 --renderer vk \
         --window 640x448 "${PG_RUN_ARGS[@]}" --mods-dir "$MODS" --texture-filter mod:filter-example --skip-to-level "$LEVEL" \
         --frame-limit "$end" --max-runtime-seconds 1400 </dev/null >"$log" 2>&1
@@ -137,6 +147,14 @@ if anew > len(drawn):
 engaged = drawn[-2:] == ["filter-5 on a part", "filter-4"]
 if leg == "together" and engaged and anew != 1:
     bad.append(f"two filters became one, and the forms were given out anew {anew} times, not once")
+sets_made = [int(n) for n in re.findall(r"module sets prepared so far: (\d+)", text)]
+BACK = ["filter-example", "filter-2", "filter-example", "bilinear", "filter-2", "nearest", "filter-4", "nearest", "filter-4"]
+went = leg == "back" and drawn[-len(BACK):] == BACK and len(sets_made) == len(drawn)
+if went:
+    first, again = sets_made[-len(BACK):], drawn[-len(BACK):]
+    for i in range(1, len(BACK)):
+        if first[i] != first[i - 1] and again[i] in again[:i]:
+            bad.append(f"step {i}, to {again[i]}, prepared {first[i] - first[i - 1]} set(s) of modules anew")
 if left:
     bad.append("the mark is still there")
 print(f"[filter-switch] {game}: drawn: {' -> '.join(drawn)}; {len(sets)} rebuilds, {idle} of them of nothing, forms given out anew {anew} times, display thread at most {max(owner, default=0):.1f} ms; at the end {filtered} form(s) of materials' pipelines draw the filter")
@@ -146,6 +164,9 @@ if bad:
 if leg == "together" and not engaged:
     print(f"[filter-switch] {game}: VACUOUS: the two filters at once, then the one, were not drawn")
     sys.exit(3)
+if leg == "back" and not (went and sets_made[-len(BACK)] > 0 and first[1] > first[0]):
+    print(f"[filter-switch] {game}: VACUOUS: not every step was drawn, or no filter had modules prepared: {drawn}, {sets_made}")
+    sys.exit(3)
 steps = 11
 if leg == "fast" and (len(set(drawn)) < 4 or len(drawn) >= steps or not filtered):
     print(f"[filter-switch] {game}: VACUOUS: {len(set(drawn))} filters drawn in {len(drawn)} changes of {steps}, {filtered} form(s) of materials")
@@ -153,10 +174,23 @@ if leg == "fast" and (len(set(drawn)) < 4 or len(drawn) >= steps or not filtered
 print(f"[filter-switch] {game}: PASS")
 PY
 }
-run_leg fast "$T" "$END"
-fast=$?
-P=$((V + 60)) O=$((V + 60 + 1500))
-run_leg together "$P:texture_filter=mod:filter-5,$O:texture_filter=mod:filter-4" $((O + 1500))
-together=$?
-[ "$fast" != 1 ] && [ "$together" != 1 ] || exit 1
-[ "$fast" = 0 ] && [ "$together" = 0 ] || exit 3
+# leg_on <leg>: whether it is to run.
+leg_on() { [ -z "$LEGS" ] || [[ "$LEGS " == *" $1 "* ]]; }
+fast=0 together=0 back=0
+if leg_on fast; then run_leg fast "$T" "$END"; fast=$?; fi
+if leg_on together; then
+    P=$((V + 60)) O=$((V + 60 + 1500))
+    run_leg together "$P:texture_filter=mod:filter-5,$O:texture_filter=mod:filter-4" $((O + 1500))
+    together=$?
+fi
+if leg_on back; then
+    # The mod is switched at a tick. A tick is two VBLs, and the first comes with
+    # the level, some 1000 to 2000 VBLs after the start: after the last step of the
+    # row in every game, and well before the end.
+    S1=$((V + 1500)) D=700
+    run_leg back "$S1:texture_filter=mod:filter-2,$((S1 + D)):texture_filter=mod:filter-example,$((S1 + 2 * D)):texture_filter=bilinear,$((S1 + 3 * D)):texture_filter=mod:filter-2,$((S1 + 4 * D)):texture_filter=nearest,$((S1 + 5 * D)):texture_filter=mod:filter-4" \
+        $((S1 + 12 * D)) "OPENPETE_MODS_TOGGLE=$(((S1 + 6 * D) / 2)):filter-4:0,$(((S1 + 7 * D) / 2)):filter-4:1"
+    back=$?
+fi
+[ "$fast" != 1 ] && [ "$together" != 1 ] && [ "$back" != 1 ] || exit 1
+[ "$fast" = 0 ] && [ "$together" = 0 ] && [ "$back" = 0 ] || exit 3

@@ -1,5 +1,6 @@
 /* main.c - prepare-probe's entry: log what the prepare step left, and the setting as the entry reads it.
- * gen.refuse, which is no input of the step, makes the entry fail. */
+ * Two settings are no inputs of the step: gen.refuse makes the entry fail, and gen.park = 1 keeps a call of the mod's
+ * override on the stack at every tick boundary of Spyro 1, so that a reload of the mod waits until it is off. */
 #include "prepare/gen.h"
 #include "openpete_mod_api.h"
 
@@ -28,6 +29,9 @@ static void at_shutdown(void) {
     s_api->log(s_self, 2, "probe: at the end the directory %s", strcmp(s_dir, s_first) == 0 ? "is the same" : "has changed");
 }
 
+/** @brief The drawing of a gameplay tick, inside which the game waits for the next one. */
+static void parked(CPUState* cpu) { s_api->base(cpu); }
+
 int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     static uint8_t made[PROBE_SECTORS * SECTOR], now[PROBE_SECTORS * SECTOR];
     const char* dir = api->prepared_dir(self);
@@ -52,5 +56,6 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
         (void)api->sfx_play(self, "probe", 1.0f);
     }
     probe_hold("entry");
+    if (api->config_int(self, "gen.park", 0)) return api->override_name(self, "GamestateDraw", parked);
     return 0;
 }

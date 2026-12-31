@@ -105,8 +105,8 @@ void openpete_mods_filters_read(openpete_mod_filter_own_t* own, const struct tom
     openpete_mod_filter_set_t* s = (openpete_mod_filter_set_t*)calloc(1, sizeof *s);
     const int rc = s ? openpete_mod_filters_read(root, name, id, &s->manifest) : 0;
     own->refused = rc < 0;
-    if (rc) warn_api(root, path);
-    if (rc < 0) OPL_ERROR_F("mods", "%s: %s - %s is no choice of the TEX FILTER row", path, s->manifest.why, id);
+    if (rc && path) warn_api(root, path);
+    if (rc < 0 && path) OPL_ERROR_F("mods", "%s: %s - %s is no choice of the TEX FILTER row", path, s->manifest.why, id);
     if (rc > 0) s->filter = (const openpete_filter_t**)calloc((size_t)s->manifest.n + 1u, sizeof *s->filter);   // NOLINT(bugprone-sizeof-expression): an array of pointers
     if (rc <= 0 || !s->filter) {
         set_free(s);
@@ -159,7 +159,9 @@ static void log_notes(const char* path, const openpete_mod_filter_notes_t* n) {
 static const openpete_filter_t* arm_one(const openpete_mod_filter_t* row, const char* id, const openpete_mod_files_t* files) {
     char at[16] = "", path[2048];
     openpete_mod_filter_report_t r;
+    const unsigned before = openpete_mod_filter_checks();
     const openpete_filter_t* f = openpete_mod_filter_load(files, row, &r);
+    openpete_mods_shader_count_runs(openpete_mod_filter_checks() - before, 0);
     (void)openpete_mod_files_find(files, row->shader, path, sizeof path);
     if (f) {
         log_notes(path, &r.notes);

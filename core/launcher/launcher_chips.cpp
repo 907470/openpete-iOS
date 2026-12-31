@@ -19,8 +19,10 @@
 
 namespace {
 
-/* The spinner's stroke, layout px. */
-constexpr float kSpinStroke = 1.5f;
+/* The stroke of the drawn marks (the spinner, the X), layout px. */
+constexpr float kMarkStroke = 1.5f;
+/* Half the X's width and height, layout px. */
+constexpr float kCloseHalf = 3.5f;
 /* The spinner's arc and its turn: 270 degrees, once per second. */
 constexpr float kSpinSweep = 1.5f * 3.14159265358979f;
 constexpr double kSpinPeriodS = 1.0;
@@ -47,20 +49,51 @@ Corner place(const char* text, float scale, bool left, float lead) {
     return {ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), ImVec2(x0 + kCornerPadX * scale + lead, y0 + kCornerPadY * scale)};
 }
 
-/** @brief Place one chip at a top corner of the window for a line at the pushed font.
+/** @brief Place the X's chip at the top-right corner of the window: a square of kCornerPx inside the corner chips' padding, as tall as a line's chip at the pushed font.
+ *
+ * @param scale Window pixels per layout pixel.
+ * @return The chip's box; its text origin is the square's top left. */
+Corner place_close(float scale) {
+    const float w = (kCornerPx + 2.0f * kCornerPadX) * scale;
+    const float h = ImGui::GetFontSize() + 2.0f * kCornerPadY * scale;
+    const float x0 = ImGui::GetIO().DisplaySize.x - kCornerMargin * scale - w, y0 = kCornerMargin * scale;
+    return {ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), ImVec2(x0 + kCornerPadX * scale, y0 + kCornerPadY * scale)};
+}
+
+/** @brief Place one chip on the window's top edge for a line at the pushed font: at the left corner, or ending kCornerGap before the X's chip (place_close).
  *
  * @param text The line.
  * @param scale Window pixels per layout pixel.
- * @param left true for the top-left corner, false for the top right.
+ * @param left true for the top-left corner, false for the place beside the X.
  * @param lead The width before the text inside the padding (a light or the spinner and its gap), window coordinates.
  * @return The chip's box and the text's origin. */
 Corner place_top(const char* text, float scale, bool left, float lead) {
-    const ImVec2 disp = ImGui::GetIO().DisplaySize;
     const ImVec2 ts = ImGui::CalcTextSize(text);
     const float w = ts.x + 2.0f * kCornerPadX * scale + lead, h = ts.y + 2.0f * kCornerPadY * scale;
-    const float x0 = left ? kCornerMargin * scale : disp.x - kCornerMargin * scale - w;
+    const float x0 = left ? kCornerMargin * scale : place_close(scale).a.x - kCornerGap * scale - w;
     const float y0 = kCornerMargin * scale;
     return {ImVec2(x0, y0), ImVec2(x0 + w, y0 + h), ImVec2(x0 + kCornerPadX * scale + lead, y0 + kCornerPadY * scale)};
+}
+
+/** @brief Return the colour of a top chip's text or mark: the title's orange with the keyboard or pad focus, else white.
+ *
+ * @param focused true while the focus is on the chip.
+ * @return The colour, with the style's alpha. */
+ImU32 top_chip_colour(bool focused) {
+    return ImGui::GetColorU32(focused ? IM_COL32(240, 138, 30, 255) : IM_COL32_WHITE);
+}
+
+/** @brief Make a drawn chip a button over its whole box, pressed on the left button's press, the hand cursor over it.
+ *
+ * @param id The button's imgui id.
+ * @param c The placed chip.
+ * @return true when a click pressed it this present. */
+bool chip_button(const char* id, const Corner& c) {
+    ImGui::SetCursorScreenPos(c.a);
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(c.b.x - c.a.x, c.b.y - c.a.y),
+                                                (ImGuiButtonFlags)ImGuiButtonFlags_PressedOnClick);
+    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    return pressed;
 }
 
 /** @brief Add a corner chip's box and the text, and record the text in the element manifest.
@@ -85,7 +118,7 @@ void chip_body(const char* id, const Corner& c, float scale, const char* text) {
  * @param c The placed chip.
  * @param scale Window pixels per layout pixel. */
 void spinner(const char* id, const Corner& c, float scale) {
-    const float p = kCornerPx * scale, stroke = kSpinStroke * scale;
+    const float p = kCornerPx * scale, stroke = kMarkStroke * scale;
     const ImVec2 o(c.a.x + kCornerPadX * scale + 0.5f * p, c.a.y + kCornerPadY * scale + 0.5f * p);
     const float r = 0.5f * (p - stroke);
     const double turn = std::fmod(launcher_sky_clock() / kSpinPeriodS, 1.0);
@@ -216,13 +249,32 @@ bool launcher_mods_chip_draw(float scale, bool focused) {
     launcher_shape_panel("page.mods.panel", c.a, c.b, scale, kChipAlpha);
     const float tx = std::trunc(c.text.x), ty = std::trunc(c.text.y);
     launcher_manifest_item("page.mods", "text", tx, ty, tx + ts.x, ty + ts.y);
-    ImGui::GetWindowDrawList()->AddText(c.text, ImGui::GetColorU32(focused ? IM_COL32(240, 138, 30, 255)
-                                                                            : IM_COL32_WHITE),
-                                        text.c_str());
-    ImGui::SetCursorScreenPos(c.a);
-    const bool pressed = ImGui::InvisibleButton("##page.mods", ImVec2(c.b.x - c.a.x, c.b.y - c.a.y),
-                                                (ImGuiButtonFlags)ImGuiButtonFlags_PressedOnClick);
-    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImGui::GetWindowDrawList()->AddText(c.text, top_chip_colour(focused), text.c_str());
+    const bool pressed = chip_button("##page.mods", c);
+    ImGui::PopFont();
+    return pressed;
+}
+
+bool launcher_close_chip_draw(float scale, bool focused) {
+    launcher_push_body_font(kCornerPx * scale);
+    const Corner c = place_close(scale);
+    launcher_shape_panel("close.panel", c.a, c.b, scale, kChipAlpha);
+    const ImVec2 o(0.5f * (c.a.x + c.b.x), 0.5f * (c.a.y + c.b.y));
+    const float r = kCloseHalf * scale, stroke = kMarkStroke * scale;
+    const ImU32 col = top_chip_colour(focused);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (const float dy : {-r, r}) {
+        const ImVec2 p(o.x - r, o.y - dy), q(o.x + r, o.y + dy);
+        /* PathStroke keeps the points as given; AddLine shifts them half a pixel. */
+        dl->PathLineTo(p);
+        dl->PathLineTo(q);
+        dl->PathStroke(col, stroke);
+        /* Round caps, as the spinner's. */
+        dl->AddCircleFilled(p, 0.5f * stroke, col, 12);
+        dl->AddCircleFilled(q, 0.5f * stroke, col, 12);
+    }
+    launcher_manifest_item("close", "mark", o.x - r, o.y - r, o.x + r, o.y + r);
+    const bool pressed = chip_button("##close", c);
     ImGui::PopFont();
     return pressed;
 }
@@ -241,15 +293,10 @@ bool launcher_update_chip_draw(float scale, bool focused, const op_update_view& 
     launcher_manifest_item("page.update", "text", tx, ty, tx + ts.x, ty + ts.y);
     launcher_manifest_item((std::string("page.update.state.") + op_update_state_name(view.state)).c_str(), "state",
                            c.a.x, c.a.y, c.b.x, c.b.y);
-    ImGui::GetWindowDrawList()->AddText(c.text, ImGui::GetColorU32(focused ? IM_COL32(240, 138, 30, 255)
-                                                                            : IM_COL32_WHITE),
-                                        text.c_str());
+    ImGui::GetWindowDrawList()->AddText(c.text, top_chip_colour(focused), text.c_str());
     if (lit) light(c, scale, col);
     if (spin) spinner("page.update.spinner", c, scale);
-    ImGui::SetCursorScreenPos(c.a);
-    const bool pressed = ImGui::InvisibleButton("##page.update", ImVec2(c.b.x - c.a.x, c.b.y - c.a.y),
-                                                (ImGuiButtonFlags)ImGuiButtonFlags_PressedOnClick);
-    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const bool pressed = chip_button("##page.update", c);
     ImGui::PopFont();
     return pressed;
 }

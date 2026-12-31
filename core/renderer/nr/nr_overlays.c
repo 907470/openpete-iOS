@@ -131,8 +131,9 @@ typedef struct {
     /* The grid's extent at 1x, in one word: width | height << 32. The present
      * thread writes it when the grid is (re)built, and the sim thread's glyph
      * builder lays out against it; two ints could pair a new width with an
-     * old height for a tick. */
-    uint64_t        osd_slot_px;
+     * old height for a tick. Relaxed at both ends: the word is all that is
+     * published, the reader follows it to nothing else. */
+    _Atomic(uint64_t) osd_slot_px;
 } nr_overlays;
 static nr_overlays s_ovl;
 
@@ -334,13 +335,14 @@ static unsigned s_ver_drawn = 0;
 unsigned openpete_native_version_drawn(void) { return s_ver_drawn; }
 
 float openpete_native_overlay_aspect(void) {
-    if (s_nr.win_w > 0 && s_nr.win_h > 0)
-        return (float)s_nr.win_w / (float)s_nr.win_h;
+    const int w = s_nr.win_w, h = s_nr.win_h;
+    if (w > 0 && h > 0) return (float)w / (float)h;
     return 4.0f / 3.0f;
 }
 
 float openpete_native_overlay_px_per_unit(void) {
-    return (s_nr.win_h > 0) ? (float)s_nr.win_h : 0.0f;
+    const int h = s_nr.win_h;
+    return (h > 0) ? (float)h : 0.0f;
 }
 
 /* In-game menu glyph geometry (labels/values/title), pushed each frame by the
@@ -411,7 +413,7 @@ void openpete_native_set_osd_glyphs(const openpete_hud_vert *verts, int nverts,
  * @param w Receives the grid width in pixels; may be NULL.
  * @param h Receives the grid height in pixels; may be NULL. */
 static void osd_slot_px(int *w, int *h) {
-    const uint64_t v = s_ovl.osd_slot_px;   /* one read: both halves from one publish */
+    const uint64_t v = atomic_load_explicit(&s_ovl.osd_slot_px, memory_order_relaxed);
     if (w) *w = (int)(uint32_t)v;
     if (h) *h = (int)(uint32_t)(v >> 32);
 }
@@ -419,7 +421,8 @@ static void osd_slot_px(int *w, int *h) {
 void openpete_native_osd_slot_extent(float *w, float *px, int *rows) {
     /* A row origin off the 1x pixel grid would make edge blocks average in
      * the neighbouring toast's texels. */
-    const float ph = (s_nr.win_h > 0) ? (float)s_nr.win_h : 1.0f;
+    const int   win_h = s_nr.win_h;   /* one read: a resize may land between two */
+    const float ph = (win_h > 0) ? (float)win_h : 1.0f;
     int pw, phh;
     osd_slot_px(&pw, &phh);
     if (phh <= 0) phh = (int)(OSD_GRID_H * ph + 0.5f);
@@ -1298,7 +1301,8 @@ static void ensure_osd_ss(const nr_overlay_ctx *c) {
     if (s_ovl.osd.tex) { rhi_destroy_texture(s_nr.dev, s_ovl.osd.tex); s_ovl.osd.tex = NULL; }
     s_ovl.osd.tex = rhi_create_render_target(s_nr.dev, (uint32_t)want_w, (uint32_t)want_h);
     s_ovl.osd.w = want_w; s_ovl.osd.h = want_h;
-    s_ovl.osd_slot_px = (uint64_t)(uint32_t)sw | ((uint64_t)(uint32_t)sh << 32);
+    atomic_store_explicit(&s_ovl.osd_slot_px, (uint64_t)(uint32_t)sw | ((uint64_t)(uint32_t)sh << 32),
+                          memory_order_relaxed);
     if (s_ovl.osd.tex)
         OPL_INFO_F("native", "OSD SS grid %dx%d (%dx%d px of toast rows, %d×)",
                    want_w, want_h, sw, sh, OSD_SS_FACTOR);

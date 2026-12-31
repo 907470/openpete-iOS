@@ -270,7 +270,7 @@ launcher_picker_result launcher_picker_command(launcher_picker_cmd c) {
 
 const char* launcher_picker_chosen(void) { return pk.chosen.c_str(); }
 
-launcher_picker_result launcher_picker_draw(float scale, float ox, float oy) {
+launcher_picker_result launcher_picker_draw(float scale, float ox, float oy, bool focused) {
     if (!pk.open) return LAUNCHER_PICKER_STAYS;
     const ImVec2 a(ox + kPanelX0 * scale, oy + kPanelY0 * scale), b(ox + kPanelX1 * scale, oy + kPanelY1 * scale);
     launcher_shape_panel("picker.panel", a, b, scale, kChipAlpha * launcher_sky_cover());
@@ -301,7 +301,7 @@ launcher_picker_result launcher_picker_draw(float scale, float ox, float oy) {
             res = activate();
             break;   /* the list may have changed; the next present draws it */
         }
-        const ImU32 col = r == pk.sel ? IM_COL32(240, 138, 30, 255) : IM_COL32(235, 230, 245, 255);
+        const ImU32 col = r == pk.sel && focused ? IM_COL32(240, 138, 30, 255) : IM_COL32(235, 230, 245, 255);
         const float ty = ra.y + (kRowH * scale - ImGui::GetFontSize()) * 0.5f;
         const std::string shown = fit(pk.rows[(size_t)r].label, x_end - x, false);
         const char* label = shown.c_str();

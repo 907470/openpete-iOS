@@ -56,7 +56,7 @@ scripts/container.sh shell                   # interactive shell, set up for com
   For Spyro 1 it also builds `linux-release-launcher` and boots it the same
   way, which compiles the first-boot recompiled module with the image's
   `cc`. `--oracle` then runs `scripts/setup_reference.sh`, records the
-  golden of `games/<game>/reference-ares/oracle.conf` with
+  golden of `games/<game>/oracle.conf` with
   `scripts/capture_golden.sh` when the checkout has none (15 to 40 minutes),
   and runs `tests/harness/check_psx_oracle.sh --game <game> --recipe` with that
   recipe on the container binary.

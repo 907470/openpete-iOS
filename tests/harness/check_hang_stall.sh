@@ -72,7 +72,7 @@ for a in "$@"; do
         --win-build-dir=*) WIN_BUILD_DIR="${a#--win-build-dir=}";;
         --row=*) ROWS+=("${a#--row=}");;
         --platform=*) PLATFORM="${a#--platform=}";;
-        *) echo "hang-stall: unknown argument $a" >&2; exit 64;;
+        *) echo "hang-stall: unknown argument $a" >&2; exit 2;;
     esac
 done
 (( ${#ROWS[@]} )) || ROWS=(spin callspin triple demo load portal)
@@ -280,7 +280,7 @@ leg() {  # leg ROW PLATFORM: run and judge one leg
             else
                 verdict_clean portal "$plat" "$dir" "$PORTAL_MS" || FAILS=$((FAILS + 1))
             fi;;
-        *) echo "hang-stall: unknown row $row" >&2; exit 64;;
+        *) echo "hang-stall: unknown row $row" >&2; exit 2;;
     esac
 }
 

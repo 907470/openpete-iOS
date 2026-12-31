@@ -30,7 +30,7 @@ BUILD="build/linux-release"
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD="${a#--build-dir=}";;
-        *) echo "check_audio_feed_latency: unknown argument $a" >&2; exit 64;;
+        *) echo "check_audio_feed_latency: unknown argument $a" >&2; exit 2;;
     esac
 done
 

@@ -270,9 +270,9 @@ run while the mod's own override is parked on the stack; the override
 resumes after the hook returns, with the mod disabled. A hot reload of
 that mod waits instead: it applies at the first tick boundary at which
 none of the mod's overrides or bus handlers is parked. The log names the
-parked override's address once, and the mod's node in the Mods tab of the
-[dev overlay](glossary.md#dev-overlay) shows
-**reload pending: override of 0x... on the stack** until it applies. An override of a function that is on
+parked override's address once, and the mod's row in the Mods tab of the
+[dev overlay](glossary.md#dev-overlay) shows **Reload pending** until it
+applies, with the address in the tooltip. An override of a function that is on
 the stack at every boundary never unwinds; a restart applies the reload.
 
 ## Threads
@@ -489,7 +489,7 @@ returns -1.
 |---|---|---|
 | `override_name`, `override_ovl`, `base`, `call` | yes | yes |
 | `override_addr` | yes | main-executable addresses; an address inside the overlay window is refused, use `override_ovl` |
-| `guest`, `guest_addr`, `guest_alloc`, `log`, `data_dir`, `register_toggle_hook`, `register_shutdown_hook`, `config_*`, `ui_status`, `register_present_hook`, `binding_down`, `notify`, `pad_*`, `disc_path`, `read_sector` | yes | yes |
+| `guest`, `guest_addr`, `guest_alloc`, `log`, `data_dir`, `register_toggle_hook`, `register_shutdown_hook`, `config_*`, `ui_status`, `register_present_hook`, `binding_down`, `notify`, `pad_*`, `disc_path`, `read_sector`, `read_sectors`, `prepared_dir` | yes | yes |
 | `game_id`, `gameplay_live`, `player_pose`, `level_id` | yes | yes |
 | `game_disc_path`, `game_installed` | yes | yes |
 | `shader_register`, `postfx_*` | yes | yes |
@@ -532,7 +532,8 @@ The api's own services. A function table one mod offers others is a
 | Re-target texture-pack fog | `texpack_fog_shift` | No |
 | Persistent files | `data_dir` | No |
 | Find the booted disc image | `disc_path` (the path the engine opened, in any layout) | No |
-| Read a sector of a game's disc | `read_sector` (2352 raw bytes by LBA; the booted disc through the engine's disc cache, another game's from its library image) | No |
+| Read a sector of a game's disc | `read_sector` (2352 raw bytes by LBA; the booted disc through the engine's disc cache, another game's from its library image); `read_sectors` for several in a row | No |
+| Turn data of a disc into files of the mod | the [prepare step](prepare.md), then `prepared_dir` | No |
 | Find another game's disc image | `game_disc_path` | No |
 | Ask whether a game is installed | `game_installed` | No |
 | Read or change a host setting, pause, step, take a screenshot | [host controls](host-controls.md) | No; a gameplay-class row changes gameplay at the next tick |

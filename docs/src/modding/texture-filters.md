@@ -62,11 +62,12 @@ squares and changes once.
 
 If **SOFT GROUND** is not in the row, the manifest has a mistake, and the
 [log](testing-and-iteration.md) names it in one line. After a change, start
-the game again. What the row says about a mod that is chosen:
+the game again. What the row says about a mod that is chosen, and the dev
+overlay under the mod's name in its list:
 
 | the row | what it means |
 |---|---|
-| **COMPILING** | the driver is at work; the picture before stands meanwhile |
+| **COMPILING** | your filter is being compiled; the picture before stands meanwhile. A filter that is compiled already changes the picture without this word |
 | **SHADER ERROR** | a filter of the mod did not compile, or the graphics driver refused it. One that fails takes the whole choice down, and everything shows hard squares. The message stands in the log, and for a mistake in your file also in `mods/soft-ground/.build/shaders/` |
 | **NOT ENOUGH MEMORY** | the same, for want of memory; choosing again tries again |
 | **STOPPED THE GAME** | the game ended before the filter had been drawn 120 times and for 60 ticks of the game, about two seconds, so it is not drawn at the next start. The button that the row names tries it again |
@@ -336,10 +337,19 @@ games. 60 pictures a second leave 16.7 ms.
 With the power profile at balanced, the dearest of the four takes 20.1 ms,
 still over.
 
-The small example filters on the same machine at balanced, in the first
-minutes, at one of the dear places in Spyro 1: `sharp-bilinear` 11.3 ms,
-`n64-three-point` 10.7, the built-in bilinear 8.8, nearest 7.1. The graphics
-chip ran at a third of its highest clock there.
+A filter with `sees = "nothing"` costs far less: the engine draws with its own
+bilinear and takes only the weights from you. The same machine at balanced, in
+the first minutes, at a dear place in Spyro 1 and at the start of a level in
+Spyro 3, the graphics chip at a third of its highest clock:
+
+| filter | Spyro 1 | Spyro 3 |
+|---|---|---|
+| built-in bilinear | 9.1 ms | 8.0 ms |
+| `filter-example`, the same picture | 9.5 ms | 8.3 ms |
+| `n64-three-point` | 9.5 ms | 8.3 ms |
+| `sharp-bilinear` | 9.9 ms | 8.8 ms |
+
+That holds with `sum = "plain"`, and where no mod's material covers the surface.
 
 On a character a material counts less, since it covers less of the picture.
 One of the heaviest skins there is, at balanced: about 10 ms in play with

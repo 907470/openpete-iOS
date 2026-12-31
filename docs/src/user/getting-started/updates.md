@@ -1,8 +1,8 @@
 # Updates
 
-The launcher's game page shows an update chip at its top-right corner. The
-chip tells you when a newer OpenPete release is out; OpenPete never
-downloads or installs anything itself.
+The launcher's game page shows an update chip at its top right, beside the X
+that quits. The chip tells you when a newer OpenPete release is out; OpenPete
+never downloads or installs anything itself.
 
 ## What the chip shows
 

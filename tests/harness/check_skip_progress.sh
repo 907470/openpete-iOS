@@ -33,13 +33,14 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 BUILD="build/linux-release"; FILTER=""
+pg_only "--game: --game= --build-dir= --filter=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD="${a#--build-dir=}";;
         --filter=*)    FILTER="${a#--filter=}";;
     esac
 done
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 PG_BUILD_DIR="$BUILD" pg_resolve "$GAME" || exit 64
 MANIFEST="$(pg_corpus_manifest "$GAME" skip-progress.manifest)"
 pg_manifest "$MANIFEST" pipe

@@ -101,6 +101,7 @@
 #include "glint.h"
 #include "feature_registry.h"
 #include "renderer/native_gte.h"
+#include "openpete_psx.h"
 #include "renderer/render_paths.h"
 #include "renderer/hook_bracket.h"
 #include "renderer/env_knob.h"
@@ -422,14 +423,15 @@ static float glint_model_radius(CPUState* cpu, uint32_t m) {
     const uint32_t cls = cpu->read_half(m + game_layout.moby.class_off);
     const uint32_t model = cpu->read_word(game_layout.moby.model_table + cls * 4u);
     const uint32_t anim = cpu->read_byte(m + game_layout.moby.anim_state_off);
-    if (model == 0u || (model & 0x7FFFFFFFu) >= 0x00800000u) return 0.0f;
+    /* A simple model's row lacks the KSEG0 bit. */
+    if (model == 0u || !openpete_psx_readable(model | OPENPETE_PSX_KSEG0_BASE, 4u)) return 0.0f;
     if (moby_game.model_is_animated(cpu, model)) {
         const uint32_t hdr = cpu->read_word(model + game_layout.moby.model_anims_off + anim * 4u);
-        if (hdr < 0x80000000u || hdr >= 0x80800000u) return 0.0f;
+        if (!openpete_psx_readable(hdr, 4u)) return 0.0f;
         return (float)((uint32_t)cpu->read_byte(hdr + game_layout.moby.anim_radius) << 6);
     }
     const uint32_t hdr = cpu->read_word(model + anim * 4u + 0x14u);
-    if (hdr < 0x80000000u || hdr >= 0x80800000u) return 0.0f;
+    if (!openpete_psx_readable(hdr, 4u)) return 0.0f;
     return glint_simple_radius(cpu, hdr);
 }
 
@@ -440,7 +442,7 @@ static float glint_model_radius(CPUState* cpu, uint32_t m) {
 static void glint_owner_add(CPUState* cpu, const uint32_t* set, int n) {
     for (int i = 0; i < n && s_own_n < GLINT_OWN_MAX; i++) {
         const uint32_t m = set[i];
-        if (m < 0x80000000u || m >= 0x80800000u) continue;
+        if (!openpete_psx_readable(m, game_layout.moby.array_stride)) continue;
         const float rad = glint_model_radius(cpu, m);
         if (rad <= 0.0f) continue;
         glint_owner* o = &s_own[s_own_n++];

@@ -42,8 +42,8 @@ while (( $# )); do
     --out=*) OUT="${1#--out=}"; shift;;
     --filter) FILTER="$2"; shift 2;;
     --filter=*) FILTER="${1#--filter=}"; shift;;
-    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 64;;
-    *) echo "check_fcache_rewrite: unknown argument '$1'" >&2; exit 64;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 2;;
+    *) echo "check_fcache_rewrite: unknown argument '$1'" >&2; exit 2;;
   esac
 done
 mkdir -p "$OUT"

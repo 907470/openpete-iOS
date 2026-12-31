@@ -47,6 +47,7 @@ for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD_DIR="${a#--build-dir=}";;
         --ref-bin=*) REF_BIN="${a#--ref-bin=}";;
+        *) echo "config-env-store: unknown argument $a" >&2; exit 2;;
     esac
 done
 BIN="$BUILD_DIR/openpete"

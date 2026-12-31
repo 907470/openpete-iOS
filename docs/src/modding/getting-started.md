@@ -44,7 +44,7 @@ it. The [Examples](reference/examples.md) page lists them first.
 | `src/*.c` | C sources, compiled on load against `<exe>/sdk/games/<game>/` and `<exe>/sdk/`. |
 | `shaders/*.vert`, `*.frag` | GLSL, compiled on load. See [Shaders](shaders.md). |
 | `assets/` | Replacement files: `textures/`, `music/`, `sfx/`, `wad/`, `levels/`. A mod for several games may ship `assets/<game>/` (for example `assets/spyro-2/`); the engine uses it in place of `assets/` on that game. See [Textures](textures.md), [Music](music.md), [Sounds](sounds.md), [Custom levels](levels.md). |
-| `data/` | Per-mod directory for files the mod writes, created on first `api->data_dir()` call. It persists across runs, and for a zip mod across a new version of the zip. |
+| `data/` | Per-mod directory for files the mod writes while it runs, created on first `api->data_dir()` call. It persists across runs, and for a zip mod across a new version of the zip. |
 | `.build/` | The engine's compile cache, one `.build/<game>/` per game. Not part of a release. |
 
 An `<id>.zip` with `mod.toml` at the archive root, or inside a single
@@ -61,6 +61,12 @@ A zip mod's directory is `mods/.unpacked/<id>/`, so its `data/`
 (`api->data_dir()`) and the `config.toml` the Mods tab writes live there. Both
 outlast a fresh unpack and a new version of the zip: `data/` moves into the new
 tree, and so does a `config.toml` the player changed.
+
+Files that a mod makes from the player's disc stand in no mod folder: the
+[prepare step](prepare.md) writes them, and openpete keeps them in `cache/prepared/`.
+A fresh unpack and a new version of the zip leave them as they are, and they
+are made again only when [an input of the step](prepare.md#when-the-files-are-made-again)
+changed.
 
 ## A declarative mod
 
@@ -140,6 +146,9 @@ error to `mods/hello/.build/<game>/compile.log`; the game still starts.
 Sources that failed are not compiled again until they, a file they include, the
 SDK or the compiler change, or until `--compile-mods` runs. A
 non-zero return from the entry point disables the mod.
+
+A mod that needs data from a game disc makes it in a
+[prepare step](prepare.md), which runs before the entry point.
 
 `api = N` is the minimum engine API version the mod needs. The loader
 refuses a mod whose pin exceeds the engine's version before compiling it.

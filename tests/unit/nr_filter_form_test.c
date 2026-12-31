@@ -1,6 +1,7 @@
-/* nr_filter_form_test - nr_form_answered of nr_filter_form.c alone: from when
- * on the presents of a material and a mod's filter count, by how the graphics
- * driver stands with each profile of the material. */
+/* nr_filter_form_test - nr_filter_form.c alone. nr_form_answered: from when on
+ * the presents of a material and a mod's filter count, by how the graphics
+ * driver stands with each profile of the material. nr_forms_note: whose modules
+ * are kept. */
 #include "nr_filter.h"
 #include "nr_filter_form.h"
 #include "../../core/mods/mod_filter_stages.h"
@@ -49,6 +50,24 @@ uint64_t rhi_stage_of_spv(const char *name) { (void)name; return 0; }
 int rhi_compile_pool_submit_task(rhi_device *dev, rhi_pool_task_fn fn, void *tag) { (void)dev; (void)fn; (void)tag; return 0; }
 void rhi_compile_pool_wait(rhi_device *dev, void (*pump)(void *ctx), void *ctx) { (void)dev; (void)pump; (void)ctx; }
 
+/** @brief The filters drawn last are kept, the latest first and each once; one more than the list holds drives out the oldest.
+ * @return The number of failures. */
+static int kept(void)
+{
+    static openpete_filter_t f[NR_FORMS_KEPT + 1];
+    const openpete_filter_t *last[NR_FORMS_KEPT] = { NULL };
+    int bad = 0;
+    nr_forms_note(last, &(nr_filter_plan){ .of = { &f[0], NULL, &f[1] } });
+    nr_forms_note(last, &(nr_filter_plan){ .of = { &f[2] } });
+    nr_forms_note(last, &(nr_filter_plan){ 0 });
+    nr_forms_note(last, &(nr_filter_plan){ .of = { &f[0] } });
+    if (last[0] != &f[0] || last[1] != &f[2] || last[2] != &f[1] || last[3]) { printf("FAIL: three filters, the first of them again\n"); bad++; }
+    for (int i = 0; i <= NR_FORMS_KEPT; i++) nr_forms_note(last, &(nr_filter_plan){ .of = { &f[i] } });
+    for (int i = 0; i < NR_FORMS_KEPT; i++)
+        if (last[i] != &f[NR_FORMS_KEPT - i]) { printf("FAIL: place %d of a full list\n", i); bad++; }
+    return bad;
+}
+
 /** @brief Run the cases.
  * @return 0 when every one holds, else 1. */
 int main(void)
@@ -65,7 +84,7 @@ int main(void)
         { "a pipeline whose module did not compile, and no other", RHI_TWIN_NONE, RHI_TWIN_REFUSED, RHI_TWIN_NONE, 1 << S, 0 },
         { "nothing said of any", RHI_TWIN_NONE, RHI_TWIN_NONE, RHI_TWIN_NONE, 1 << S | 1 << P | 1 << G, 0 },
     };
-    int bad = 0;
+    int bad = kept() != 0;
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
         s_state[S] = k[i].stock;
         s_state[P] = k[i].portal;

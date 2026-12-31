@@ -510,6 +510,18 @@ def reach(path: str, vbls: int) -> int:
         return sum(1 for rec in read_records(fp, hdr) if rec.pad2 <= vbls)
 
 
+def vblank(path: str, record: int) -> int:
+    """Return the reference's VBLANK count at record RECORD of the trace at PATH."""
+    with open(path, "rb") as fp:
+        hdr = read_header(fp)
+        if not hdr.flags & 0x10:
+            raise ValueError(f"{path}: the records carry no VBLANK count")
+        for n, rec in enumerate(read_records(fp, hdr)):
+            if n == record:
+                return rec.pad2
+    raise ValueError(f"{path}: there is no record {record}")
+
+
 def main_cli(argv: Optional[list] = None) -> int:
     import argparse
     p = argparse.ArgumentParser(description="psxtrace inspector")
@@ -527,6 +539,9 @@ def main_cli(argv: Optional[list] = None) -> int:
     p_reach = sub.add_parser("reach", help="records the reference had made at a VBLANK count")
     p_reach.add_argument("path")
     p_reach.add_argument("vbls", type=int)
+    p_vblank = sub.add_parser("vblank", help="the reference's VBLANK count at a record")
+    p_vblank.add_argument("path")
+    p_vblank.add_argument("record", type=int)
     p_cmp = sub.add_parser("compare", help="first differing record and region of two traces")
     p_cmp.add_argument("a")
     p_cmp.add_argument("b")
@@ -535,6 +550,9 @@ def main_cli(argv: Optional[list] = None) -> int:
     p_sc.add_argument("a", help="trace path of capture A (its sidecars are A.vsync, A.loads, ...)")
     p_sc.add_argument("b")
     args = p.parse_args(argv)
+    if args.cmd == "vblank":
+        print(vblank(args.path, args.record))
+        return 0
     if args.cmd == "reach":
         print(reach(args.path, args.vbls))
         return 0

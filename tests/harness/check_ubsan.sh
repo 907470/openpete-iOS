@@ -50,6 +50,7 @@ BUILD_DIR=build/linux-ubsan-clang
 OUT=""
 BUILD_ONLY=0
 prev=""
+pg_only "--build-dir= --out= --out: --build-only" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD_DIR="${a#*=}";;

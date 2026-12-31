@@ -3,7 +3,7 @@
  *
  * Usage: spu_envelope_test <vectors> [--prefix P]. The
  * vectors are tests/unit/data/spu-envelope/reference.env (format in its
- * header; tools/spu_envelope_measure.py regenerates it). Each case runs on
+ * header). Each case runs on
  * one envelope and two sweeps (voice 0 left volume, main left volume),
  * driven as PsyX_SPUEnvelope.h states the SPU drives them: the stores
  * between boundary K and K+1 are delivered in order (ADSR words and volume

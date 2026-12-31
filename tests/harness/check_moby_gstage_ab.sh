@@ -63,6 +63,7 @@ source scripts/lib/game.sh
 BUILD_DIR=build/linux-release
 OUT="" FILTER="" LODS="original extended" LEGS_SPEC="canon 0.5" ROWS=8640 MAN="" NEGCTL=0
 prev=""
+pg_only "--game: --game= --build-dir= --out= --out: --filter= --filter: --lods= --lods: --legs= --legs: --rows= --manifest= --negctl" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD_DIR="${a#*=}";;
@@ -80,7 +81,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 PG_BUILD_DIR="$BUILD_DIR"
 pg_resolve "$GAME" || exit 64
 pg_cap_settings

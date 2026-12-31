@@ -522,13 +522,14 @@ fi
 
 # ── S3. per-game header edit: rebuild during hot reload ──────────────────
 say "header edit: games/$PG_GAME/ header change hot-reloads a running mod"
-# pg_capture writes the log as the run goes, so the edit waits for the load.
+# pg_capture writes the log as the run goes, so the edit waits for the load, as
+# long as the run lasts: its start may wait for a timing window.
 ( PG_BIN="$BOOT_BIN"; PG_CAPTURE_ENV=(OPENPETE_MOD_HOT_RELOAD=1)
   PG_CAPTURE_TIMEOUT=300
   pg_capture "$WORK/sdk-hot.log" "" -- --frame-limit $((4000 + KEY0)) \
       --mods-dir "$WORK/sdkprobe" ) &
 hotpid=$!
-for _ in $(seq 1 1200); do
+while kill -0 "$hotpid" 2>/dev/null; do
     grep -q "loaded sdk-probe" "$WORK/sdk-hot.log" 2>/dev/null && break
     sleep 0.1
 done
@@ -552,7 +553,7 @@ dep_put "$DEP_MOD/src/own.h" OWN 7
   pg_capture "$WORK/deps-hot.log" "" -- --frame-limit $((4000 + KEY0)) \
       --mods-dir "$WORK/deps" ) &
 hotpid=$!
-for _ in $(seq 1 1200); do
+while kill -0 "$hotpid" 2>/dev/null; do
     grep -q "loaded deps-probe" "$WORK/deps-hot.log" 2>/dev/null && break
     sleep 0.1
 done

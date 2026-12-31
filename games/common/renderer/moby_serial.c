@@ -17,6 +17,7 @@
 #include "openpete_env_rows.h"
 #include "renderer/alloc_serial.h"
 #include "game_layout.h"
+#include "openpete_psx.h"
 #include "openpete_recomp_module.h"
 
 #include <stdatomic.h>
@@ -80,11 +81,11 @@ uint32_t moby_slot_serial(uint32_t moby) {
 /** @brief The moby array's base as the capture walk reads it (game_layout.moby.array_head, direct or through its pointer).
  *
  * @param cpu Reads the head pointer.
- * @return The base, or 0 when it is not a KSEG0 RAM address. */
+ * @return The base, or 0 when it names no readable moby. */
 static uint32_t moby_array_base(CPUState* cpu) {
     const uint32_t head = game_layout.moby.array_head;
     const uint32_t base = game_layout.moby.array_direct ? head : cpu->read_word(head);
-    return (base >= 0x80000000u && base < 0x80800000u) ? base : 0u;
+    return openpete_psx_readable(base, game_layout.moby.array_stride) ? base : 0u;
 }
 
 /** @brief Record a continued allocation that moved from slot `from` to slot `to` for the next capture, extending a pending move that ended at `from`.

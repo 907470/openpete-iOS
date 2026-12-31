@@ -83,6 +83,7 @@ if __name__ == "__main__":
     try:
         g.lib.libclang()
     except g.lib.Refusal as e:
-        print("SKIP: %s" % e)
-        sys.exit(64)
+        if not sys.argv[1:]:  # unittest refuses an option it does not know
+            print("SKIP: %s" % e)
+            sys.exit(64)
     unittest.main()

@@ -1,0 +1,23 @@
+# mat-fx-shadow - moby-shadow fixture (tests/harness/check_material_solid.sh).
+#
+# One row on the shadow channel: base times params.r. 1 gives the engine's own
+# shadow, 0 none. The vertex stage is written out from the vertex inputs and
+# hands on what the engine's does, the slot key among it, which asks for the
+# smooth circle under --shadow-quality high. The harness rewrites params,
+# drops the vert line or changes the key per leg. Never enable it to play.
+
+[mod]
+id      = "mat-fx-shadow"
+name    = "Material Fixture: Shadow"
+version = "0.1.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 13
+state    = "none"
+runahead = "pure"
+sim_mutative = false
+
+[[material]]
+vert    = "shaders/own.vert"
+frag    = "shaders/scale.frag"
+channel = "shadow"
+params  = [1.0, 0.0, 0.0, 0.0]

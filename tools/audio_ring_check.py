@@ -71,6 +71,7 @@ usage: audio_ring_check.py --head-log LOG [--dump DUMP.raw --writes DIR]
 """
 import argparse, os, re, sys
 import numpy as np
+import oracle_rows
 
 SR = 44100
 FILTERS = [(0, 0), (60, 0), (115, -52), (98, -55), (122, -60)]
@@ -202,7 +203,7 @@ def correlate(mono, exp, pos, margin=2048):
 
 
 class Ref:
-    """A reference capture (scripts/capture_reference_trace.sh with
+    """A reference capture (scripts/capture_golden.sh by a recipe with
     the spuwrite .spuq kind, the watched stream word and --spu-dump)."""
 
     def __init__(self, trace):
@@ -554,6 +555,8 @@ def main():
           f"overwrite_ms={tot['over_s']:.1f} overwrite_max_ms={tot['over_max']:.1f} stale={tot['stale_n']} "
           f"stale_ms={tot['stale_s']:.1f} slip_steps={tot['slip_steps']} no_al={tot['no_al']} "
           f"walk_mismatch={tot['walk_bad']} bodies={tot['body_n']} body_min_corr={mc} verdict={verdict}")
+    if os.environ.get("ORACLE_RUN"):   # one row of a run that tools/oracle_rows.py closes
+        oracle_rows.tell(os.environ["ORACLE_RUN"], os.environ["ORACLE_ROW"], "ring", "FAIL" if fails else "PASS", "; ".join(fails))
     sys.exit(0 if not fails else 2)
 
 

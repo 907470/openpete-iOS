@@ -59,6 +59,7 @@ source scripts/lib/corpus_jobs_default.sh
 ROUNDS=3
 BUILD_ARG=""
 prev=""
+pg_only "--game: --game= --build-dir= --rounds= --rounds:" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD_ARG="$a"; PG_BUILD_DIR="${a#--build-dir=}";;
@@ -70,7 +71,7 @@ done
 [[ "$ROUNDS" =~ ^[0-9]+$ && "$ROUNDS" -ge 1 ]] ||
     { echo "contention: FAIL (--rounds must be a positive integer, got '$ROUNDS')"; exit 1; }
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 # The golden reads both corpus manifests; loading them here fails a missing one
 # before any round starts and reports the rows every round runs.

@@ -201,11 +201,10 @@ post-command register of interval REC's first command in the fold only,
 the negative control, which must report `first_mismatch=REC`;
 `OPENPETE_GTE_HASH_DUMP=LO-HI:PATH` writes full rows for those records.
 
-Reading a `gtedump-diff`: capture the reference's rows with
-`scripts/capture_reference_trace.sh --out <scratch> --frames <REC+2>
---gte-dump REC-REC`, openpete's with `OPENPETE_GTE_HASH_DUMP=REC-REC:PATH`
-on the gate's run line, then run `python3 -m tools.psxtrace_format
-gtedump-diff REF OP`. Both files hold 532-byte rows `{rec, pc, instr,
+Reading a `gtedump-diff`: write the rows of two builds of openpete with
+`OPENPETE_GTE_HASH_DUMP=REC-REC:PATH` on the gate's run line, then run
+`python3 -m tools.psxtrace_format gtedump-diff A B`. The recorder of the reference
+writes no such file. Both files hold 532-byte rows `{rec, pc, instr,
 written lo, written hi, pre[64], post[64]}` in read view. The tool
 prints the first command whose instruction, pre or post view differs,
 then each differing register by name. A difference in `pc` or `instr`

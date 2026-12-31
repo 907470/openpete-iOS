@@ -221,7 +221,7 @@ for a in "$@"; do
     esac
 done
 [[ -z "${OPENPETE_BIN:-}" || -z "${PG_BUILD_DIR:-}" ]] || die "OPENPETE_BIN and --build-dir both name the build under test"
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 MANIFEST="$(pg_corpus_manifest "$GAME" live-present-ab.manifest)"

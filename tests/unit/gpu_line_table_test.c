@@ -1,8 +1,7 @@
 /* tests/unit/gpu_line_table_test.c - psx_gpu_line_pixels against the measured
  * table of the pixels the PSX GPU draws for a line.
  *
- * The table (data/gpu-line/line.pixels, written by
- * tools/gpu_blackbox/measure_lines.py) holds, for every end offset (dx, dy)
+ * The table (data/gpu-line/line.pixels) holds, for every end offset (dx, dy)
  * in [-64, 64]^2 of a line from (100, 100), the drawn pixels as a start
  * pixel followed by k = max(|dx|, |dy|) steps: each step moves one pixel
  * along the major axis (x when |dx| >= |dy|) toward the end, and also one

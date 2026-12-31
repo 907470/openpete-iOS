@@ -231,6 +231,7 @@
 "knob:window" = "graphics/display.md#window"
 "knob:wireframe" = "playing/dev-overlay.md#sections"
 "menu:menu.advanced" = "playing/settings-menu.md#advanced"
+"menu:menu.modfiles" = "playing/settings-menu.md#mod-files"
 "menu:menu.quit" = "playing/settings-menu.md#exit-game"
 
 [game.spyro-1]

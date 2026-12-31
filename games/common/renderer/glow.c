@@ -77,6 +77,7 @@
 #include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "feature_registry.h"
 #include "renderer/native_gte.h"
+#include "openpete_psx.h"
 #include "renderer/render_paths.h"
 #include "renderer/hook_bracket.h"
 #include "renderer/env_knob.h"
@@ -537,7 +538,7 @@ static unsigned long s_own_linked, s_own_nearest;
  * @param o The lookup, updated. */
 static void glow_owner_visit(CPUState* cpu, uint32_t m, const glow_src* r, glow_owner* o) {
     const uint32_t tag = cpu->read_word(m);
-    if (tag >= 0x80000000u && tag < 0x80800000u)
+    if (openpete_psx_readable(tag, GLOW_OWNER_SCAN))
         for (uint32_t off = 0; off < GLOW_OWNER_SCAN && (o->link_off < 0 || (int)off < o->link_off); off += 4u)
             if (cpu->read_word(tag + off) == r->addr) { o->owner = m; o->link_off = (int)off; break; }
     if (cpu->read_byte(m + game_layout.moby.state_off) & 0x80u) return;   /* dormant */
@@ -558,7 +559,7 @@ static void glow_owner_find(CPUState* cpu, const glow_src* r, glow_owner* o) {
     o->link_off = -1;
     const uint32_t head = game_layout.moby.array_head;
     const uint32_t arr = game_layout.moby.array_direct ? head : cpu->read_word(head);
-    if (arr < 0x80000000u || arr >= 0x80800000u) return;
+    if (!openpete_psx_readable(arr, game_layout.moby.array_stride)) return;
     for (uint32_t i = 0; i < 1024u; i++) {
         const uint32_t m = arr + i * game_layout.moby.array_stride;
         if (cpu->read_byte(m + game_layout.moby.state_off) == game_layout.moby.state_term) break;
@@ -986,13 +987,6 @@ static int glow_native_draws(CPUState* cpu, uint32_t m) {
     return moby_rec_holds_moby(cpu, m);
 }
 
-/** @brief Whether a word is a main-RAM pointer.
- * @param a The word.
- * @return 1 when it lies in KSEG0 main RAM, else 0. */
-static int glow_ram_ptr(uint32_t a) {
-    return a >= 0x80000000u && a < 0x80200000u;
-}
-
 /* ---- the model-vertex glow position --------------------------------------
  *
  * Some classes place their glow record on vertices of their own animated
@@ -1051,7 +1045,7 @@ static int glow_part_pos(CPUState* cpu, const uint8_t* mb, const game_glow_synth
     memcpy(&cls, mb + game_layout.moby.class_off, 2);
     const uint32_t model = cpu->read_word(game_layout.moby.model_table + (uint32_t)cls * 4u);
     moby_keyframe_pair_t kp;
-    if (!glow_ram_ptr(model) || !moby_keyframe_pair(cpu, model, mb + game_layout.moby.anim_state_off, &kp))
+    if (!openpete_psx_readable(model, 4u) || !moby_keyframe_pair(cpu, model, mb + game_layout.moby.anim_state_off, &kp))
         return 0;
     const double scale = (double)(1u << (cpu->read_byte(kp.header + game_layout.moby.anim_shift_off) & 31u));
     const double t = (double)kp.blend * 16.0 / 4096.0;
@@ -1115,9 +1109,9 @@ static int glow_part_live(CPUState* cpu, uint32_t m, const game_glow_synth_t* k,
 static void glow_synth_moby(CPUState* cpu, const ngte_view* v, uint32_t m, const game_glow_synth_t* k,
                             const glow_capture_ctx* c) {
     const uint32_t tag = cpu->read_word(m);
-    if (!glow_ram_ptr(tag) || cpu->read_word(tag + k->rec_off) != 0u) return;
+    if (!openpete_psx_readable(tag + k->rec_off, 4u) || cpu->read_word(tag + k->rec_off) != 0u) return;
     const uint32_t child = k->child_cls ? cpu->read_word(tag + k->child_off) : m;
-    if (!glow_ram_ptr(child)) return;
+    if (!openpete_psx_readable(child, game_layout.moby.array_stride)) return;
     if (k->child_cls && cpu->read_half(child + game_layout.moby.class_off) != k->child_cls) return;
     if (!glow_native_draws(cpu, child)) return;
     glow_src r;
@@ -1149,7 +1143,7 @@ static void glow_synth_set(CPUState* cpu, const ngte_view* v, const glow_capture
     if (!GW.synth_n || !openpete_no_lod || !glow_synth_enabled()) return;
     const uint32_t head = game_layout.moby.array_head;
     const uint32_t arr = game_layout.moby.array_direct ? head : cpu->read_word(head);
-    if (!glow_ram_ptr(arr)) return;
+    if (!openpete_psx_readable(arr, game_layout.moby.array_stride)) return;
     s_simple_n = moby_native_simple_mobys(s_simple, GLOW_SIMPLE_MAX);
     for (uint32_t i = 0; i < 1024u; i++) {
         const uint32_t m = arr + i * game_layout.moby.array_stride;
@@ -1273,11 +1267,11 @@ static void glow_cmp_moby(CPUState* cpu, const ngte_view* v, uint32_t m, uint32_
     const uint8_t drawn = cpu->read_byte(m + game_layout.moby.drawn_off);
     const int pdrawn = glow_cmp_swap_drawn(m, drawn);
     double nat[3];
-    if (!glow_ram_ptr(tag) || !glow_part_live(cpu, m, k, nat)) return;
+    if (!openpete_psx_readable(tag + k->rec_off, 4u) || !glow_part_live(cpu, m, k, nat)) return;
     const double cd = sqrt((nat[0] - v->cam[0]) * (nat[0] - v->cam[0]) + (nat[1] - v->cam[1]) * (nat[1] - v->cam[1]) +
                            (nat[2] - v->cam[2]) * (nat[2] - v->cam[2]));
     const uint32_t rec = cpu->read_word(tag + k->rec_off);
-    if (!glow_ram_ptr(rec) || (cpu->read_word(rec + GW.packed_off) & GLOW_SHAPE_MASK) == 0u) {
+    if (!openpete_psx_readable(rec + GW.packed_off, 4u) || (cpu->read_word(rec + GW.packed_off) & GLOW_SHAPE_MASK) == 0u) {
         if (glow_cmp_level() >= 3)
             fprintf(stderr, "[glow-part f=%u] moby=%08X cls=%03X drawn=%u native=%d no_record"
                             " live=(%.0f,%.0f,%.0f) cam_dist=%.0f\n",
@@ -1306,7 +1300,7 @@ static void glow_cmp_set(CPUState* cpu, const ngte_view* v) {
     if (!armed) { armed = 1; atexit(glow_cmp_report); }
     const uint32_t head = game_layout.moby.array_head;
     const uint32_t arr = game_layout.moby.array_direct ? head : cpu->read_word(head);
-    if (!glow_ram_ptr(arr)) return;
+    if (!openpete_psx_readable(arr, game_layout.moby.array_stride)) return;
     for (uint32_t i = 0; i < 1024u; i++) {
         const uint32_t m = arr + i * game_layout.moby.array_stride;
         const uint8_t st = cpu->read_byte(m + game_layout.moby.state_off);

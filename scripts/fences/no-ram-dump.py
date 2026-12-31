@@ -7,9 +7,9 @@ still caught:
 
   - a .psxtrace whose header flags carry FLAG_HAS_RAM (per-record 2 MB
     payloads; tools/psxtrace_format.py);
-  - a raw 2 MB RAM image (`--ram-dump-output`, `-dump-ram-at-anchor`,
-    `check_ram_diff.sh --keep`, the PCSX-Redux `.seed.ram` sibling; the
-    `.seed.cpu` register block is banned with it);
+  - a raw 2 MB RAM image (`--ram-dump-output`, a reference emulator's
+    dump, the PCSX-Redux `.seed.ram` sibling; the `.seed.cpu` register
+    block is banned with it);
   - a PS-X EXE.
 
 A file is BANNED when any rule holds:

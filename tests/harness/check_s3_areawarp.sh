@@ -42,6 +42,7 @@ source scripts/lib/game.sh
 export OPENPETE_VIBRATION=0
 
 BUILD="build/linux-release"; FILTER=""; ALL=0
+pg_only "--build-dir= --filter= --all" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD="${a#--build-dir=}";;

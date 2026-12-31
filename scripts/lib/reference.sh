@@ -1,28 +1,13 @@
-# scripts/lib/reference.sh - sourced: which emulator a golden's recipe names,
-# and the address lists its recorder reads.
+# scripts/lib/reference.sh - sourced: the emulator a golden's recipe names, and the
+# address lists its recorder reads.
 #
-# op_reference NAME looks NAME up in tests/harness/references.tsv and sets
-# REF_ID (the id its goldens carry) and REF_CAPTURE (yes or never). It returns
-# 1 with a message on stderr for a name the table does not hold.
+# op_reference NAME sets REF_ID, the id the goldens of the reference NAME carry: for
+# `ares`, the one this checkout builds, what tools/reference/reference_id.sh computes
+# from it. It returns 1 with a message on stderr for any other name.
 op_reference() {
-    local name id capture rest
-    REF_ID="" REF_CAPTURE=""
-    while IFS=$'\t' read -r name id capture rest; do
-        [[ "$name" == "$1" ]] || continue
-        case "$id" in
-            tree) id="$(tools/reference/reference_id.sh)" ;;
-            head) id="$(tr -d ' \n' < tests/harness/reference-head.txt)" ;;
-            *) id="" ;;
-        esac
-        if [[ ! "$id" =~ ^[0-9a-f]{40}$ || ( "$capture" != yes && "$capture" != never ) || -n "$rest" ]]; then
-            echo "[reference] tests/harness/references.tsv: malformed row for '$1'" >&2
-            return 1
-        fi
-        REF_ID="$id" REF_CAPTURE="$capture"
-        return 0
-    done < tests/harness/references.tsv
-    echo "[reference] tests/harness/references.tsv names no reference '$1'" >&2
-    return 1
+    REF_ID=""
+    [[ "$1" == ares ]] || { echo "[reference] this checkout builds no reference '$1'" >&2; return 1; }
+    REF_ID="$(tools/reference/reference_id.sh)" && [[ "$REF_ID" =~ ^[0-9a-f]{40}$ ]]
 }
 
 # op_reference_lists GAME DIR CAPTURE_ARG... writes the address lists a

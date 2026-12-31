@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # tests/harness/check_psx_oracle.sh - run openpete --psxtrace-verify against a
-# The reference emulator (real SCPH1001 BIOS) baseline trace. The trace's per-tick
+# trace of the reference emulator (SCPH-1001 BIOS). The trace's per-tick
 # oracle hashes (one per gameplay-state region) are value-equality
 # compared against openpete's live hashes; first mismatch = first leak.
 #
@@ -27,32 +27,30 @@
 # not committed: when it is missing the script exits 64 and names the command
 # that captures it (scripts/capture_golden.sh, about 20 min for 20k records), or
 # 2 when another recorder's set lies where this checkout's belongs.
-# A recipe names the emulator its golden comes from (REFERENCE, a row of
-# tests/harness/references.tsv; without one, `earlier`): the golden and every
-# sidecar must carry that reference's id, a reference the table marks `never`
-# is not captured again, and a golden scripts/capture_golden.sh made must
-# match its manifest (tools/reference/golden_manifest.py). REFERENCE_CLOCK=1
+# A recipe names the emulator its golden comes from (REFERENCE=ares, the one this
+# checkout builds): the golden and every sidecar must carry its id, and the golden
+# must match the manifest scripts/capture_golden.sh wrote beside it
+# (tools/reference/golden_manifest.py). REFERENCE_CLOCK=1
 # in a recipe makes its row the clock row (OPENPETE_ORACLE_CLOCK below), and
 # LOAD_WINDOWS=1 beside it lets a region differ inside the golden's load windows.
 # --recipe PATH sources another recipe of the game in place of its
-# oracle.conf (games/spyro-3/oracle-card.conf: the card-present golden),
+# oracle.conf (games/spyro-3/oracle-card.conf: with a card),
 # and the capture it names uses the same recipe. A recipe that sets
 # CARD1_FIXTURE (the slot 1 card image its capture exported) runs openpete
 # with a scratch copy of that image as --card1, so the fixture itself is
 # never written; a missing fixture beside a present golden exits 64, unless
-# the recipe defines `card1_fixture_make DST`, which writes it first. A
-# recipe that also sets CARD1_END (the slot 1 card the capture exported
-# after its last record) fails the run unless the card openpete left is
-# byte-identical to it; OPENPETE_ORACLE_CARD_OUT=PATH keeps openpete's card.
+# the recipe defines `card1_fixture_make DST`, which writes it first. Such a
+# recipe also sets CARD1_END, the slot 1 card the capture exported after its
+# last record: without it the row fails, and so it does unless the card openpete
+# left is byte-identical to it; OPENPETE_ORACLE_CARD_OUT=PATH keeps openpete's card.
 # A recipe whose reference imports CARD1_IMPORT, the card another recipe's
 # capture left (CARD1_SOURCE_RECIPE, e.g. games/spyro-3/oracle-card-save.conf),
 # needs that recipe's golden first when the card is missing.
 #
 # Anything after `--` is forwarded verbatim to the openpete binary, so the
 # same golden can be used to prove a feature with a game-side producer is
-# gameplay-neutral - run openpete WITH the feature flag against the STOCK
-# golden; a PASS means the flag perturbed no gameplay-state region vs real
-# hardware:
+# gameplay-neutral - run openpete WITH the feature flag against the same
+# golden; a PASS means the flag changed no gameplay-state region:
 #   tests/harness/check_psx_oracle.sh -- --no-lod
 #   tests/harness/check_psx_oracle.sh -- --renderer psycross
 #   tests/harness/check_psx_oracle.sh custom.bin -- --no-lod
@@ -78,8 +76,9 @@
 #  for the trace path.)
 #
 # Defaults (from games/SLUG/oracle.conf):
-#   trace-path: tests/golden/spyro-1/psxtrace-demo-20k.bin (20k-tick
-#               attract-demo soak - 4+ level loads + gameplay)
+#   trace-path: the recipe's GOLDEN, the 20,000 ticks of the attract demo (four
+#               level loads and more, and gameplay) as this checkout's recorder
+#               has them, tests/golden/SLUG/ares/<id>/psxtrace-demo-20k.bin
 #   binary:     build/linux-release/openpete
 #   disc:       env $OPENPETE_DISC or the recipe's
 #
@@ -125,8 +124,6 @@
 #   OPENPETE_ORACLE_REQUIRE=1 an absent golden, binary, disc or display fails
 #                         the row instead of skipping it
 #   OPENPETE_ORACLE_RESULT=PATH writes the verdict there as JSON
-#   OPENPETE_ORACLE_RECORDS (default 20000) - the record count the golden
-#                         must carry and the run must consume for a PASS
 #   PSXTRACE_KEEP_GOING=1   compare every record, don't stop at the first
 #                         difference no list holds
 #   OPENPETE_PSXTRACE_*, OPENPETE_GTE_* and the rest scripts/lib/oracle_inputs.sh
@@ -135,7 +132,7 @@
 #                         the verdict is then ALTERED (exit 5) at best. Any
 #                         other variable or forwarded flag is named after
 #                         `with:` in the verdict line
-#   OPENPETE_ORACLE_CLOCK=1 the clock row: sets OPENPETE_PSXTRACE_CLOCK_REPLAY=1,
+#   OPENPETE_ORACLE_CLOCK=1 the clock row, as REFERENCE_CLOCK=1 in a recipe: sets OPENPETE_PSXTRACE_CLOCK_REPLAY=1,
 #                         so openpete delivers the reference's in-work
 #                         VBLANKs (<trace>.vblpos) at their recorded function
 #                         entries and charges the SPU envelope to the
@@ -222,7 +219,12 @@ TRUNCATE=0
 _truncate_next=0
 TOLERATED=""
 _tolerated_next=0
+_given="" _twice=""
 for _a in "$@"; do
+    if (( ! _sep && ! _game_next && ! _recipe_next && ! _truncate_next && ! _tolerated_next )) && [[ "$_a" == --@(game|recipe|truncate|tolerated) ]]; then
+        [[ "$_given" != *"$_a "* ]] || _twice="$_a"
+        _given+="$_a "
+    fi
     if   (( _game_next ));      then GAME="$_a"; _game_next=0
     elif (( _recipe_next ));    then RECIPE="$_a"; _recipe_next=0
     elif (( _sep ));            then PASSTHRU+=("$_a")
@@ -265,6 +267,7 @@ fi
 for _a in "$@"; do
     [[ "$_a" != *[[:cntrl:]]* ]] || wrong "an argument holds a control character"
 done
+[[ -z "$_twice" ]] || wrong "$_twice is given twice"
 [[ "$TRUNCATE" =~ ^(0|[1-9][0-9]{0,8})$ && ( "$TRUNCATE" != 0 || " $* " != *" --truncate "* ) ]] && (( ! _truncate_next && ! _game_next && ! _recipe_next && ! _tolerated_next )) \
     || wrong "--truncate, --game, --recipe and --tolerated each need a value, --truncate a count of VBLs"
 op_oracle_flags "${PASSTHRU[@]}"
@@ -273,10 +276,12 @@ CONF="${RECIPE:-games/$GAME/oracle.conf}"
 [[ -f "$CONF" ]] || wrong "no recipe: $CONF"
 CAPTURE_RECIPE=()
 [[ -n "$RECIPE" ]] && CAPTURE_RECIPE=(--recipe "$RECIPE")
-GOLDEN=""; REPLAY=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; EXIT_LIMIT=120; REFERENCE=earlier; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
+GOLDEN=""; REPLAY=""; ENDS_THERE=""; VBL_OFFSET=""; MOVIE=""; FRAMES=""; DISC=""; RUN_ARGS=(); CAPTURE_ARGS=(); MODE_RT_CLEARED_MIN=""; READS_RT_CLEAR_MAX=""; CARD1_FIXTURE=""; CARD1_END=""; CARD1_IMPORT=""; CARD1_SOURCE_RECIPE=""; CONSTANT_REGIONS_REASON=""; EXIT_LIMIT=120; REFERENCE=""; REFERENCE_CLOCK=0; LOAD_WINDOWS=0
 declare -A CONSTANT_REGION_REASON=()
 # shellcheck disable=SC1090
 source "$CONF"
+[[ -z "$TRACE" || "$TRACE" == "$GOLDEN" || -z "$CARD1_FIXTURE$CARD1_IMPORT$CARD1_END" ]] \
+    || wrong "$TRACE is not the golden of $CONF, whose card the run would be judged by; name a recipe of its own"
 TRACE="${TRACE:-$GOLDEN}"
 # shellcheck source=scripts/lib/reference.sh
 source scripts/lib/reference.sh
@@ -296,12 +301,10 @@ archive_holds() {
 }
 # advice: what to do about a golden that is gone, not whole or of another id.
 # It names the folder a set belongs in, never the path the caller gave, and
-# neither a deletion nor a copy over a file: one recorded by a reference no
-# script can run is the only record of it.
+# neither a deletion nor a copy over a file: what lies there can be the only
+# record of another recorder.
 advice() {
-    if [[ "$REF_CAPTURE" != yes ]]; then
-        echo "restore its own files from a copy and delete none: reference '$REFERENCE' cannot be captured again"
-    elif archive_holds; then
+    if archive_holds; then
         echo "this recipe's set lies in $ARCHIVE. It belongs in $(realpath -m "$(dirname "$GOLDEN")"): move what is there into a folder of its own first, then copy the set; copy over no file and delete none"
     else
         echo "$ARCHIVE_SAYS: capture one into a new folder, scripts/capture_golden.sh --game $GAME --recipe $CONF --out NEW_FOLDER/$(basename "$GOLDEN"), and delete none"
@@ -342,9 +345,6 @@ fi
 if [[ ! -f "$TRACE" ]]; then
     if [[ "$TRACE" != "$GOLDEN" ]]; then
         wrong "trace not found: $TRACE"
-    fi
-    if [[ "$REF_CAPTURE" != yes ]]; then
-        absent "golden $TRACE missing, and its reference ('$REFERENCE') cannot be captured any more"
     fi
     _why="golden $TRACE missing; $(advice)"
     if [[ "$(basename "$(dirname "$TRACE")")" == "${REF_ID:0:8}" ]]; then
@@ -393,11 +393,7 @@ for _f in "$TRACE".*; do
     [[ -z "$_build" || "$_build" == "$REF_ID" ]] || _foreign+=("$_f ($_build)")
 done
 if (( ${#_foreign[@]} )); then
-    if [[ "$REF_CAPTURE" == yes && "$GOLDEN_BUILD" == "$(tr -d ' \n' < tests/harness/reference-head.txt)" ]]; then
-        echo "[psx-oracle] the path is wrong: $TRACE is a recording of the earlier reference, which nothing can capture again. Change none of its files; this recipe's golden is $GOLDEN" >&2
-    else
-        echo "[psx-oracle] $(advice)" >&2
-    fi
+    echo "[psx-oracle] $(advice)" >&2
     wrong "not captured by reference '$REFERENCE' $REF_ID: ${_foreign[*]}"
 fi
 op_golden_accepted "$GAME" "$TRACE" \
@@ -410,11 +406,10 @@ fi
 # expected count, and the verdict below is a PASS only when the run consumed
 # every record. A truncated capture is self-consistent (the capture module
 # patches the header to the records written) and would otherwise pass.
-RECORDS="${OPENPETE_ORACLE_RECORDS:-${FRAMES:-20000}}"
-[[ "$RECORDS" == "${FRAMES:-20000}" ]] || ALLOWED+=("OPENPETE_ORACLE_RECORDS=$RECORDS, the recipe says ${FRAMES:-20000}")
+RECORDS="${FRAMES:-20000}"
 TRACE_RECORDS="$(python3 -m tools.psxtrace_format info "$TRACE" | sed -n 's/^version=.* frames=\([0-9]*\) .*/\1/p')"
 if [[ "$TRACE_RECORDS" != "$RECORDS" ]]; then
-    wrong "golden $TRACE holds ${TRACE_RECORDS:-?} records, expected $RECORDS (OPENPETE_ORACLE_RECORDS)"
+    wrong "golden $TRACE holds ${TRACE_RECORDS:-?} records, the recipe $CONF says $RECORDS"
 fi
 
 # The clock row: the reference's recorded clock positions replayed, gated
@@ -457,14 +452,9 @@ echo "[psx-oracle] gte hash: $TRACE.gte"
 
 # The tolerated differences: the row's own list when it has one, else none.
 # The verifier stops the run at a row the list does not hold, and the verdict
-# compares the whole run with it (tools/oracle_tolerated.py). The list's name
-# is the golden's, with its reference before it for one this checkout builds
-# and `-clock` after it for a clock row of the earlier reference.
+# compares the whole run with it (tools/oracle_tolerated.py).
 if [[ -z "$TOLERATED" ]]; then
-    _row="$(basename "$TRACE" .bin)"
-    if [[ "$REFERENCE" != earlier ]]; then _row="$REFERENCE-$_row"; elif [[ "$CLOCK" != "0" ]]; then _row+=-clock; fi
-    TOLERATED="games/$GAME/manifest/tolerated/$_row.toml"
-    [[ -f "$TOLERATED" ]] || TOLERATED=strict
+    TOLERATED="$(op_tolerated "$GAME" "$REFERENCE" "$TRACE")"
 elif [[ "$TOLERATED" != strict && ! -f "$TOLERATED" ]]; then
     wrong "no list of tolerated differences: $TOLERATED"
 fi
@@ -482,6 +472,7 @@ if [[ -n "$CARD1_FIXTURE" ]]; then
     fi
     CARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/psx-oracle-card.XXXXXX")"
     cp "$CARD1_FIXTURE" "$CARD_DIR/card1.mcr"
+    chmod u+w "$CARD_DIR/card1.mcr"   # the game saves on it, also where the recording is kept read-only
     RUN_ARGS+=(--card1 "$(bin_path "$CARD_DIR/card1.mcr")")
     echo "[psx-oracle] card fixture: $CARD1_FIXTURE (slot 1, scratch copy) sha256 $(sha256sum < "$CARD_DIR/card1.mcr" | cut -c1-64)"
 fi
@@ -658,16 +649,20 @@ _card_left=- _card_reference=-
 # How the golden is replayed is stored for it, by golden and timing: by its
 # reference and name for one this checkout builds, wherever the file lies, so
 # that a control's copy is held to the same numbers.
-if [[ "$REFERENCE" != earlier ]]; then
-    _replay="$REFERENCE/$(basename "$TRACE" .bin)"
-else
-    _replay="$(python3 tools/oracle_goldens.py name "$GAME" "$TRACE")"
-fi
-_replay="${REPLAY:-games/$GAME/manifest/replay.txt}:${_replay#"$GAME"/} $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)"
+_replay="${REPLAY:-games/$GAME/manifest/replay.txt}:$REFERENCE/$(basename "$TRACE" .bin) $( [[ "$CLOCK" == 0 ]] && echo stock || echo clock)"
+# Runahead settles several VBLANKs in one turn of the host loop, so what is
+# counted once a turn has other numbers at each depth.
+[[ "$_runahead" == 0 ]] || _replay+=" runahead $_runahead"
+_replay+="${ENDS_THERE:+ $TRUNCATE}"
 # The records a short run consumes: openpete's VBLANK count and the golden's
 # stamps differ by one number over the whole golden, the recipe's VBL_OFFSET.
 _reach=0
 (( TRUNCATE == 0 )) || _reach="$(python3 -m tools.psxtrace_format reach "$TRACE" "$((TRUNCATE + VBL_OFFSET))")"
+if [[ -n "${DEMO_VBLS:-}" ]]; then
+    _end="$((DEMO_VBLS + VBL_OFFSET))"
+    [[ "$(python3 -m tools.psxtrace_format reach "$TRACE" "$_end")" == "$FRAMES" && "$(python3 -m tools.psxtrace_format reach "$TRACE" "$((_end - 1))")" != "$FRAMES" ]] \
+        || wrong "the recipe's DEMO_VBLS=$DEMO_VBLS is not the VBLANK of the recording's last record"
+fi
 _disc="$(python3 tools/oracle_goldens.py disc "$DISC")"
 _constants="$(for _r in "${!CONSTANT_REGION_REASON[@]}"; do printf '%s\t%s\n' "$_r" "${CONSTANT_REGION_REASON[$_r]}"; done |
     python3 -c 'import json, sys; print(json.dumps(dict(l.rstrip("\n").split("\t", 1) for l in sys.stdin)))')"

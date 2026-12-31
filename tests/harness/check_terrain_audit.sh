@@ -34,7 +34,7 @@
 #       [--out DIR]
 # --level L boots into level L (--skip-to-level) instead of the attract demo.
 # Defaults: spyro-2, original, 1500 VBLs, period 1.
-# Exit 0 PASS, 1 FAIL or VACUOUS, 64 SKIP (no binary or disc) or bad usage.
+# Exit 0 PASS, 1 FAIL or VACUOUS, 2 bad usage, 64 SKIP (no binary or disc).
 set -u
 
 export OPENPETE_VIBRATION=0
@@ -71,12 +71,13 @@ for a in "$@"; do
         --level=*)     LEVEL="${a#*=}";;
         --no-control)  CONTROL=0;;
         --out|--game|--lod|--frames|--period|--level) ;;
-        -h|--help)     sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64;;
+        -h|--help)     sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2;;
         *) [[ "$prev" =~ ^--(out|game|lod|frames|period|level)$ ]] ||
-               { echo "terrain-audit: unknown argument $a" >&2; exit 64; };;
+               { echo "terrain-audit: unknown argument $a" >&2; exit 2; };;
     esac
     prev="$a"
 done
+pg_parse_game --game "$GAME" >/dev/null || exit 2
 [[ -n "$OUT" ]] || OUT="$BUILD_DIR/terrain-audit/$GAME-$LOD${LEVEL:+-$LEVEL}"
 mkdir -p "$OUT"
 

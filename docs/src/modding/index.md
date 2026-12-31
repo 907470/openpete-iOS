@@ -67,6 +67,7 @@ mod engine-rendered settings and rebindable keys with no UI code.
   services.
 - Assets: [textures](textures.md), [music](music.md), [sounds](sounds.md),
   [custom levels](levels.md).
+- [Prepare step](prepare.md): files that a mod makes from the player's disc.
 - [Shaders](shaders.md): post-process passes and material selectors.
 - [Publishing](publishing.md): what a mod must get right before release.
 - Reference, generated from the SDK sources: [API](reference/api.md),

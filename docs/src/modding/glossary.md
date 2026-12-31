@@ -176,6 +176,12 @@ A mod's function that replaces a game function, and the call that runs the
 next override in the chain and then the original. Where `base()` sits in
 the body makes the override a pre-hook, a post-hook or a replacement.
 
+### prepare step
+
+The function `openpete_mod_prepare` of a mod, which turns the player's disc
+into files before the mod's entry point runs. openpete keeps the files and calls
+it again when one of its inputs changed ([Prepare step](prepare.md)).
+
 ### present
 
 One image the engine shows, the third clock. How many presents a tick

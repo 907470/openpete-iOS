@@ -127,6 +127,7 @@ BUILD_DIR=build/linux-release
 OUT=""
 INSTR=pose-cache
 prev=""
+pg_only "--game: --game= --build-dir= --out= --out: --instrument=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD_DIR="${a#*=}";;
@@ -137,7 +138,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 PG_BUILD_DIR="$BUILD_DIR"
 pg_resolve "$GAME" || exit 64
 [[ -x "$PG_BIN"  ]] || { echo "pose-cache: SKIP (no binary at $PG_BIN)"; exit 64; }
@@ -150,7 +151,7 @@ case "$GAME" in
     spyro-2) ROW=(--skip-to-level skelos_badlands --freecam-pose "pos=(116034, 2704, 95746) yaw=1112 pitch=541")
              VBLS=3000,3040;;
     spyro-3) ROW=(--skip-to-level sunrise_spring --freecam-pose topdown); VBLS=3000,3040;;
-    *) echo "pose-cache: SKIP (no row for $GAME)"; exit 64;;
+    *) echo "pose-cache: no row for $GAME" >&2; exit 2;;
 esac
 if [[ "$INSTR" == snap-fanout || "$INSTR" == rec-fanout || "$INSTR" == rank-fanout || "$INSTR" == snap-listed ||
       "$INSTR" == snap-rex-merge || "$INSTR" == snap-queue-lean ||
@@ -198,7 +199,7 @@ case "$INSTR" in
     tsc-vhash-memo) KNOB=(OPENPETE_TSC_VHASH_MEMO_CHECK=1 OPENPETE_TERRAIN_CACHE_FORCE=1);;
     sim-proj-defer) [[ "$GAME" == spyro-1 ]] && { echo "sim-proj-defer: SKIP (no simple-model decode on $GAME)"; exit 64; }
                  KNOB=(OPENPETE_MOBY_SIM_PROJ_DEFER_CHECK=1);;
-    *) echo "pose-cache: SKIP (no instrument $INSTR)"; exit 64;;
+    *) echo "pose-cache: no instrument $INSTR" >&2; exit 2;;
 esac
 ALPHA=0.5
 PRE=0.06,0.12,0.18,0.25,0.31,0.37,0.43,0.56,0.62,0.68,0.75,0.81,0.87,0.93,0.97

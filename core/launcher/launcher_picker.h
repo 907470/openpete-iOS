@@ -65,7 +65,8 @@ const char* launcher_picker_chosen(void);
  * @param scale Window pixels per layout pixel.
  * @param ox The layout origin's x in window coordinates.
  * @param oy Its y.
+ * @param focused false while the keyboard and pad focus is on the X, which draws the selected row in the other rows' colour.
  * @return What a click did, LAUNCHER_PICKER_STAYS without one or while closed. */
-launcher_picker_result launcher_picker_draw(float scale, float ox, float oy);
+launcher_picker_result launcher_picker_draw(float scale, float ox, float oy, bool focused);
 
 #endif /* OPENPETE_LAUNCHER_PICKER_H */

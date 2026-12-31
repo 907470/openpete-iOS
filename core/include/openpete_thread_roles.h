@@ -72,6 +72,7 @@ extern "C" {
 #define OP_REQUIRES_CAP(cap)           OP_TSA_(requires_capability(cap))
 #define OP_REQUIRES_SHARED_CAP(cap)    OP_TSA_(requires_shared_capability(cap))
 #define OP_ACQUIRE_CAP(cap)            OP_TSA_(acquire_capability(cap))
+#define OP_TRY_ACQUIRE_CAP(ok, cap)    OP_TSA_(try_acquire_capability(ok, cap))
 #define OP_RELEASE_CAP(cap)            OP_TSA_(release_capability(cap))
 #define OP_ACQUIRE_SHARED_CAP(cap)     OP_TSA_(acquire_shared_capability(cap))
 #define OP_RELEASE_SHARED_CAP(cap)     OP_TSA_(release_shared_capability(cap))
@@ -206,6 +207,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ROW("c:portal_spyro23.c@F@on_portal_pass", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:portal_spyro23.c@F@on_portal_leaf", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
     ROW("c:transition.c@F@on_8004F000_crossfade", "init:feature_dispatch_entry_t", "sim") /* thread-roles: guest dispatch hook, run on the game fiber */ \
+    ROW("c:native_render.c@F@nr_vram_dirty_cb", "arg:PsyX_SetVRAMDirtyCallback", "sim") /* thread-roles: PsyCross calls it after a write to its VRAM image, by a LoadImage, MoveImage or ClearImage and by a savestate, rewind or runahead restore, all on the sim thread */ \
     ROW("c:native_vram.c@F@nv_move", "init:PsyX_VRAMOps", "sim") /* thread-roles: PsyCross MoveImage callback, run by psyq_MoveImage and by the DR_MOVE primitive of a DrawOTag walk, both on the game fiber */ \
     ROW("c:native_vram.c@F@nv_load", "init:PsyX_VRAMOps", "sim") /* thread-roles: PsyCross LoadImage callback, run by psyq_LoadImage on the game fiber */ \
     ROW("c:native_vram.c@F@nv_clear", "init:PsyX_VRAMOps", "sim") /* thread-roles: PsyCross ClearImage callback, run by psyq_ClearImage and by a DrawOTag walk's fill primitive, both on the game fiber */ \
@@ -470,6 +472,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:host_rumble.c@F@mod_owner_unlock") /* thread-roles: releases s_mod_owner_lock by clearing s_mod_owner_busy */ \
     ACCESSOR("c:mod_loader.c@F@toggle_in_lock") /* thread-roles: acquires s_toggle_in_lock by spinning on s_toggle_in_busy */ \
     ACCESSOR("c:mod_loader.c@F@toggle_in_unlock") /* thread-roles: releases s_toggle_in_lock by clearing s_toggle_in_busy */ \
+    ACCESSOR("c:mod_prepare_shelf.c@F@shelf_lock") /* thread-roles: acquires s_shelf_lock by spinning on s_shelf_busy */ \
+    ACCESSOR("c:mod_prepare_shelf.c@F@shelf_unlock") /* thread-roles: releases s_shelf_lock by clearing s_shelf_busy */ \
     ACCESSOR("c:mod_host_control.c@F@hc_lock") /* thread-roles: acquires s_hc_lock through SDL_LockMutex */ \
     ACCESSOR("c:mod_host_control.c@F@hc_unlock") /* thread-roles: releases s_hc_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:texture_pack.c@F@reg_lock") /* thread-roles: acquires s_reg_lock through SDL_LockMutex */ \
@@ -477,6 +481,7 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:texture_pack.c@F@dump_lock") /* thread-roles: acquires s_dump_lock through SDL_LockMutex */ \
     ACCESSOR("c:texture_pack.c@F@dump_unlock") /* thread-roles: releases s_dump_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:native_terrain_cache.c@F@tc_nbr_lock") /* thread-roles: acquires s_nbr_lock through SDL_LockMutex */ \
+    ACCESSOR("c:native_terrain_cache.c@F@tc_nbr_trylock") /* thread-roles: acquires s_nbr_lock through SDL_TryLockMutex when it is free */ \
     ACCESSOR("c:native_terrain_cache.c@F@tc_nbr_unlock") /* thread-roles: releases s_nbr_lock through SDL_UnlockMutex */ \
     ACCESSOR("c:scene_bound.c@F@sb_lock") /* thread-roles: acquires s_sb_lock by spinning on s_sb_held */ \
     ACCESSOR("c:scene_bound.c@F@sb_unlock") /* thread-roles: releases s_sb_lock by clearing s_sb_held */ \

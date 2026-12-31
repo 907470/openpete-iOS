@@ -20,9 +20,11 @@
  * more than 16 folders deep. `file_read` refuses such a path. The pattern `**`
  * takes in `config.toml` and `mod.toml`, so that every setting is an input.
  *
- * The step never runs during a session. A declared config key the player
- * changes there takes effect at the next start, or at once when files for its
- * new value are already stored.
+ * The step runs before the game starts or, for a mod that is switched on and
+ * for a declared config key that changes, beside the running game on a thread
+ * of its own. The changed key is saved, and the mod reloaded, when the files
+ * for its new value are there; until then, and when the step fails, the mod
+ * keeps its old files and settings.
  *
  * A call that fails makes the run fail, whatever ::openpete_mod_prepare
  * returns: a refused one, one with a null pointer where data is needed, a
@@ -53,9 +55,9 @@
  *
  * If the game ends while the step runs by a crash, by `exit` or by force, the
  * mod stays off at the next start with a line that says so, until one of its
- * inputs changes or the player switches it on in the Mods tab and restarts the
- * game. With `required = false` it enters without files until then, and the
- * player switches it off and on.
+ * inputs changes or the player switches it on in the Mods tab, which runs the
+ * step again. With `required = false` it enters without files until then, and
+ * the player switches it off and on.
  */
 
 #ifndef OPENPETE_MOD_PREPARE_H
@@ -115,10 +117,11 @@ typedef struct openpete_mod_prepare_api {
     /** @name Inputs
      * @{ */
     /**
-     * @brief Return the full path of the mod's own folder, to load a library from it.
+     * @brief Return the full path of the mod's own folder, to load a library from it or to delete files an older version of the mod wrote there.
      *
      * A file read through this path is not an input: read data with
-     * `file_read`, which makes the files again when the file changes.
+     * `file_read`, which makes the files again when the file changes. The
+     * folder's `data` is the one `data_dir` of openpete_mod_api_t returns.
      * @return An absolute path without a slash at the end, valid until the step returns.
      */
     const char* (*mod_dir)(openpete_mod_t* self);

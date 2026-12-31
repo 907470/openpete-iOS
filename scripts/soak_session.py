@@ -76,7 +76,7 @@ def run(command):
 
 def recipe(game, session, out, folder=""):
     """Write the recipe of SESSION to OUT, its recording in FOLDER, by default the recorder's own."""
-    Path(out).write_text(f'source games/{game}/reference-ares/oracle.conf\nsource scripts/lib/ares_rows.sh\n'
+    Path(out).write_text(f'source games/{game}/oracle.conf\nsource scripts/lib/ares_rows.sh\n'
                          f'op_ares_session {game} {session.name} {session.records} "{folder}"\n', encoding="utf-8")
 
 

@@ -298,8 +298,8 @@ form_game() {
         || refuse "games/$game/$game/build/psx.map is absent; run: scripts/container.sh decomp $game"
     resolve_disc
     if (( oracle )); then
-        [[ -f "games/$game/reference-ares/oracle.conf" ]] \
-            || refuse "$game has no golden this checkout can record yet (games/$game/reference-ares/oracle.conf)"
+        [[ -f "games/$game/oracle.conf" ]] \
+            || refuse "$game has no golden this checkout can record yet (games/$game/oracle.conf)"
         local bios="${OPENPETE_BIOS:-$TREE/.tools/pcsx-redux/scph1001.bin}"
         [[ -f "$bios" ]] || refuse "no SCPH-1001 BIOS at $bios; set OPENPETE_BIOS to your own copy"
         local bios_target="$TREE/.tools/pcsx-redux/scph1001.bin"
@@ -359,7 +359,7 @@ form_game() {
         t0=$SECONDS
         CTR_ENV+=(-e "OPENPETE_BIN=$exe" -e "OPENPETE_DISC=$CUE")
         # A fresh checkout has no golden, and can record only those of the reference it builds.
-        local recipe="games/$game/reference-ares/oracle.conf" golden
+        local recipe="games/$game/oracle.conf" golden
         # shellcheck disable=SC1090
         golden="$(source "$recipe" && echo "$GOLDEN")"
         [[ -f "$golden" ]] || in_image "$DEV_IMAGE" none "scripts/capture_golden.sh --game $game --recipe $recipe" || fail "capture $game"

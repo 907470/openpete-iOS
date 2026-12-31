@@ -13,6 +13,7 @@
 // paragraph is broken by the panel's own line breaker: at spaces, and inside
 // a word longer than the line at its last path separator that fits.
 #include "launcher_internal.h"
+#include "launcher_chips.h"
 #include "openpete_env_rows.h"
 #include "launcher_shapes.h"
 #include "launcher_sky.h"
@@ -37,8 +38,7 @@ namespace {
 
 /* Layout px: the message's text size (as ProggyClean, launcher_push_body_font),
  * the footer's, the padding inside the box, the gap between lines, the gap
- * below the box row, the bottom margin, the gap kept to a corner chip, the
- * scroll bar's width; the panel's widest, of the window width, and its
+ * below the box row, the bottom margin, the scroll bar's width; the panel's widest, of the window width, and its
  * tallest, of the window height. */
 constexpr float kTextPx = 12.0f;
 constexpr float kRefPx = 8.0f;
@@ -46,7 +46,6 @@ constexpr float kPadX = 18.0f, kPadY = 12.0f;
 constexpr float kLineGap = 4.0f;
 constexpr float kBelowRow = 14.0f;
 constexpr float kMargin = 12.0f;
-constexpr float kChipGap = 8.0f;
 constexpr float kBarW = 3.0f;
 constexpr float kMaxW = 0.86f;
 constexpr float kMaxH = 0.40f;
@@ -186,7 +185,7 @@ void add_lines(const std::string& text, float px, ImU32 col, float wrap, std::ve
     ImGui::PopFont();
 }
 
-/** @brief Return the panel's widest half-width: kMaxW of the window, narrowed to keep kChipGap from each bottom corner chip drawn this present.
+/** @brief Return the panel's widest half-width: kMaxW of the window, narrowed to keep kCornerGap from each bottom corner chip drawn this present.
  *
  * The corner chips draw before the page's content, so their rects are in
  * this present's element manifest (launcher_manifest_find).
@@ -200,7 +199,7 @@ float half_width(float w, float scale) {
         float r[4];
         if (!launcher_manifest_find(id, r)) continue;
         const float clear = r[0] >= cx ? r[0] - cx : cx - r[2];
-        half = std::min(half, clear - kChipGap * scale);
+        half = std::min(half, clear - kCornerGap * scale);
     }
     return std::max(half, 0.25f * w);
 }

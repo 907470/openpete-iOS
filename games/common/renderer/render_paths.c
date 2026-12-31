@@ -658,6 +658,7 @@ static void render_paths_commit(void) OP_REQUIRES(sim) {
         spyro_native_canon_epoch_commit();
         cut_canon_commit();                  /* the render a held camera cut reads */
     }
+    if (!render_path_canon_drawn(RP_TERRAIN)) terrain_native_joins_settle();
     /* Sync the native background clear from g_CurDB->m_DrawEnv (the env the
      * game's DrawOTag will apply to the scene being presented) - the PutDrawEnv
      * thunk latch trails the OT build by one VSync and flashed the stale

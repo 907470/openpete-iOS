@@ -66,15 +66,17 @@ smooth instead.
 | Default | `nearest` (sharp) <!-- id: knob:texture_filter --> |
 
 It covers the level, Spyro and the other characters, reflections on metal,
-flames, sparkles and other effects, and the drop shadows of characters. What a
-[mod](../customizing/mods.md) paints on them is filtered with them. Menus,
-text and flat pictures stay sharp.
+flames, sparkles and other effects, and the `classic` [shadows](#shadows) of
+the other characters. What a [mod](../customizing/mods.md) paints on them is
+filtered with them. Menus, text and flat pictures stay sharp.
 
 A mod can bring texture filters of its own. While it is on it is one more
 choice, listed by its label, or as `mod:` and its id for the flag and the
 config file. It alone then decides which surfaces are filtered and how; one
 choice is active at a time. The choice is kept in your settings when the mod
-cannot be used, the picture is drawn as with `nearest`, and the menu says why:
+cannot be used, the picture is drawn as with `nearest`, and the menu says why, as
+does the mod's row in the [Mods tab](../playing/dev-overlay.md#files-a-mod-makes)
+while the mod is on:
 
 | The menu shows | |
 | --- | --- |
@@ -82,7 +84,7 @@ cannot be used, the picture is drawn as with `nearest`, and the menu says why:
 | **SWITCHED OFF** | The mod is there and not on. A mod switched on while playing is off again at the next start, unless your list of enabled mods names it. |
 | **NOT LOADED** | The mod is on and could not be loaded, for one because a mod that it needs is missing. The log says why. |
 | **NOT FOR THIS GAME** | The mod is for another Spyro game. |
-| **COMPILING** | The graphics driver is preparing the mod's filters. The picture stays as it was meanwhile, and the game goes on. The first time this can take up to about a minute on a small machine; later it is quick. After the start of the game everything is drawn as with `nearest` until then. What another mod paints on a character or on the ground follows a little later than the rest. |
+| **COMPILING** | The mod's filters are being compiled for the graphics card. The picture stays as it was meanwhile, and the game goes on. The first time this can take up to about a minute on a small machine; later the filter changes at once and the word does not appear. After the start of the game everything is drawn as with `nearest` until then. What another mod paints on a character or on the ground follows a little later than the rest. |
 | **SHADER ERROR** | One of the mod's filters has a mistake, or the graphics driver does not accept it. The log says which, and names the file and the line of a mistake. |
 | **NOT ENOUGH MEMORY** | The graphics memory or the computer's memory ran out while the filters were prepared. Choose the filter again to try once more. |
 | **NO FILTER** | The mod is on and brings no texture filter, or its description of them has a mistake, which the log names. |
@@ -133,10 +135,11 @@ until the game goes on. The native renderer only.
 
 ## Shadows
 
-The original draws the shadow under Spyro as a few flat triangles, and close up
-it shows its corners. `high` draws a smooth ellipse that follows Spyro's pose,
-about as large and as dark. The shadows of the other characters stay as they
-are.
+The original draws the shadow under Spyro as a few flat triangles and the one
+under every other character as a small picture. Close up the first shows its
+corners and the second rings and steps. `high` draws both smooth: Spyro's keeps
+its shape and has its corners rounded off, and the others get a circle, about as
+large and as dark as the originals.
 
 | | |
 | --- | --- |

@@ -1,0 +1,115 @@
+# What the attract demo does on openpete's own timing: a digest of every thousand
+# waits for the VBLANK and one of each region. Written by
+# `python3 tools/own_timing.py write` from a run that was judged and reviewed as a change; no digest
+# is edited by hand. scripts/check_own_timing.sh plays the demo and compares.
+rows 1 1000 vblank 1573 100e47525a905dfb
+rows 1001 2000 vblank 2573 eea5dc3b557eebcc
+rows 2001 3000 vblank 3573 fc442050400063d9
+rows 3001 4000 vblank 4573 df63958f5b140162
+rows 4001 5000 vblank 5573 0bd2477db70ffb2d
+rows 5001 6000 vblank 6573 7a13dde7701dd74b
+rows 6001 7000 vblank 7573 929e2e6d66678bb6
+rows 7001 8000 vblank 8573 63ae1f4cf7da26e2
+rows 8001 9000 vblank 9573 2e7da3e19898671c
+rows 9001 10000 vblank 10573 9bd3c7de3f01a387
+rows 10001 11000 vblank 11573 5a58baef4f411fe7
+rows 11001 12000 vblank 12573 1061084675b522bf
+rows 12001 13000 vblank 13573 f4754dc504b82ecc
+rows 13001 14000 vblank 14573 0521190ea36a6d7b
+rows 14001 15000 vblank 15573 7389e1d4499ea906
+rows 15001 16000 vblank 16573 ef1b5304f0915a49
+rows 16001 17000 vblank 17573 ec6a8c05c47ba49e
+rows 17001 18000 vblank 18573 e53b59c0fe25eae8
+rows 18001 19000 vblank 19573 37a41d807da6a60d
+rows 19001 20000 vblank 20573 46b7a56a9413935e
+rows 20001 21000 vblank 21573 0a5ec15b6db395e1
+rows 21001 22000 vblank 22573 c3e88e37b9939fdd
+rows 22001 23000 vblank 23573 ba9f4a4930a61c79
+rows 23001 24000 vblank 24573 11978dd7c5d36040
+rows 24001 25000 vblank 25573 2ba05b5fbbb09d0f
+rows 25001 26000 vblank 26573 24bc326b8025467e
+rows 26001 27000 vblank 27573 6e618fad3b438f1c
+rows 27001 28000 vblank 28573 2b9ab8df81d92d01
+rows 28001 29000 vblank 29573 5da53268cec3cfbb
+rows 29001 30000 vblank 30573 3f8d30a4dff0b4f5
+rows 30001 31000 vblank 31573 3b6ea06e397819b6
+rows 31001 32000 vblank 32573 1dcfdc55b2ef46c0
+rows 32001 33000 vblank 33573 6666b4db51229aff
+rows 33001 34000 vblank 34573 6596c1d81aea4685
+rows 34001 35000 vblank 35573 f26108a50ab549d0
+rows 35001 36000 vblank 36573 e178c68ae5620a7c
+rows 36001 37000 vblank 37573 6dc8c02a77398a65
+rows 37001 38000 vblank 38573 8e15bcce93c0c443
+rows 38001 39000 vblank 39573 b0f48ca27e6394d2
+rows 39001 40000 vblank 40573 f0e784dbe1d66f26
+rows 40001 41000 vblank 41573 cd99b2a28843a2f6
+rows 41001 42000 vblank 42573 f9f9c2e2fafa2720
+rows 42001 43000 vblank 43573 73a8009494d0e37d
+rows 43001 44000 vblank 44573 00383ea63fa721c5
+rows 44001 45000 vblank 45573 07492cf8c1980adf
+rows 45001 46000 vblank 46573 463451603be2ef32
+rows 46001 47000 vblank 47573 0db1306bb8f05c17
+rows 47001 48000 vblank 48573 edbdaf5004cdd2ca
+rows 48001 49000 vblank 49573 89bb128b6a622717
+rows 49001 50000 vblank 50573 1bde442d919e329b
+rows 50001 51000 vblank 51573 e600c5aac48f2548
+rows 51001 52000 vblank 52573 da33024f265b0e9e
+rows 52001 52159 vblank 52732 e7aa81251d8e0159
+region g_LevelIndex ee232f142d269986
+region psyq_rand_seed d6b505ca6ca7c35c
+region main_data_8006012c f1dfbd62fd4eef2b
+region main_sdata_80066d38 a8d86add3132bcf9
+region main_sbss_80066ed8 3b50ab41a5e517eb
+region main_sbss_80066f58 d48bed5f8148559b
+region main_sbss_80066fa4 287dc9c8f1561e89
+region main_sbss_80067010 a4da3f424991f506
+region main_sbss_80067161 7e880181817e3459
+region main_bss_8006718c b8212c5872d1e775
+region main_bss_800682f0 694ff78ba1fb11ba
+region main_bss_80068314 769ece10689a52d1
+region main_bss_80068328 40d77b09abf9cf57
+region spu_voice_table 5708b42151ae5fcc
+region main_bss_80069e30 3840771f67230cc2
+region overlay_image_0 65177490c29ab03f
+region overlay_image_1 8d0b2e7c5bbbeec6
+region overlay_image_2 c81e9b5b87c6cef9
+region overlay_image_3 9dc9f0e123eccebe
+region overlay_image_4 70113182b9abcf2c
+region overlay_image_5 fdb2c9c4666b3ddb
+region overlay_image_6 fa48b3403707caf9
+region moby_array ace7f99ffa71b2df
+region libcd_CdStatus bde00fdb8a8bbb69
+region libcd_CdLastPos 5e93882f2d27790e
+region libcd_CdMode_CdLastCom 0a11eebd30dfa7ba
+region crt0_heap ffccc9f9d9d3e1fc
+region crt0_exec_return 728db36682040354
+region kernel_low_words e243ab1aa7e312aa
+region kernel_table_of_tables 904deded677ac446
+region kernel_a0_table 4698896457d26634
+region kernel_c0_table 24b61a2857faf62d
+region kernel_b0_table 07144ecc2de121aa
+region kernel_dcb 1b6107f1d0ac4359
+region kernel_errno 89538494776342a3
+region kernel_fcb_8648 65a437b4d43ae670
+region kernel_fcb_8684 32284cffb9208c4c
+region kernel_init_heap 843690e8925e782b
+region kernel_heap_e000 f4140d26ea72ab51
+region kernel_excb_e008 1622a5a446bcb117
+region kernel_excb_e010 1622a5a446bcb117
+region kernel_excb_e018 f1a0095263f7b3ce
+region kernel_heap_e024 f9b6cfcedbf8d63f
+region kernel_heap_pcb_e290 b840c06324771487
+region kernel_tcb_e29c 7fbc8b1b50997ae9
+region kernel_tcb_e338 c968d0e80eea14c5
+region kernel_card_hook 5ccb6f2bb3c2c47c
+region kernel_card_flip 7c2bc26a1e64da3c
+region kernel_card_ft_count 1622a5a446bcb117
+region kernel_bu_ll_flags c07f98342a053070
+region kernel_card_sio0 a5cca9bec2a3d864
+region kernel_card_ports 69f3c740c112780c
+region kernel_card_fast_track 41e3a4adc30909c4
+region kernel_bu_broken e51f352512b9bda0
+region kernel_bu_dir ec78a9198e521164
+region kernel_bu_secbuf 83b176d7e04ddae1
+region kernel_excb_e00c 5325e322f7aeef2e
+region kernel_evcb_e044 593c562a596adf7d

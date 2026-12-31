@@ -302,6 +302,17 @@ int openpete_paths_same_text(const char* a, const char* b);
 int openpete_paths_game_state_dir(const char* leaf, const char* game, char* out,
                                   size_t cap, int create);
 
+/** @brief Resolve the store of the files that mods' prepare steps make: <state dir>/cache/prepared.
+ *
+ * It stands in the cache leaf beside the pipeline cache's files and the
+ * launcher's directory per game, so no game id may be "prepared". Below it
+ * the store keeps <mod id>/<game id>/.
+ * @param out Receives the path.
+ * @param cap Capacity of @p out.
+ * @param create Non-zero to create the directories.
+ * @return 0 on success, -1 when no base resolves or the path does not fit. */
+int openpete_paths_prepared_dir(char* out, size_t cap, int create);
+
 /** @brief Resolve the directory holding one class of bulk user data.
  *
  * Portable layout: <exe dir>/<leaf>. Otherwise, when <exe dir>/<leaf>
@@ -314,7 +325,7 @@ int openpete_paths_game_state_dir(const char* leaf, const char* game, char* out,
  * modules and user-authored content, where the state dirs hold
  * machine-local state. With @p create the directory is made; an adopted
  * directory already exists.
- * @param leaf "library", "modules", "mods", "assets", "bk2", "screenshots", "bugreports" or "prepared".
+ * @param leaf "library", "modules", "mods", "assets", "bk2", "screenshots" or "bugreports".
  * @param out Receives the path.
  * @param cap Capacity of @p out.
  * @param create Non-zero to create the directory.

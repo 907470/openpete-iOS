@@ -398,9 +398,17 @@ struct DiscHash {
 
 struct Place;
 
+/** A file's hash as it was last read, with the stamp it had before the read. */
+struct KnownFile {
+    Stamp stamp;
+    bool settled = false; /* its time lay clear of the reading's */
+    uint8_t sha[32];
+};
+
 /** What the module's threads share. */
 struct Shared {
     std::vector<DiscHash> discs;                                              /* the images hashed or looked up by this process */
+    std::map<std::string, KnownFile> files;                                   /* by path; the hashes this process has read */
     std::map<std::string, Place*> places;                                     /* by directory; a place is never freed, nor its lock */
     std::map<const openpete_prep_job*, std::shared_ptr<openpete_prep_job>> jobs; /* the owners' shares */
 };
@@ -609,6 +617,41 @@ std::vector<std::string> files_of(const std::string& mod_dir, const std::string&
     return m.found;
 }
 
+/** @brief Report whether a file's time lies 2 s or more from now, on either side. */
+bool is_settled(const Stamp& s) {
+    using Clock = fs::file_time_type::clock;
+    const int64_t apart = (int64_t)Clock::now().time_since_epoch().count() - s.mtime;
+    return std::abs(apart) >= (int64_t)std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(2)).count();
+}
+
+/** @brief Hash a file and remember the hash, or take the remembered one.
+ * @param path The file.
+ * @param ctl Its flags say whether the file may be read.
+ * @param sha Receives the hash.
+ * @param why Receives the reason of an error.
+ * @param name What an error calls the file.
+ * @return HIT, UNKNOWN or ERROR. */
+openpete_prep_state_t file_sha(const std::string& path, const openpete_prep_ctl_t& ctl, uint8_t sha[32], char* why,
+                               const char* name) {
+    KnownFile now;
+    now.stamp = stamp_of(path);
+    if (ctl.flags & OPENPETE_PREP_NO_FILE_READ) {
+        store_lock();
+        const auto it = s_shared->files.find(path);
+        const bool known = it != s_shared->files.end() && it->second.settled && it->second.stamp == now.stamp;
+        if (known) std::memcpy(sha, it->second.sha, sizeof now.sha);
+        store_unlock();
+        return known ? OPENPETE_PREP_HIT : OPENPETE_PREP_UNKNOWN;
+    }
+    now.settled = is_settled(now.stamp);
+    if (!openpete_mod_file_digest(path.c_str(), sha)) return because(why, OPENPETE_PREP_ERROR, "cannot read %s", name);
+    std::memcpy(now.sha, sha, sizeof now.sha);
+    store_lock();
+    s_shared->files[path] = now;
+    store_unlock();
+    return OPENPETE_PREP_HIT;
+}
+
 /** @brief Add the declared files to a key. */
 openpete_prep_state_t key_files(const openpete_prep_inputs_t& in, const openpete_prep_ctl_t& ctl, openpete_prep_key& key,
                                 Fold& fold, char* why) {
@@ -627,8 +670,8 @@ openpete_prep_state_t key_files(const openpete_prep_inputs_t& in, const openpete
             if (key.files.count(rel)) continue;
             if (stopped(ctl)) return OPENPETE_PREP_CANCELLED;
             openpete_prep_key::File file;
-            if (!openpete_mod_file_digest((std::string(in.mod_dir) + "/" + rel).c_str(), file.sha))
-                return because(why, OPENPETE_PREP_ERROR, "cannot read %s", rel.c_str());
+            const openpete_prep_state_t state = file_sha(std::string(in.mod_dir) + "/" + rel, ctl, file.sha, why, rel.c_str());
+            if (state != OPENPETE_PREP_HIT) return state;
             key.files[rel] = file;
         }
     }
@@ -639,7 +682,8 @@ openpete_prep_state_t key_files(const openpete_prep_inputs_t& in, const openpete
     }
     if (!in.object) return OPENPETE_PREP_HIT;
     uint8_t digest[32];
-    if (!openpete_mod_file_digest(in.object, digest)) return because(why, OPENPETE_PREP_ERROR, "cannot read %s", in.object);
+    const openpete_prep_state_t state = file_sha(in.object, ctl, digest, why, in.object);
+    if (state != OPENPETE_PREP_HIT) return state;
     fold.add("object");
     fold.add(digest, sizeof digest);
     return OPENPETE_PREP_HIT;
@@ -956,6 +1000,9 @@ void mark_take(const std::string& dir, const std::string& name) {
 }
 
 /** @brief Delete what no process needs; the caller holds the exclusive lock.
+ *
+ * Windows deletes no object copy that is loaded, and one stays loaded until
+ * its process ends: a copy that stays is no fault, and a later clean takes it.
  * @param dir The mod and game's directory.
  * @param keep The key16 this process needs, kept beside the last ones used; NULL deletes everything. */
 void clean(const std::string& dir, const char* keep) {
@@ -968,14 +1015,16 @@ void clean(const std::string& dir, const char* keep) {
     if (keep) kept.insert(keep);
     for (const Gen& gen : c.usable)
         if (!kept.count(gen.key16)) c.generations.push_back(gen.name);
-    size_t left = 0;
+    size_t left = 0, copies = 0;
     for (const std::string& name : c.generations) {
         if (keep) mark_take(dir, name);
         left += gen_delete(dir + "/" + name) ? 0 : 1;
     }
     for (const auto& [key16, name] : c.failures)
         if (!kept.count(key16)) c.trash.push_back(name);
-    for (const std::string& name : c.trash) left += op_remove_tree((dir + "/" + name).c_str()) == 0 ? 0 : 1;
+    for (const std::string& name : c.trash)
+        if (op_remove_tree((dir + "/" + name).c_str()) != 0) ++(object_parse(name) ? copies : left);
+    if (copies) OPL_INFO_F("mods", "%s: %zu copies of the mod's code are loaded and stay until a later start with the mod", dir.c_str(), copies);
     if (left) OPL_WARN_F("mods", "%s: %zu old entries could not be deleted", dir.c_str(), left);
 }
 
@@ -1239,8 +1288,23 @@ void openpete_prep_lookup(const openpete_prep_inputs_t* in, const openpete_prep_
     auto key = std::make_unique<openpete_prep_key>();
     out->state = key_make(*in, watch, *key, out->why);
     if (out->state != OPENPETE_PREP_HIT) return;
-    out->state = select_gen(*in, *key, watch, out);
+    out->state = watch.flags & OPENPETE_PREP_KEY_ONLY ? OPENPETE_PREP_MISS : select_gen(*in, *key, watch, out);
     out->key = key.release();
+}
+
+void openpete_prep_files_stamp(const openpete_prep_inputs_t* in, char out[65]) {
+    std::set<std::string> paths;
+    for (int i = 0; i < std::max(in->file_count, 1); i++)
+        for (const std::string& rel : files_of(in->mod_dir, in->file_count ? in->files[i] : "src/**"))
+            paths.insert(std::string(in->mod_dir) + "/" + rel);
+    if (in->object) paths.insert(in->object);
+    Fold fold;
+    for (const std::string& path : paths) {
+        const Stamp s = stamp_of(path);
+        fold.add(path);
+        fold.add(std::to_string(s.size) + " " + std::to_string(s.mtime));
+    }
+    std::snprintf(out, 65, "%s", fold.done().c_str());
 }
 
 void openpete_prep_found_free(openpete_prep_found_t* found) {
@@ -1528,6 +1592,43 @@ int openpete_prep_remove(const char* root, const char* mod_id, const char* game)
     openpete_paths_unlock(lock);
     place->verified.clear();
     place->damaged.clear();
-    names.erase(std::remove(names.begin(), names.end(), ".lock"), names.end());
+    names.erase(std::remove_if(names.begin(), names.end(), [](const std::string& n) { return n == ".lock" || object_parse(n); }), names.end());
     return listed && names.empty() ? 0 : -1;
+}
+
+namespace {
+
+/** @brief Add up the sizes of the files below a mod and game's directory; a link counts nothing and is not followed, nor does an object copy. */
+uint64_t tree_bytes(const std::string& dir) {
+    uint64_t sum = 0;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(op_fs_path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code one;
+        if (it.depth() == 0 && object_parse(it->path().filename().string())) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (it->symlink_status(one).type() != fs::file_type::regular || one) continue;
+        const uint64_t size = (uint64_t)it->file_size(one);
+        if (!one) sum += size;
+    }
+    return sum;
+}
+
+/** @brief List the directories in a directory, links left out. */
+std::vector<std::string> dirs_in(const std::string& dir) {
+    std::vector<std::string> names, dirs;
+    (void)list_dir(dir, names);
+    for (const std::string& name : names)
+        if (kind_of(dir + "/" + name) == Kind::Dir) dirs.push_back(name);
+    return dirs;
+}
+
+}  // namespace
+
+void openpete_prep_sizes(const char* root, openpete_prep_size_fn row, void* user) {
+    const std::string base = root;
+    for (const std::string& mod : dirs_in(base))
+        for (const std::string& game : dirs_in(base + "/" + mod))
+            if (const uint64_t bytes = tree_bytes(base + "/" + mod + "/" + game)) row(user, mod.c_str(), game.c_str(), bytes);
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# tests/harness/check_rebind.sh - the binding page's capture, swap, save and
-# input-ownership gate.
+# tests/harness/check_rebind.sh - the pad as the game reads it, and the binding
+# page's capture, swap, save and input-ownership gate.
 #
 # Each leg boots Spyro 1 headless in Artisans with its own --config file (or
 # --no-config for a replay), drives the binding page through the injection
@@ -15,6 +15,12 @@
 # press buttons through the capture. A script time is a pump iteration, which headless
 # is one VBL, so record N-1 is the VBL of script line N.
 #
+#   pad       the default bindings, but for the two that open a menu of the
+#             port, under a stream that uses every button
+#             and trigger and moves each stick axis to every byte it has (tests/harness/live_pad.py;
+#             OPENPETE_PAD_STREAM). Pass: each VBLANK of it holds the bytes
+#             the DualShock's buttons and the measured stick table give, and
+#             the game's own pad buffer held them.
 #   capture   rebind pad.cross 1, pad east as the candidate; later east and
 #             south pressed apart. Pass: [saved.keys.pad] cross = ["C",
 #             "pad:east"], circle = ["V", "pad:south"]; the east press
@@ -66,7 +72,8 @@
 # expected log line present, or the leg is VACUOUS.
 #
 # Usage: tests/harness/check_rebind.sh [--build-dir=DIR]
-# Env:   REBIND_LEGS (space-separated) limits a rerun; REBIND_OUT the output dir.
+# Env:   REBIND_LEGS (space-separated) limits a rerun, and has to name legs that
+#        exist; REBIND_OUT the output dir.
 # Exit:  0 pass, 1 fail, 2 vacuous, 64 skip (no binary / disc).
 
 set -uo pipefail
@@ -79,6 +86,7 @@ for a in "$@"; do
 done
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
+pg_only "--build-dir=" "$@" || exit 2
 pg_resolve spyro-1 || exit 64
 [[ -x "$PG_BIN" ]]  || { echo "[rebind] SKIP: no binary $PG_BIN"; exit 64; }
 [[ -f "$PG_DISC" ]] || { echo "[rebind] SKIP: no disc $PG_DISC"; exit 64; }
@@ -87,16 +95,20 @@ MOVIE="$PG_BK2_DIR/artisans-balloonist.bk2"
 OUT="${REBIND_OUT:-${TMPDIR:-/tmp}/openpete-check-rebind}"
 mkdir -p "$OUT"
 MARKER='# >>> openpete managed settings - written by the in-game menus <<<'
-LEGS=" ${REBIND_LEGS:-capture key swap restore refuse hold cancel fail replay record control} "
+ALL_LEGS=" pad capture key swap restore refuse hold cancel fail replay record control "
+read -r -d '' -a LEGS <<< "${REBIND_LEGS:-$ALL_LEGS}" || true
+LEGS=" ${LEGS[*]} "
+for leg in $LEGS; do [[ "$ALL_LEGS" == *" $leg "* ]] || { echo "[rebind] no leg $leg"; exit 1; }; done
 want() { [[ "$LEGS" == *" $1 "* ]]; }
 
 HAND='# hand-written settings, kept byte for byte by every save
 fov = 0
 '
 
-fails=0
+fails=0 judged=0
 verdict() { # verdict LEG PASS|FAIL|VACUOUS detail...
     local leg="$1" res="$2"; shift 2
+    judged=$((judged + 1))
     printf '[rebind] %-12s %s  %s\n' "$leg" "$res" "$*"
     case "$res" in PASS) ;; VACUOUS) [[ "$fails" == 0 ]] && fails=-1 ;; *) fails=1 ;; esac
 }
@@ -182,6 +194,19 @@ EOF
 }
 
 script() { cat >"$OUT/$1.txt"; }
+
+# ---- pad ---------------------------------------------------------------
+if want pad; then
+    : >"$OUT/none.txt"
+    rm -f "${OUT:?}/pad.stream"
+    # Start or Select held for half a second opens a menu of the port, which then has the
+    # pad; on a loaded machine the stream's four VBLANKs last that long.
+    printf '[keys.host]\nmenu = "Escape"\ndevui = "M"\n' >"$OUT/pad.toml"
+    end="$(python3 tests/harness/live_pad.py stream "$OUT/pad.stream")" || exit 1
+    run pad "$OUT/none.txt" OPENPETE_PAD_STREAM="$OUT/pad.stream" -- --config "$OUT/pad.toml" --skip-to-level artisans --frame-limit "$((end + 60))"
+    detail="$(python3 tests/harness/live_pad.py check "$OUT/pad.bk2" "$OUT/pad.log" 2>&1)"
+    case $? in 0) verdict pad PASS "$detail" ;; 2) verdict pad VACUOUS "$detail" ;; *) verdict pad FAIL "$detail" ;; esac
+fi
 
 # ---- capture -----------------------------------------------------------
 CAPTURE_SCRIPT='1500 rebind pad.cross 1
@@ -474,6 +499,7 @@ if want control; then
 fi
 
 echo "[rebind] outputs in $OUT"
+(( judged )) || { echo "[rebind] FAIL: no leg ran"; exit 1; }
 case "$fails" in
     0)  echo "[rebind] PASS"; exit 0 ;;
     -1) echo "[rebind] VACUOUS"; exit 2 ;;

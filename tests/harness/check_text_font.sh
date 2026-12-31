@@ -34,8 +34,9 @@ source scripts/lib/game.sh
 source scripts/lib/xvfb.sh
 
 BUILD="build/linux-release"
+pg_only "--game: --game= --build-dir=" "$@" || exit 2
 for a in "$@"; do case "$a" in --build-dir=*) BUILD="${a#--build-dir=}";; esac; done
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 PG_BUILD_DIR="$BUILD" pg_resolve "$GAME" || exit 64
 MANIFEST="$(pg_corpus_manifest "$GAME" text-font-corpus.manifest)"
 pg_manifest "$MANIFEST" pipe

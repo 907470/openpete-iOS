@@ -27,6 +27,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 OUT="" LIST=0 ONLY=() ARGS=()
+pg_only "--game: --game= --out: --row: --list" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
@@ -35,7 +36,7 @@ while [ $# -gt 0 ]; do
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 pg_resolve "$GAME"
 
 # name | VBL | stages, without .frag.spv, or `material` | mods beside the filter | environment | arguments
@@ -138,6 +139,9 @@ leg() {
     if [ "$filter" != bilinear ] && ! grep -q 'texture-filter -> .*mod filter' "$WORK/$row.$tag.log"; then
         echo "[filter-mod] FAIL: $row: $tag: the mod's filter was never drawn (log $WORK/$row.$tag.log)"; fail=1; return 1
     fi
+    if [ "$filter" != bilinear ] && ! grep -q "texture filter table [0-9]*: $filter " "$WORK/$row.$tag.log"; then
+        echo "[filter-mod] FAIL: $row: $tag: the log is not of $filter (log $WORK/$row.$tag.log)"; fail=1; return 1
+    fi
 }
 
 # px <row> <a> <b>: the pixels that differ.
@@ -157,16 +161,20 @@ for r in "${ROWS[@]}"; do
     rows=$((rows + 1))
     leg "$name" own bilinear "$mods" "$vbl" "$env" "$args" &&
         leg "$name" mod mod:filter-example "$mods" "$vbl" "$env" "$args" &&
-        leg "$name" moved mod:filter-moved "$mods" "$vbl" "$env" "$args" || continue
+        leg "$name" moved mod:filter-moved "$mods" "$vbl" "$env" "$args" || { fail=1; continue; }
     d="$(px "$name" own mod)" m="$(px "$name" own moved)"
-    say=""
+    say="" before=""
     for s in $stages; do
         plant="$s.frag.spv"
         [ "$s" = material ] && plant=material
-        leg "$name" "$s" mod:filter-both "$mods" "$vbl" "$env OPENPETE_FILTER_STAGE_PLANT=$plant" "$args" || continue 2
+        leg "$name" "$s" mod:filter-both "$mods" "$vbl" "$env OPENPETE_FILTER_STAGE_PLANT=$plant" "$args" || { fail=1; continue 2; }
         n="$(px "$name" own "$s")"
         say+=", $s $n"
         [ "$n" -gt 0 ] || { say+=" (not seen)"; vacuous=1; }
+        if [ -n "$before" ] && [ "$(px "$name" "$before" "$s")" = 0 ]; then
+            echo "[filter-mod] FAIL: $name: the moved text in $s alone and in $before alone is one picture"; fail=1
+        fi
+        before="$s"
     done
     [ "$m" -gt 0 ] || vacuous=1
     if [ "$d" = 0 ]; then echo "[filter-mod]   ok   $name: 0 px; a texel moved changes $m$say"

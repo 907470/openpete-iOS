@@ -36,8 +36,7 @@
 /** @brief Convert an actuator byte to a motor intensity in 0..1 equal to the measured reference response.
  *
  * The response is a measurement of the oracle reference's motor output at
- * its default settings, taken with tools/rumble_response_measure.py at the
- * reference head recorded in the header of
+ * its default settings, at the reference head recorded in the header of
  * tests/unit/data/rumble-response/reference.tsv; the function returns that
  * table's row for every byte of each motor, bit for bit, and
  * tests/unit/rumble_response_test.c checks all 512. The small motor is 1 on

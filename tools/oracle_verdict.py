@@ -76,7 +76,7 @@ FIELDS = {
     "scan_watch": (bool, "the anti-piracy store watch is armed"),
     "ident_audit": (bool, "OPENPETE_IDENT_AUDIT is set"),
     "card_left": (str, "the card openpete left, `-` for none"),
-    "card_reference": (str, "the card the reference left, `-` when its capture exported none"),
+    "card_reference": (str, "the card the reference left, `-` when the row names none, which fails it"),
     "music_rt_cleared_min": (int, "least mode_rt_cleared of a full run, -1 when the recipe has none"),
     "music_rt_clear_max": (int, "most reads_rt_clear of a full run, -1 when the recipe has none"),
     "constant_regions": (dict, "regions the recipe declares constant, with their reasons"),
@@ -242,6 +242,9 @@ def check_exit(run):
         # A verifier that stops at a divergence ends the process with 2.
         stopped = code == 2 and run.reason in ("psxtrace-divergence", "psxtrace-eof")
         out.append(fail(f"the run exited with code {code} (reason {run.reason or 'none'})", "stopped" if stopped else ""))
+    key = run.last(r"^openpete-exit: reason=frame-limit frames=\d+ key=(\d+) ")
+    if run.reason == "frame-limit" and run.want["truncate"] and key != str(run.want["truncate"]):
+        out.append(fail(f"the run ended by its limit at {key or 'no count'}, not at the {run.want['truncate']} asked for"))
     allowed = {"psxtrace-eof"} | ({"frame-limit"} if run.want["truncate"] else set())
     if run.reason not in allowed:
         out.append(fail(f"the run ended with reason {run.reason or 'none'}, not {' or '.join(sorted(allowed))}",
@@ -404,16 +407,24 @@ def check_clock(run):
     return out
 
 
+def asked_short(run):
+    """Return whether the run was asked to end early this once; a row that always ends at that VBLANK has numbers, and a card, of its own."""
+    return run.want["truncate"] > 0 and not run.complete and not run.want["replay"].endswith(f" {run.want['truncate']}")
+
+
 def check_replay(run):
-    """What openpete says about replaying the golden is what is stored for it: every line, once, with the same numbers."""
+    """What openpete says about replaying the golden is what is stored for it: every line, once, with the same numbers.
+
+    A run that always ends at the same VBLANK owes a row of its own, named by it, and is held to the numbers it ends with too."""
     path, _, row = run.want["replay"].rpartition(":")
+    short = asked_short(run)
     try:
         stored, seen = replay.read_file(path).get(row), replay.read_log(run.log)
     except (OSError, replay.Malformed) as e:
         return [fail(f"replay: {e}")]
     if not stored:
         return [fail(f"replay: {path} holds nothing for {row}; tools/oracle_replay.py writes it from a run that was looked at")]
-    found = replay.differences(stored, seen, short=run.want["truncate"] > 0 and not run.complete, gte=run.want["gte"])
+    found = replay.differences(stored, seen, short=short, gte=run.want["gte"])
     run.note(f"replay: {len(seen)} lines, {len(found)} other than stored for {row}")
     return [fail("replay: " + text) for text in found[:12]]
 
@@ -548,7 +559,7 @@ def check_regions(run):
 
 
 def check_music(run):
-    """The shared CD body ran; a full run cleared and kept the RT bit within the recipe's bounds."""
+    """The shared CD body ran, and kept the RT bit no more often than the recipe allows; a full run cleared it as often as the recipe asks."""
     row = run.row(r"music: summary: ")
     if not row:
         return [fail("music routing: no summary line (the body never ran)")]
@@ -556,12 +567,11 @@ def check_music(run):
     cleared, reads = run.fields(row, "mode_rt_cleared", "reads_rt_clear")
     if min(cleared, reads) < 0:
         return [fail("music routing: unreadable summary line")]
-    if not run.complete:
-        return []
     least, most = run.want["music_rt_cleared_min"], run.want["music_rt_clear_max"]
     if least < 0 or most < 0:
         return [fail(f"music routing: the recipe lacks MODE_RT_CLEARED_MIN or READS_RT_CLEAR_MAX; measured {cleared} and {reads}")]
-    if cleared < least or reads > most:
+    # What a whole run may do at most, a part of it may not exceed; the least is owed by a whole one alone.
+    if run.complete and cleared < least or reads > most:
         return [fail(f"music routing: mode_rt_cleared={cleared} reads_rt_clear={reads}, expected at least {least} and at most {most}")]
     return []
 
@@ -634,13 +644,15 @@ def check_card(run):
     if not re.search(ENGAGED["card"], run.log, re.M):
         return [vacuous("card image: openpete never loaded the row's card")]
     if run.want["card_reference"] == "-":
-        run.note("card image: the capture exported none; not compared")
-        return []
+        return [fail("card image: the recipe plays on a card and names none that the reference left (CARD1_END)")]
     try:
         left = Path(run.want["card_left"]).read_bytes()
         reference = Path(run.want["card_reference"]).read_bytes()
     except OSError as e:
         return [fail(f"card image: {e}")]
+    if asked_short(run):
+        run.note("card image: not compared, since the run was asked to end before the recording")
+        return []
     differ = sum(a != b for a, b in zip(left, reference)) + abs(len(left) - len(reference))
     if differ or not reference:
         return [fail(f"card image: {differ} byte(s) differ from {run.want['card_reference']}")]
@@ -1021,7 +1033,7 @@ def judge(want, log, checks=CHECKS):
     verdict = FAIL if FAIL in levels else VACUOUS if levels else clean
     return {"schema": SCHEMA, "verdict": verdict, "exit": EXIT[verdict], "game": want["game"], "golden": want["golden"],
             "reference_id": want["reference_id"], "log": "-", "binary": want["binary"], "module": want["module_ran"], "disc": want["disc"], "with": want["with"], "records": run.records, "compared": run.compared, "golden_records": want["records"],
-            "owed": owed, "ran": ran, "unknown_causes": run.unknown, "findings": findings, "notes": run.notes, "allowed": want["allowed"]}
+            "replay": want["replay"], "owed": owed, "ran": ran, "unknown_causes": run.unknown, "findings": findings, "notes": run.notes, "allowed": want["allowed"]}
 
 
 def verdict_line(result):
@@ -1051,7 +1063,7 @@ def one_line(text):
 def unreadable(reason):
     """Return the FAIL for an input that cannot be judged."""
     return {"schema": SCHEMA, "verdict": FAIL, "exit": EXIT[FAIL], "game": "-", "golden": "-", "reference_id": "-", "log": "-", "binary": "-", "module": "-", "disc": "-", "with": [], "records": -1,
-            "compared": -1, "golden_records": -1, "owed": [], "ran": [], "unknown_causes": 0, "notes": [], "allowed": [],
+            "compared": -1, "golden_records": -1, "replay": "-", "owed": [], "ran": [], "unknown_causes": 0, "notes": [], "allowed": [],
             "findings": [{"level": FAIL, "check": "input", "text": reason, "kind": ""}]}
 
 

@@ -54,7 +54,8 @@ done
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-GAME="$(pg_parse_game ${ARGS[@]+"${ARGS[@]}"})" || exit 64
+pg_only "--game: --game= --build-dir=" "$@" || exit 2
+GAME="$(pg_parse_game ${ARGS[@]+"${ARGS[@]}"})" || exit 2
 pg_resolve "$GAME" || exit 64
 [[ -x "$PG_BIN" ]]  || { echo "[autosave] SKIP: no binary $PG_BIN"; exit 64; }
 [[ -f "$PG_DISC" ]] || { echo "[autosave] SKIP: no disc $PG_DISC"; exit 64; }

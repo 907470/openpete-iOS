@@ -1,0 +1,258 @@
+# Every row of the oracle that is owed: the recipes, the recorded play sessions, the
+# cutscenes of the sound check, and the ctest rows that play or judge one of them.
+# Written by `python3 tools/oracle_rows.py write build/linux-release` and reviewed as a
+# change; a row that disappears from the tree and stands here is red
+# (test_oracle_rows.py, ctest oracle_rows_listed).
+recipe spyro-1/demo
+recipe spyro-2/autumn-plains-random
+recipe spyro-2/card-format
+recipe spyro-2/card-full-save
+recipe spyro-2/card-load
+recipe spyro-2/card-save
+recipe spyro-2/card-with-save
+recipe spyro-2/card
+recipe spyro-2/cutscene-intro
+recipe spyro-2/demo
+recipe spyro-3/card-load-country-speedway
+recipe spyro-3/card-load-molten-crater
+recipe spyro-3/card-load
+recipe spyro-3/card-save
+recipe spyro-3/card-with-save
+recipe spyro-3/card
+recipe spyro-3/demo
+session spyro-2/aquaria_towers-s0
+session spyro-2/aquaria_towers-s1
+session spyro-2/aquaria_towers-s1-k3
+session spyro-2/aquaria_towers-s3
+session spyro-2/autumn_plains-s13
+session spyro-2/breeze_harbor-s0
+session spyro-2/breeze_harbor-s3
+session spyro-2/canyon_speedway-s0
+session spyro-2/cloud_temples-s0
+session spyro-2/cloud_temples-s0-k1
+session spyro-2/cloud_temples-s20
+session spyro-2/colossus-s0
+session spyro-2/colossus-s2
+session spyro-2/colossus-s3
+session spyro-2/crushs_dungeon-s0
+session spyro-2/crushs_dungeon-s3
+session spyro-2/crystal_glacier-s0
+session spyro-2/crystal_glacier-s2
+session spyro-2/crystal_glacier-s13
+session spyro-2/dragon_shores-s3
+session spyro-2/dragon_shores-s12
+session spyro-2/fracture_hills-s0
+session spyro-2/fracture_hills-s0-k4b
+session spyro-2/fracture_hills-s1
+session spyro-2/fracture_hills-s2
+session spyro-2/glimmer-s0
+session spyro-2/glimmer-s3
+session spyro-2/gulps_overlook-s2
+session spyro-2/gulps_overlook-s3
+session spyro-2/gulps_overlook-s3-k14b
+session spyro-2/hurricos-s0
+session spyro-2/hurricos-s0-k1
+session spyro-2/hurricos-s3
+session spyro-2/icy_speedway-s1
+session spyro-2/icy_speedway-s2
+session spyro-2/idol_springs-s0
+session spyro-2/idol_springs-s0-k14b
+session spyro-2/idol_springs-s2
+session spyro-2/idol_springs-s11
+session spyro-2/magma_cone-s1
+session spyro-2/metro_speedway-s1
+session spyro-2/metro_speedway-s3
+session spyro-2/metropolis-s2
+session spyro-2/metropolis-s13
+session spyro-2/mystic_marsh-s0
+session spyro-2/mystic_marsh-s1
+session spyro-2/mystic_marsh-s13
+session spyro-2/ocean_speedway-s0
+session spyro-2/ocean_speedway-s12-longer
+session spyro-2/riptos_arena-s2
+session spyro-2/riptos_arena-s13
+session spyro-2/robotica_farms-s2
+session spyro-2/robotica_farms-s10
+session spyro-2/scorch-s0
+session spyro-2/scorch-s2
+session spyro-2/scorch-s2-k3
+session spyro-2/scorch-s3
+session spyro-2/shady_oasis-s0
+session spyro-2/shady_oasis-s1
+session spyro-2/shady_oasis-s3
+session spyro-2/skelos_badlands-s1
+session spyro-2/skelos_badlands-s2
+session spyro-2/skelos_badlands-s10
+session spyro-2/summer_forest-s1
+session spyro-2/summer_forest-s3
+session spyro-2/summer_forest-s10
+session spyro-2/sunny_beach-s0
+session spyro-2/sunny_beach-s3
+session spyro-2/sunny_beach-s12
+session spyro-2/winter_tundra-s0
+session spyro-2/winter_tundra-s0-k1
+session spyro-2/winter_tundra-s1
+session spyro-2/zephyr-s1
+session spyro-2/zephyr-s2
+session spyro-2/zephyr-s13
+session spyro-3/agent_9s_lab-s1
+session spyro-3/agent_9s_lab-s1-k3
+session spyro-3/agent_9s_lab-s2
+session spyro-3/bamboo_terrace-s0
+session spyro-3/bamboo_terrace-s2
+session spyro-3/bamboo_terrace-s3
+session spyro-3/bamboo_terrace-s3-moved
+session spyro-3/bentleys_outpost-s1
+session spyro-3/bentleys_outpost-s2
+session spyro-3/bentleys_outpost-s10
+session spyro-3/bugbot_factory-s13
+session spyro-3/buzzs_dungeon-s2
+session spyro-3/buzzs_dungeon-s2-k1
+session spyro-3/charmed_ridge-s2
+session spyro-3/cloud_spires-s1
+session spyro-3/cloud_spires-s2
+session spyro-3/country_speedway-s1
+session spyro-3/country_speedway-s3-moved
+session spyro-3/country_speedway-s10
+session spyro-3/crawdad_farm-s10
+session spyro-3/crystal_islands-s0
+session spyro-3/crystal_islands-s1
+session spyro-3/crystal_islands-s1-moved
+session spyro-3/crystal_islands-s2
+session spyro-3/crystal_islands-s3
+session spyro-3/desert_ruins-s0
+session spyro-3/desert_ruins-s1
+session spyro-3/desert_ruins-s2
+session spyro-3/desert_ruins-s3
+session spyro-3/dino_mines-s2
+session spyro-3/dino_mines-s2-moved
+session spyro-3/dino_mines-s2-moved-k1
+session spyro-3/dino_mines-s22
+session spyro-3/enchanted_towers-s0
+session spyro-3/enchanted_towers-s0-moved
+session spyro-3/enchanted_towers-s2
+session spyro-3/enchanted_towers-s3
+session spyro-3/evening_lake-s1
+session spyro-3/evening_lake-s1-moved
+session spyro-3/evening_lake-s1-moved-k5
+session spyro-3/evening_lake-s3
+session spyro-3/evening_lake-s21
+session spyro-3/fireworks_factory-s1
+session spyro-3/fireworks_factory-s1-moved
+session spyro-3/fireworks_factory-s2
+session spyro-3/frozen_altars-s0
+session spyro-3/frozen_altars-s1
+session spyro-3/frozen_altars-s13
+session spyro-3/frozen_altars-s21
+session spyro-3/harbor_speedway-s0
+session spyro-3/harbor_speedway-s1
+session spyro-3/harbor_speedway-s2
+session spyro-3/harbor_speedway-s3
+session spyro-3/haunted_tomb-s0
+session spyro-3/haunted_tomb-s0-moved
+session spyro-3/haunted_tomb-s3
+session spyro-3/haunted_tomb-s12
+session spyro-3/honey_speedway-s2
+session spyro-3/honey_speedway-s13
+session spyro-3/icy_peak-s0
+session spyro-3/icy_peak-s0-moved
+session spyro-3/icy_peak-s3
+session spyro-3/lost_fleet-s2
+session spyro-3/lost_fleet-s3
+session spyro-3/lost_fleet-s3-moved
+session spyro-3/lost_fleet-s3-moved-k3
+session spyro-3/lost_fleet-s23
+session spyro-3/lost_fleet-s33
+session spyro-3/midday_gardens-s0
+session spyro-3/midday_gardens-s1
+session spyro-3/midnight_mountain-s13
+session spyro-3/molten_crater-s0
+session spyro-3/molten_crater-s0-moved
+session spyro-3/molten_crater-s0-moved-k2
+session spyro-3/molten_crater-s1
+session spyro-3/molten_crater-s3
+session spyro-3/mushroom_speedway-s0
+session spyro-3/mushroom_speedway-s1
+session spyro-3/scorchs_pit-s1
+session spyro-3/scorchs_pit-s1-k2
+session spyro-3/seashell_shore-s1
+session spyro-3/seashell_shore-s1-moved
+session spyro-3/seashell_shore-s2
+session spyro-3/sgt_byrds_base-s0
+session spyro-3/sgt_byrds_base-s2-moved
+session spyro-3/sgt_byrds_base-s11
+session spyro-3/sgt_byrds_base-s13
+session spyro-3/sheilas_alp-s0
+session spyro-3/sheilas_alp-s3
+session spyro-3/sorceresss_lair-s0
+session spyro-3/sorceresss_lair-s1
+session spyro-3/sorceresss_lair-s2
+session spyro-3/spider_town-s2
+session spyro-3/spider_town-s13
+session spyro-3/spikes_arena-s0
+session spyro-3/spikes_arena-s1
+session spyro-3/spikes_arena-s3
+session spyro-3/spooky_swamp-s0
+session spyro-3/spooky_swamp-s2
+session spyro-3/spooky_swamp-s3
+session spyro-3/spooky_swamp-s3-moved
+session spyro-3/spooky_swamp-s23
+session spyro-3/starfish_reef-s1
+session spyro-3/starfish_reef-s2
+session spyro-3/sunny_villa-s0
+session spyro-3/sunny_villa-s1
+session spyro-3/sunny_villa-s2
+session spyro-3/sunrise_spring-s1
+session spyro-3/sunrise_spring-s13
+session spyro-3/sunrise_spring-s22
+session spyro-3/super_bonus_round-s12
+session spyro-3/super_bonus_round-s13
+cutscene spyro-2/intro:recording,ring
+cutscene spyro-2/ending:ring
+cutscene spyro-3/the_second_warning:ring
+cutscene spyro-3/an_evil_plot_unfolds:ring
+cutscene spyro-3/credits-pitch:ring
+ctest card_autosave tests/harness/check_card_boot.sh --row=autosave | labels=card;savestate;slow SKIP_RETURN_CODE=64
+ctest card_boot tests/harness/check_card_boot.sh | labels=card;savestate;slow SKIP_RETURN_CODE=64
+ctest card_format_reference tests/harness/check_card_boot.sh --row=format-ref | labels=card;oracle;slow SKIP_RETURN_CODE=64
+ctest card_full_save_reference tests/harness/check_card_boot.sh --row=full-save-ref | labels=card;oracle;slow SKIP_RETURN_CODE=64
+ctest card_load_reference tests/harness/check_card_boot.sh --row=load-ref | labels=card;oracle;slow SKIP_RETURN_CODE=64
+ctest card_load_reference_s3 tests/harness/check_card_boot.sh --row=load-ref --game=spyro-3 | labels=card;oracle;slow SKIP_RETURN_CODE=64
+ctest card_save_reference tests/harness/check_card_boot.sh --row=save-ref | labels=card;oracle;slow SKIP_RETURN_CODE=64
+ctest card_save_reference_s3 tests/harness/check_card_boot.sh --row=save-ref --game=spyro-3 | labels=card;oracle;slow SKIP_RETURN_CODE=64
+ctest cd_head tests/harness/check_cd_head.sh | labels=audio;cd;slow SKIP_RETURN_CODE=64
+ctest cutscene_audio tests/harness/check_cutscene_audio.sh | labels=audio;slow SKIP_RETURN_CODE=64
+ctest interrupt_stack python3 tests/harness/test_interrupt_stack.py | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest live_pad cmake -E env REBIND_LEGS=pad REBIND_OUT=BUILD/live-pad tests/harness/check_rebind.sh | labels=input SKIP_RETURN_CODE=64
+ctest loop_trace_spyro-1 tests/harness/check_loop_trace.sh --game spyro-1 | labels=determinism;loop-trace;slow SKIP_RETURN_CODE=64
+ctest loop_trace_spyro-2 tests/harness/check_loop_trace.sh --game spyro-2 | labels=determinism;loop-trace;slow SKIP_RETURN_CODE=64
+ctest loop_trace_spyro-3 tests/harness/check_loop_trace.sh --game spyro-3 | labels=determinism;loop-trace;slow SKIP_RETURN_CODE=64
+ctest own_timing_spyro-1 scripts/check_own_timing.sh PROGRAM stored spyro-1 | labels=oracle;own-timing;slow SKIP_RETURN_CODE=64
+ctest own_timing_spyro-2 scripts/check_own_timing.sh PROGRAM stored spyro-2 | labels=oracle;own-timing;slow SKIP_RETURN_CODE=64
+ctest own_timing_spyro-3 scripts/check_own_timing.sh PROGRAM stored spyro-3 | labels=oracle;own-timing;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_level_memory python3 tests/harness/test_level_memory.py | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_load_regions python3 tests/harness/test_load_regions.py | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match tests/harness/check_psx_oracle.sh | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-2 tests/harness/check_psx_oracle.sh --game spyro-2 | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-2_autumn-plains-random tests/harness/check_psx_oracle.sh --game spyro-2 --recipe games/spyro-2/oracle-autumn-plains-random.conf | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-2_card tests/harness/check_psx_oracle.sh --game spyro-2 --recipe games/spyro-2/oracle-card.conf | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-2_card-with-save tests/harness/check_psx_oracle.sh --game spyro-2 --recipe games/spyro-2/oracle-card-with-save.conf | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-2_cutscene-intro tests/harness/check_psx_oracle.sh --game spyro-2 --recipe games/spyro-2/oracle-cutscene-intro.conf | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-3 tests/harness/check_psx_oracle.sh --game spyro-3 | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-3_card tests/harness/check_psx_oracle.sh --game spyro-3 --recipe games/spyro-3/oracle-card.conf | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-3_card-load-country-speedway tests/harness/check_psx_oracle.sh --game spyro-3 --recipe games/spyro-3/oracle-card-load-country-speedway.conf | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-3_card-load-molten-crater tests/harness/check_psx_oracle.sh --game spyro-3 --recipe games/spyro-3/oracle-card-load-molten-crater.conf | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_match_spyro-3_card-with-save tests/harness/check_psx_oracle.sh --game spyro-3 --recipe games/spyro-3/oracle-card-with-save.conf | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_reextract_spyro-1 OPENPETE_ORACLE_REEXTRACT=1 tests/harness/check_psx_oracle.sh --game spyro-1 | labels=oracle;slow;subtick SKIP_RETURN_CODE=64
+ctest psx_oracle_reextract_spyro-2 OPENPETE_ORACLE_REEXTRACT=1 tests/harness/check_psx_oracle.sh --game spyro-2 | labels=oracle;slow;subtick SKIP_RETURN_CODE=64
+ctest psx_oracle_reextract_spyro-3 OPENPETE_ORACLE_REEXTRACT=1 tests/harness/check_psx_oracle.sh --game spyro-3 | labels=oracle;slow;subtick SKIP_RETURN_CODE=64
+ctest psx_oracle_runahead_spyro-2 tests/harness/check_psx_oracle.sh --game spyro-2 -- --runahead 3 | labels=oracle;runahead;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_runahead_spyro-3 tests/harness/check_psx_oracle.sh --game spyro-3 -- --runahead 3 | labels=oracle;runahead;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_subtick_ram_guard tests/harness/check_subtick_ram_guard.sh | labels=oracle;slow;subtick SKIP_RETURN_CODE=64
+ctest psx_oracle_subtick_ram_guard_spyro-3 tests/harness/check_subtick_ram_guard.sh --game spyro-3 | labels=oracle;slow;subtick SKIP_RETURN_CODE=64
+ctest psx_oracle_windowed OPENPETE_ORACLE_WINDOWED=1 OPENPETE_SUBTICK_RAM_GUARD=1 OPENPETE_PRESENT_RAM_ASSERT=1 scripts/lib/oracle_call.sh 6000 | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_windowed_spyro-2 OPENPETE_ORACLE_WINDOWED=1 OPENPETE_SUBTICK_RAM_GUARD=1 OPENPETE_PRESENT_RAM_ASSERT=1 scripts/lib/oracle_call.sh 5000 --game spyro-2 -- --render-fps 60 | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest psx_oracle_windowed_spyro-3 OPENPETE_ORACLE_WINDOWED=1 OPENPETE_SUBTICK_RAM_GUARD=1 OPENPETE_PRESENT_RAM_ASSERT=1 scripts/lib/oracle_call.sh 4000 --game spyro-3 -- --render-fps 60 | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest rebind tests/harness/check_rebind.sh | labels=input;slow SKIP_RETURN_CODE=64
+ctest soak_session_again python3 scripts/soak_session.py again spyro-2 aquaria_towers-s0 | labels=oracle;slow SKIP_RETURN_CODE=64
+ctest vbl_hold tests/harness/check_vbl_hold.sh --row=hold-on | labels=cd;oracle;slow SKIP_RETURN_CODE=64

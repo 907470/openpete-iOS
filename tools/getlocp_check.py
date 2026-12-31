@@ -15,8 +15,9 @@ in order, whatever it says itself.
 
 Judged is the rate at which the two run on. Their distance must stay what it is,
 each head taken at the VBLANK of its own answer, since the game can ask at
-another VBLANK than in the recording. A head that stands at the run's start has
-to be one that cannot have left it yet by that distance. How large the distance
+another VBLANK than in the recording. A head that stands at the run's start, or is
+still on its way to it from below, has to be one that cannot have left it yet by
+that distance. How large the distance
 is is not judged: openpete's seek takes another time than
 the reference's, and which of the two is nearer to a console is not known
 (docs/src/developer/psx-oracle.md, "The drive's seek").
@@ -89,7 +90,10 @@ def replayed(path):
 
 
 def off_the_middle(start, owed, own, stretch):
-    """How far each answer is off the middle of the run's distances, those taken where both heads have left START."""
+    """How far each answer is off the middle of the run's distances, those taken where both heads have left START.
+
+    A head short of START is on its way there, as ares answers during a seek, and stands for one that waits at it."""
+    owed, own = [(then, max(ref, start)) for then, ref in owed], [(now, max(lba, start), ref) for now, lba, ref in own]
     d = [(lba > start, ref > start, start + (lba - start) * stretch - ref - RATE * (now - then)) for (then, ref), (now, lba, _) in zip(owed, own)]
     both = [x for left, right, x in d if left and right]
     if not both:

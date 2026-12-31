@@ -2,20 +2,20 @@
 # check_shadow_player_weight.sh - the player's smooth shadow darkens the ground
 # about as much as the game's own.
 #
-# The ellipse is projected down onto the ground that is drawn, over a limited
+# The smooth shadow is projected down onto the ground that is drawn, over a limited
 # depth. Where the drawn ground lies deeper than that below the ground the game
-# found, the ellipse draws nothing, while the fan is drawn on its own surface.
+# found, it draws nothing, while the fan is drawn on its own surface.
 #
 # Input: games/<slug>/corpus/shadow-player-weight-corpus.manifest, rows
 #   <bk2> | <vbl>[,<vbl>...]
 # of tick presents.
 #
 # Three runs per row: without the player's shadow (OPENPETE_SHADOW_PLAYER=0),
-# with the fan and with the ellipse (--shadow-quality classic, high). A
+# with the fan and with the smooth outline (--shadow-quality classic, high). A
 # shadow's weight is the sum over all pixels and channels of what it takes from
 # the picture without it. Per VBL (shadow_player_weight.py):
 #   - the fan's weight is at least FLOOR (else VACUOUS);
-#   - the ellipse's weight lies between LEAST and MOST times the fan's.
+#   - the smooth shadow's weight lies between LEAST and MOST times the fan's.
 #
 # Usage: tests/harness/check_shadow_player_weight.sh [--game SLUG] [--build-dir=DIR]
 # Exit 0 PASS, 1 FAIL, VACUOUS, an incomplete capture or a missing corpus
@@ -25,10 +25,11 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
+pg_only "--game: --game= --build-dir=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";; esac
 done
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 FLOOR=20000 LEAST=0.7 MOST=1.4

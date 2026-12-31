@@ -51,6 +51,7 @@ OUT=""
 BUILD_ONLY=0
 SECTION=bus
 prev=""
+pg_only "--build-dir= --out= --out: --build-only --section= --section:" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD_DIR="${a#*=}";;

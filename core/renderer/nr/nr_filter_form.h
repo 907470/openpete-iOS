@@ -47,6 +47,12 @@ void nr_form_answered(rhi_device *dev, const struct openpete_mod_twin *t, struct
  * @return 1 when the device has what there is, 0 when a build is still out. */
 int nr_twins_of(rhi_device *dev, struct openpete_mod_twin *t, unsigned profiles, int now, int whole);
 
+/** @brief Bring the filters of a plan to the front of the list of those drawn last; the oldest beyond its end are forgotten.
+ *
+ * @param last The list, the latest first, NULL where it ends.
+ * @param p The plan. */
+void nr_forms_note(const openpete_filter_t *last[NR_FORMS_KEPT], const nr_filter_plan *p);
+
 /** @brief Hand the device the engine's part of a plan: for each filter of a mod, a module of every engine stage that draws a surface with it.
  *
  * Builds what is missing. A filter that draws the ground alone needs the

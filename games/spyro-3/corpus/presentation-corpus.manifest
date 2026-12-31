@@ -504,5 +504,7 @@ title-demo@bilinear|5280|2||5280|--texture-filter bilinear OPENPETE_TERRAIN_CACH
 # animated terrain; its shader runs once per filter tap.
 sunrise-spring-material@bilinear|2473|2||2473|--skip-to-level sunrise_spring --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1 PRESENTATION_MOD=declarative-example
 # @high: the row under --shadow-quality high. icy-peak-half-on-ice: the player's
-# ellipse across the edge between opaque ground and see-through ice.
+# shadow across the edge between opaque ground and see-through ice.
 icy-peak-half-on-ice@high|1729|2||1729|--skip-to-level icy_peak --player-pose 68219,99233,9948 --shadow-quality high
+# Eight mobys' shadows as circles, near and far.
+enchanted-towers-intro-dialogue@high|1741|50||1741|--shadow-quality high

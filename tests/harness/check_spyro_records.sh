@@ -22,7 +22,7 @@
 #     case's `pairs`, a paired record interpolates and stages within B/2 of
 #     its canonical position.
 #
-# Engagement: the run is VACUOUS (exit 64) unless some case reports two or more model
+# Engagement: the run is VACUOUS (exit 3) unless some case reports two or more model
 # calls on its canonical tick (the multi-record path engaged; cases expecting
 # fewer are the pairing-only rows), and the store-clock record-only arm is
 # reported VACUOUS unless some case's summary reports roll_records >= 1.
@@ -34,14 +34,14 @@
 #
 # Usage: tests/harness/check_spyro_records.sh [--game SLUG] [--filter=SUBSTR]
 #                                       [--build-dir=DIR] [--keep]
-# Exit: 0 PASS, 1 FAIL, 64 SKIP/VACUOUS (prereqs missing or the corpus
-# cannot engage the asserts).
+# Exit: 0 PASS, 1 FAIL, 2 a wrong call (a filter that matches no case
+# included), 3 VACUOUS (no case engaged the asserts), 64 SKIP (prereqs missing).
 set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 
 FILTER=""; BUILD_DIR="build/linux-release"; KEEP=0
 for a in "$@"; do case "$a" in
@@ -50,7 +50,7 @@ for a in "$@"; do case "$a" in
   --keep) KEEP=1;;
   --game|--game=*) ;;   # consumed by pg_parse_game above
   spyro-*) ;;           # the two-word --game SLUG spelling
-  *) echo "usage: $0 [--game SLUG] [--filter=SUBSTR] [--build-dir=DIR] [--keep]" >&2; exit 64;;
+  *) echo "usage: $0 [--game SLUG] [--filter=SUBSTR] [--build-dir=DIR] [--keep]" >&2; exit 2;;
 esac; done
 
 PG_BUILD_DIR="$BUILD_DIR"
@@ -171,9 +171,9 @@ while IFS='|' read -r name src players frame em es ef pairs note extra; do
   esac
 done < "$CORPUS"
 
-if [[ $cases -eq 0 ]]; then echo "[spyro-records] SKIP: no case matched '$FILTER'"; exit 64; fi
+if [[ $cases -eq 0 ]]; then echo "[spyro-records] no case matches '$FILTER'" >&2; exit 2; fi
 [[ $recroll -eq 0 ]] && echo "[spyro-records] VACUOUS: store-clock record-only arm not reached by any case (roll_records=0 everywhere; covered by the injected-state probe)"
 if [[ $fail -ne 0 ]]; then echo "[spyro-records] FAIL ($cases case(s); logs in $OUT)"; exit 1; fi
-if [[ $engaged -eq 0 ]]; then echo "[spyro-records] VACUOUS: no case reported >= 2 model calls on its canonical tick"; exit 64; fi
+if [[ $engaged -eq 0 ]]; then echo "[spyro-records] VACUOUS: no case reported >= 2 model calls on its canonical tick"; exit 3; fi
 echo "[spyro-records] PASS: $cases case(s)"
 exit 0

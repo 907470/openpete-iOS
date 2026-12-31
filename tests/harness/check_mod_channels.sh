@@ -38,7 +38,8 @@ source scripts/lib/game.sh
 # shellcheck source=scripts/lib/xvfb.sh
 source scripts/lib/xvfb.sh
 
-GAME="$(pg_parse_game "$@")" || exit 64
+pg_only "--game: --game=" "$@" || exit 2
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 BIN="$PG_BIN"
 DISC="$PG_DISC"

@@ -45,6 +45,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 GAME=spyro-1
+pg_only "--build-dir= --game=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;

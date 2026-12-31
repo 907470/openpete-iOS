@@ -48,7 +48,7 @@ for a in "$@"; do
         --build-dir=*) BUILD="${a#--build-dir=}";;
         --filter=*)    FILTER="${a#--filter=}";;
         --game=*)      ONLY="${a#--game=}";;
-        *) echo "check_levelwarp: unknown argument $a" >&2; exit 64;;
+        *) echo "check_levelwarp: unknown argument $a" >&2; exit 2;;
     esac
 done
 OUT="${LEVELWARP_OUT:-$BUILD/levelwarp}"

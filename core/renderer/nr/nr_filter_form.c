@@ -105,6 +105,17 @@ int nr_twins_of(rhi_device* dev, struct openpete_mod_twin* t, unsigned profiles,
     return done;
 }
 
+void nr_forms_note(const openpete_filter_t *last[NR_FORMS_KEPT], const nr_filter_plan *p)
+{
+    for (int f = 0; f < RHI_PIPE_FORMS; f++) {
+        if (!p->of[f]) continue;
+        int at = 0;
+        while (at < NR_FORMS_KEPT - 1 && last[at] && last[at] != p->of[f]) at++;
+        memmove(&last[1], &last[0], (size_t)at * sizeof last[0]);   // NOLINT(bugprone-sizeof-expression): an array of pointers
+        last[0] = p->of[f];
+    }
+}
+
 /** @brief Return whether a stage of the engine draws a surface of some channels.
  * @param stage The stage.
  * @param channels Bit c for each OP_CHAN_* value.

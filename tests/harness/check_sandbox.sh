@@ -68,7 +68,7 @@ for a in "$@"; do
         --win-build-dir=*) WIN_BUILD="${a#--win-build-dir=}" ;;
         --platform=*) PLATFORM="${a#--platform=}" ;;
         --strict-real) STRICT_REAL=1 ;;
-        *) echo "[sandbox] unknown argument $a" >&2; exit 64 ;;
+        *) echo "[sandbox] unknown argument $a" >&2; exit 2 ;;
     esac
 done
 

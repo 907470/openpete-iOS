@@ -46,7 +46,7 @@ OUT="build/screenshot-async"
 while (( $# )); do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
-        *) echo "[screenshot-async] unknown argument: $1" >&2; exit 64 ;;
+        *) echo "[screenshot-async] unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 

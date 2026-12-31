@@ -412,11 +412,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # timeline 342 s, frames 82 s on an idle machine; bus 344 s at load 15;
     # services 6 s with the fixture objects cached, 60 s allowed for a cold
     # compile; prepare: the off-thread prepare of a live enable, one run;
-    # filters: a mod's texture filters, 183 s beside other work;
-    # prepare_step: a mod's prepare step at boot, 185 s at load 50).
+    # filters: a mod's texture filters, 183 s beside other work; memory: two
+    # runs, on every game).
     # `ctest -L mods`, or tests/harness/check_mods.sh with no --section for
     # the whole ladder.
-    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370 prepare_step:420)
+    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370 memory:600)
         string(REPLACE ":" ";" _sec_to "${_sec_to}")
         list(GET _sec_to 0 _sec)
         list(GET _sec_to 1 _to)
@@ -431,12 +431,39 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
+    # The two sections about a mod's prepare step, at boot and beside a
+    # running game, one test per part. A part keeps its mods, stores and
+    # displays in a directory of its own, so they run side by side. Measured
+    # alone: boot 127 s, store 43 s, files 278 s on 8 cores at load 5;
+    # tool 55 s at load 70, launcher 174 s, enable 286 s, apply 208 s, waits 149 s, files 183 s,
+    # edits 230 s at load 30; optional 87 s, kept 204 s at load 35. Each TIMEOUT is at least twice that.
+    foreach(_part_to prepare_step.boot:360 prepare_step.store:180 prepare_step.files:600 prepare_step.tool:240 prepare_step.launcher:420
+            prepare_session.enable:600 prepare_session.apply:600 prepare_session.waits:420 prepare_session.files:420
+            prepare_session.edits:600 prepare_session.optional:300 prepare_session.menu:600
+            prepare_session.kept:600)
+        string(REPLACE ":" ";" _part_to "${_part_to}")
+        list(GET _part_to 0 _part)
+        list(GET _part_to 1 _to)
+        string(REPLACE "." "_" _row "${_part}")
+        add_test(NAME mod_ladder_${_row}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_mods.sh
+                         --section ${_part})
+        set_tests_properties(mod_ladder_${_row} PROPERTIES
+            LABELS "slow;mods"
+            PROCESSORS 2
+            TIMEOUT ${_to}
+            ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+
     # The sections that run on the other games, one test per game. debugflags:
     # Spyro 1's table holds no rows, so mod_ladder_games cannot reach them;
     # each run measures 4 s on an idle machine, and TIMEOUT 30 leaves room for
     # the mod compile under load. prepare_step: the boot legs, 25 s at load 50.
     openpete_game_bin(spyro-2 _spyro2_bin _spyro2_args)
-    foreach(_leg debugflags:spyro-2:30 debugflags:spyro-3:30 prepare_step:spyro-2:120 prepare_step:spyro-3:120)
+    foreach(_leg debugflags:spyro-2:30 debugflags:spyro-3:30 memory:spyro-2:600 memory:spyro-3:600
+            prepare_step:spyro-2:120 prepare_step:spyro-3:120
+            prepare_session:spyro-2:120 prepare_session:spyro-3:120)
         string(REPLACE ":" ";" _leg "${_leg}")
         list(GET _leg 0 _sec)
         list(GET _leg 1 _g)
@@ -517,16 +544,21 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
 
     # Materials under the texture filter: a painted colour over transparent
     # texels draws as with the filter off (mat-fx-solid, sixteen headless
-    # runs), and base and a shading written by hand equal the engine's under
+    # runs), a moby shadow's material gets the shadow of the player's setting
+    # (mat-fx-shadow, ten), and base and a shading written by hand equal the engine's under
     # the fog and under the filter (mat-fx-fog, nine runs per game). A change
     # to the filter or to core/mods/mod_mat_link.c runs `ctest -L mod-filter`.
-    # One case alone, four runs of the attract demo, stays in "mods".
+    # Two cases stay in "mods": four runs of the attract demo, and the ten of
+    # the shadow.
     add_test(NAME material_solid_spyro2
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh)
     add_test(NAME material_solid_quick_spyro2
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh
                      --case model-add)
-    set_tests_properties(material_solid_quick_spyro2 PROPERTIES
+    add_test(NAME material_shadow_spyro2
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_material_solid.sh
+                     --case shadow)
+    set_tests_properties(material_solid_quick_spyro2 material_shadow_spyro2 PROPERTIES
         LABELS "mods"
         RESOURCE_LOCK openpete_game
         TIMEOUT 1800
@@ -652,7 +684,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    # Sixteen runs of three to four minutes each on a loaded machine.
+    # 26 runs, sixteen of them three to four minutes each on a loaded machine.
     set_tests_properties(material_solid_spyro2 PROPERTIES TIMEOUT 7200)
     # Up to 26 runs, the ones with the retained cache on the software device the
     # slowest.
@@ -1103,8 +1135,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-    # CD drive head: its rate against every CdlGetlocP answer of the
-    # reference in the Spyro 2/3 attract demos (|diff| <= 2 LBA), and
+    # CD drive head: openpete's own against every CdlGetlocP answer of the
+    # reference in the three attract demos (within 1 LBA of the run's middle), and
     # the XA decoder head's rate on a Spyro 2 boot run (37609/15000 LBA per
     # VBL +- 0.0005). Exit 64 = no golden, binary or disc for any row.
     add_test(NAME cd_head
@@ -1124,8 +1156,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # once with D = 3, both
     # in-binary window checks pass, the drive head matches across legs, and
     # the device-row leaf check ran with no guest write. held=0 is VACUOUS
-    # and fails (exit 2). The cadence row reaches no corpus input and is
-    # not run here. Exit 64 = no golden, binary or disc.
+    # (exit 3). Exit 64 = no golden, binary or disc.
     add_test(NAME vbl_hold
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vbl_hold.sh
                      --build-dir=${CMAKE_BINARY_DIR} --row=hold-on)
@@ -1181,8 +1212,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_verdict.py)
     add_test(NAME getlocp_check_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_getlocp_check.py)
+    add_test(NAME own_timing_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_own_timing.py)
     add_test(NAME oracle_callers_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_callers.py)
+    # The live pad's check on made-up recordings, each with one wrong byte.
+    add_test(NAME live_pad_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_live_pad.py)
+    # What a run of several rows returns, and that ctest still has each oracle row
+    # of tests/harness/oracle_owed.txt.
+    add_test(NAME oracle_rows_selftest
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_oracle_rows.py)
+    add_test(NAME oracle_rows_listed
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/oracle_rows.py check --ctest ${CMAKE_BINARY_DIR})
 
     # Weakened copies of the gate against those tests; for a change to the
     # gate, the verdict program or a caller (ctest -L oracle-mutants).
@@ -1584,6 +1626,13 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME harness_verdicts_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_harness_verdicts.py)
     set_tests_properties(harness_verdicts_selftest PROPERTIES LABELS "fence")
+    # A harness whose row reads Skipped on 64 does not end with it over an
+    # argument or a game it does not know: such a row would never run again
+    # and never be red. The harnesses are called in a copy without a build
+    # or a disc; no game runs.
+    add_test(NAME wrong_calls
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_wrong_calls.py ${CMAKE_BINARY_DIR})
+    set_tests_properties(wrong_calls PROPERTIES LABELS "fence" TIMEOUT 900)
     # The capture helper: a run that exits nonzero, writes no picture or lacks
     # the renderer's bound-words line is refused by pg_capture and by the
     # material fog, solid, odd-tile and texel-bound harnesses, over a used --out
@@ -2598,7 +2647,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             TIMEOUT 1800
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-        # the same rows with the shadow drawn as an ellipse
+        # the same rows with the shadow drawn with its smooth outline
         add_test(NAME shadow_player_subtick_high_${_subtick_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_subtick.sh
                          --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR} --quality=high)
@@ -2607,7 +2656,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             TIMEOUT 1800
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-        # the ellipse darkens the drawn ground about as much as the fan
+        # the smooth shadow darkens the drawn ground about as much as the fan
         add_test(NAME shadow_player_weight_${_subtick_game}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_shadow_player_weight.sh
                          --game ${_subtick_game} --build-dir=${CMAKE_BINARY_DIR})
@@ -3208,6 +3257,19 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+    # The gate's first leg alone: every button, trigger and stick value of the live pad,
+    # as the game reads them.
+    add_test(NAME live_pad
+             COMMAND ${CMAKE_COMMAND} -E env REBIND_LEGS=pad REBIND_OUT=${CMAKE_BINARY_DIR}/live-pad
+                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_rebind.sh
+                     --build-dir=${CMAKE_BINARY_DIR})
+    set_tests_properties(live_pad PROPERTIES
+        LABELS "input"
+        RESOURCE_LOCK openpete_game
+        TIMEOUT 600
+        SKIP_RETURN_CODE 64
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
     # A press ends the attract demo, one row per game: Start held inside the
     # first demo sets the word the game's own press check sets within the tick
     # that reads it, and the title state returns before the demo's recording
@@ -3329,7 +3391,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                                 preview preview-validation preview-hold preview-stop
                                 quit-copy quit-translate quit-build quit-assets quit-mods quit-east-once
                                 quit-east-twice quit-escape quit-close quit-page-sigterm error-refuse error-staged error-build ingest-retry
-                                error-link mods-chip cursor-handoff exit-return exit-return-env exit-return-step exit-direct exit-close exit-fullscreen unsupported-mark)
+                                error-link mods-chip close-x cursor-handoff exit-return exit-return-env exit-return-step exit-return-live-step exit-direct exit-close exit-fullscreen unsupported-mark)
             add_test(NAME launcher_flow_${_launcher_case}
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_launcher_flow.py
@@ -3462,41 +3524,34 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-    # PSX oracle gate - verify openpete gameplay-state RAM matches a
-    # reference emulator (real SCPH1001) baseline tick-for-tick over the 20k-tick
-    # attract-demo soak (4+ level loads + gameplay). The 3 CD-load pool
-    # regions are tolerated only while a load transient heals; every other
-    # region must match bit-exact (see check_psx_oracle.sh / the manifest's
-    # cd_load_transient flag). The golden is generated, not committed: the
-    # script skips without one and names the command that captures it
-    # (see docs/src/developer/psx-oracle.md).
+    # PSX oracle gate - openpete's gameplay-state RAM matches the reference
+    # emulator (ares on SCPH-1001) tick for tick over the 20,000 ticks of the
+    # attract demo (four level loads and more, and gameplay), every region at every
+    # record, on the recorded clock. The golden is generated, not committed: the
+    # script skips without one and names the command that captures it, about 20
+    # minutes (docs/src/developer/psx-oracle.md).
     add_test(NAME psx_oracle_match
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh)
     set_tests_properties(psx_oracle_match PROPERTIES
         LABELS "slow;oracle"
         RESOURCE_LOCK openpete_game
-        TIMEOUT 1800
+        TIMEOUT 900
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
 
-    # The same demo on the golden of the reference this checkout builds, as a
-    # clock row, and its negative control: a golden with one flipped bit in each
-    # region a level load fills. The first run captures the golden (about 20
-    # minutes); the control is fifteen runs up to the first load.
-    add_test(NAME psx_oracle_match_spyro-1_ares
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
-                     --game spyro-1 --recipe games/spyro-1/reference-ares/oracle.conf)
+    # Its negative control: a golden with one flipped bit in each region a level
+    # load fills, fifteen runs up to the first load.
     add_test(NAME psx_oracle_load_regions
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_load_regions.py)
-    set_tests_properties(psx_oracle_match_spyro-1_ares psx_oracle_load_regions PROPERTIES
+    set_tests_properties(psx_oracle_load_regions PROPERTIES
         LABELS "slow;oracle"
         RESOURCE_LOCK openpete_game
         TIMEOUT 5400
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}")
-    set_tests_properties(psx_oracle_load_regions PROPERTIES DEPENDS psx_oracle_match_spyro-1_ares)
+    set_tests_properties(psx_oracle_load_regions PROPERTIES DEPENDS psx_oracle_match)
 
     # Every callback run for an interrupt starts on the stack the game's library
     # sets up, read from its executable; no golden is needed.
@@ -3518,48 +3573,50 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         set_tests_properties(psx_oracle_match_${_g} PROPERTIES
             LABELS "slow;oracle"
             RESOURCE_LOCK openpete_game
-            TIMEOUT 1800
-            SKIP_RETURN_CODE 64
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            ENVIRONMENT "OPENPETE_BIN=${_gbin}")
-
-        # The demo on the golden of the reference this checkout builds, level
-        # memory included. scripts/capture_golden.sh makes the golden (about 30 minutes).
-        add_test(NAME psx_oracle_match_${_g}_ares
-                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
-                         --game ${_g} --recipe games/${_g}/reference-ares/oracle.conf)
-        set_tests_properties(psx_oracle_match_${_g}_ares PROPERTIES
-            LABELS "slow;oracle"
-            RESOURCE_LOCK openpete_game
-            TIMEOUT 5400
+            TIMEOUT 900
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
     endforeach()
 
-    # Spyro 3 with a card in slot 1, played by a movie: a new game saves, and the
-    # save is loaded. The only recordings in which a VBLANK is due at a store,
-    # and in which one charged at the anchor is followed by a drive event.
-    # Spyro 2's say where the reference's card driver gives a transfer up: on the
-    # blank card, on a full one, and for the length of the attract demo. In
-    # autumn-plains-random a VBLANK is due at a load openpete's renderer makes too.
-    foreach(_case spyro-3:card-save spyro-3:card-load spyro-2:card-save spyro-2:card-full-save spyro-2:card
-            spyro-2:card-load spyro-2:card-format spyro-2:card-with-save spyro-2:cutscene-intro spyro-2:autumn-plains-random
+    # The attract demo with a card in slot 1, blank or holding the game's save
+    # (Spyro 2's say where the reference's card driver gives a transfer up), the
+    # intro cutscene, a save loaded into two levels, and random play in Autumn
+    # Plains, where a VBLANK is due at a load openpete's renderer makes too. The
+    # recordings that save, load or format are played by the card_*_reference rows,
+    # which run this gate and compare the cards beside it.
+    foreach(_case spyro-2:card spyro-2:card-with-save spyro-2:cutscene-intro spyro-2:autumn-plains-random
             spyro-3:card spyro-3:card-with-save spyro-3:card-load-country-speedway spyro-3:card-load-molten-crater)
         string(REPLACE ":" ";" _case ${_case})
         list(GET _case 0 _g)
         list(GET _case 1 _row)
         openpete_game_bin(${_g} _gbin _gargs)
-        add_test(NAME psx_oracle_match_${_g}_ares_${_row}
+        add_test(NAME psx_oracle_match_${_g}_${_row}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
-                         --game ${_g} --recipe games/${_g}/reference-ares/oracle-${_row}.conf)
-        set_tests_properties(psx_oracle_match_${_g}_ares_${_row} PROPERTIES
+                         --game ${_g} --recipe games/${_g}/oracle-${_row}.conf)
+        set_tests_properties(psx_oracle_match_${_g}_${_row} PROPERTIES
             LABELS "slow;oracle"
             RESOURCE_LOCK openpete_game
-            TIMEOUT 5400
+            TIMEOUT 900
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
             ENVIRONMENT "OPENPETE_BIN=${_gbin}")
+    endforeach()
+
+    # The demo on openpete's own timing, with no recording: what it does at each
+    # VBLANK against games/<game>/manifest/own-timing.txt. The rows above deliver a
+    # VBLANK where the reference had it, inside a tick's work too; in play it comes
+    # where the game waits, and this row alone runs so.
+    foreach(_g spyro-1 spyro-2 spyro-3)
+        openpete_game_bin(${_g} _gbin _gargs)
+        add_test(NAME own_timing_${_g}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_own_timing.sh ${_gbin} stored ${_g})
+        set_tests_properties(own_timing_${_g} PROPERTIES
+            LABELS "slow;oracle;own-timing"
+            RESOURCE_LOCK openpete_game
+            TIMEOUT 900
+            SKIP_RETURN_CODE 64
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 
     # The same rows go red on a spoiled hash and on a changed byte of each piece
@@ -3573,7 +3630,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         ENVIRONMENT "OPENPETE_BIN=${_spyro1_bin}"
-        DEPENDS "psx_oracle_match_spyro-1_ares;psx_oracle_match_spyro-2_ares;psx_oracle_match_spyro-3_ares")
+        DEPENDS "psx_oracle_match;psx_oracle_match_spyro-2;psx_oracle_match_spyro-3")
 
     # The runahead rows, Spyro 2 and 3: the full golden under --runahead 3.
     # The reference's schedule refuses every in-memory state load, so no
@@ -3581,6 +3638,9 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # reference: the rows prove speculation exact (held input, libpad's
     # per-VBL pad-buffer rewrite), not the committed timeline. VACUOUS when
     # runahead never armed or ran no speculation (check_psx_oracle.sh).
+    # The replay's numbers of these rows are their own (`... clock runahead 3` in
+    # manifest/replay.txt): the staged pad is checked once a turn of the host loop,
+    # and runahead settles several VBLANKs in one turn, so it is checked less often.
     foreach(_g spyro-2 spyro-3)
         openpete_game_bin(${_g} _gbin _gargs)
         add_test(NAME psx_oracle_runahead_${_g}
@@ -3588,27 +3648,6 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                          --game ${_g} -- --runahead 3)
         set_tests_properties(psx_oracle_runahead_${_g} PROPERTIES
             LABELS "slow;oracle;runahead"
-            RESOURCE_LOCK openpete_game
-            TIMEOUT 1800
-            SKIP_RETURN_CODE 64
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            ENVIRONMENT "OPENPETE_BIN=${_gbin}")
-    endforeach()
-
-    # Live controller input against the reference emulator, one row per game: the
-    # game's timed pad stream (tests/livepad/) through openpete's live input
-    # path and through the reference's live mapping (-bk2-phys), Spyro's
-    # position and every region compared per record on the clock row
-    # (tests/harness/check_livepad.sh) under openpete's default
-    # --stick-response, console; skips on a build without the flag, or
-    # without the fork's -bk2-phys.
-    # Run by `ctest -L livepad`; `slow` keeps it out of the default run.
-    foreach(_g spyro-1 spyro-2 spyro-3)
-        openpete_game_bin(${_g} _gbin _gargs)
-        add_test(NAME livepad_${_g}
-                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_livepad.sh --game ${_g})
-        set_tests_properties(livepad_${_g} PROPERTIES
-            LABELS "slow;livepad"
             RESOURCE_LOCK openpete_game
             TIMEOUT 1800
             SKIP_RETURN_CODE 64
@@ -4114,140 +4153,42 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
-    # The Spyro 2 save along s2-create-save.bk2 against the reference emulator's
-    # capture of the same movie (games/spyro-2/oracle-card-save.conf): every
-    # record's gameplay-state regions, the card image each side left, and
-    # the 40 sectors of the save each side wrote. The capture is generated on
-    # the first run; skips (exit 64) without the reference emulator, the binary or the
-    # disc.
+    # The memory card against the reference's recordings of the same movies, on
+    # the recorded clock (tests/harness/check_card_boot.sh, the recipes under
+    # games/<game>/): every record, the card image each side left
+    # and the card commands of each side. A save along s2-create-save.bk2 and
+    # s3-create-save.bk2; an unformatted card formatted and saved to along
+    # s2-format-card.bk2; the save movie on a card holding 15 foreign saves; the
+    # save loaded along s2-load-save.bk2 and s3-load-save.bk2 from the card the
+    # save recording left. Spyro 3's two are the only recordings in which a VBLANK
+    # is due at a store, and in which one charged at the anchor is followed by a
+    # drive event. Each skips (exit 64) without the reference, the binary
+    # or the disc.
     add_test(NAME card_save_reference
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
                      --build-dir=${CMAKE_BINARY_DIR} --row=save-ref)
-    set_tests_properties(card_save_reference PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The same Spyro 2 save movie along 600 records under the clock row
-    # (games/spyro-2/oracle-card-save-clock.conf, its own capture): past the
-    # save, the level takes a VBLANK inside the game tick that only the clock
-    # row delivers where the reference took it.
-    add_test(NAME card_save_reference_clock
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=save-ref-clock)
-    set_tests_properties(card_save_reference_clock PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # Spyro 2 formats an unformatted card and saves to it along
-    # games/spyro-2/bk2/s2-format-card.bk2 against the fork's capture of the
-    # same movie (games/spyro-2/oracle-card-format.conf, 500 records): every
-    # record and the card image each side left.
-    add_test(NAME card_format_reference
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=format-ref)
-    set_tests_properties(card_format_reference PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The same format movie along 800 records under the clock row
-    # (games/spyro-2/oracle-card-format-clock.conf, its own capture): from
-    # record 502 the level takes a VBLANK inside the game tick that only the
-    # clock row delivers where the reference took it.
-    add_test(NAME card_format_reference_clock
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=format-ref-clock)
-    set_tests_properties(card_format_reference_clock PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The Spyro 2 save movie on a full card (15 foreign one-block saves,
-    # tests/harness/make_full_card.py) along 520 records under the clock row
-    # (games/spyro-2/oracle-card-full-save-clock.conf, its own capture): every
-    # record, the card image each side left, the foreign saves kept, no save
-    # created, and the same block-0 sectors written on each side.
-    add_test(NAME card_full_save_reference_clock
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=full-save-ref-clock)
-    set_tests_properties(card_full_save_reference_clock PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The Spyro 3 save along games/spyro-3/bk2/s3-create-save.bk2 against the
-    # fork's capture of the same movie (games/spyro-3/oracle-card-save.conf):
-    # every record, the card image each side left, and the 59 sectors of the
-    # save each side wrote.
     add_test(NAME card_save_reference_s3
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
                      --build-dir=${CMAKE_BINARY_DIR} --row=save-ref --game=spyro-3)
-    set_tests_properties(card_save_reference_s3 PROPERTIES
-        LABELS "slow;card;oracle"
-        RESOURCE_LOCK openpete_game
-        TIMEOUT 2400
-        SKIP_RETURN_CODE 64
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The save loaded from the title against the fork's capture of the same
-    # movie (games/<game>/oracle-card-load.conf, games/<game>/bk2/s2-load-save.bk2
-    # or s3-load-save.bk2), both sides booting the card the save capture
-    # left: every record, the card image each side left, and each
-    # asynchronous read of the save (fd, one lseek per read, the file span's
-    # sectors and bytes, the reference's sectors and cadence).
+    add_test(NAME card_format_reference
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
+                     --build-dir=${CMAKE_BINARY_DIR} --row=format-ref)
+    add_test(NAME card_full_save_reference
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
+                     --build-dir=${CMAKE_BINARY_DIR} --row=full-save-ref)
     add_test(NAME card_load_reference
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=load-ref --game=spyro-2)
+                     --build-dir=${CMAKE_BINARY_DIR} --row=load-ref)
     add_test(NAME card_load_reference_s3
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
                      --build-dir=${CMAKE_BINARY_DIR} --row=load-ref --game=spyro-3)
-    # Spyro 2's load into the level, 1300 records under the clock row
-    # (games/spyro-2/oracle-card-load-clock.conf): the level takes VBLANKs
-    # inside the game tick that only the clock row delivers where the
-    # reference took them; the stock row's 330 records end before it.
-    add_test(NAME card_load_reference_clock
-             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_card_boot.sh
-                     --build-dir=${CMAKE_BINARY_DIR} --row=load-ref-clock)
-    set_tests_properties(card_load_reference card_load_reference_s3 card_load_reference_clock PROPERTIES
+    set_tests_properties(card_save_reference card_save_reference_s3 card_format_reference
+                         card_full_save_reference card_load_reference card_load_reference_s3 PROPERTIES
         LABELS "slow;card;oracle"
         RESOURCE_LOCK openpete_game
         TIMEOUT 3600
         SKIP_RETURN_CODE 64
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-
-    # The card-present oracle goldens over the 20k attract demo: slot 1 holds
-    # the blank formatted card (games/<game>/oracle-card.conf) or the card
-    # holding the game's save (games/<game>/oracle-card-with-save.conf, whose
-    # first capture also captures the save reference that leaves the card);
-    # slot 2 is empty.
-    foreach(_g spyro-2 spyro-3)
-        openpete_game_bin(${_g} _gbin _gargs)
-        add_test(NAME psx_oracle_card_${_g}
-                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
-                         --game ${_g} --recipe games/${_g}/oracle-card.conf)
-        add_test(NAME psx_oracle_card_with_save_${_g}
-                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_psx_oracle.sh
-                         --game ${_g} --recipe games/${_g}/oracle-card-with-save.conf)
-        set_tests_properties(psx_oracle_card_${_g} psx_oracle_card_with_save_${_g} PROPERTIES
-            LABELS "slow;card;oracle"
-            RESOURCE_LOCK openpete_game
-            TIMEOUT 3600
-            SKIP_RETURN_CODE 64
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            ENVIRONMENT "OPENPETE_BIN=${_gbin}")
-    endforeach()
 
     # Sub-tick present gameplay-state gate. The psx oracle replays canonical
     # ticks only, so an intermediate present that writes gameplay-readable RAM

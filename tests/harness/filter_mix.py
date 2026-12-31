@@ -125,7 +125,7 @@ def judge_pixels(v, tag):
         lost = ~good & ~clip & ~blind
         wrong += int(lost.sum())
         worst = max(worst, int(off[lost].max(initial=0)))
-    changed = one + layers + clipped + white
+    changed = one + layers + clipped      # what is not judged shows nothing
     say(wrong == 0 and changed >= MIN and clipped * 1000 <= changed and white <= WHITE,
         f"{v.name}: {tag}: {one} px as the channel alone, {layers} as the sum of layers, {clipped} by the colours short of 0 and 255, {white} white and not judged, "
         f"{same} as nearest, {wrong} wrong{f' (by up to {worst})' if wrong else ''}")
@@ -176,8 +176,9 @@ def judge_pipes(v):
         say(n > base if ground else n == base, f"{v.name}: {tag}: {n} neighbour tables under {'filtered' if ground else 'sharp'} ground, {base} under nearest")
 
 
-for line in sys.stdin.read().split("\n"):
-    if not line.strip(): continue
+views = [line for line in sys.stdin.read().split("\n") if line.strip()]
+say(bool(views), f"{len(views)} view(s) to judge")
+for line in views:
     view = View(*line.split("|"))
     judge_channels(view)
     if view.full:

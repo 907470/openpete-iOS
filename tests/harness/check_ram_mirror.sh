@@ -38,7 +38,7 @@
 #
 # Usage: tests/harness/check_ram_mirror.sh [--game spyro-1|spyro-2|spyro-3]...
 #            [--row x|y]... [--control BIN | --conflict]
-# Exit 0 PASS, 1 FAIL, 64 bad usage or no binary or disc.
+# Exit 0 PASS, 1 FAIL, 2 bad usage, 64 no binary or disc.
 set -u
 export OPENPETE_VIBRATION=0
 cd "$(dirname "$0")/../.."
@@ -52,11 +52,12 @@ while (( $# )); do
         --row) ROWS+=("$2"); shift ;;
         --control) CONTROL="$2"; shift ;;
         --conflict) CONFLICT=1 ;;
-        *) echo "ram-mirror: unknown argument $1" >&2; exit 64 ;;
+        *) echo "ram-mirror: unknown argument $1" >&2; exit 2 ;;
     esac
     shift
 done
 (( ${#GAMES[@]} )) || GAMES=(spyro-1 spyro-2 spyro-3)
+for g in "${GAMES[@]}"; do pg_parse_game --game "$g" >/dev/null || exit 2; done
 (( ${#ROWS[@]} )) || ROWS=(x y)
 [[ -n "$CONTROL" || "$CONFLICT" == 1 ]] && ROWS=(x)
 WORK="${RAM_MIRROR_WORK:-build/linux-release/ram-mirror}"

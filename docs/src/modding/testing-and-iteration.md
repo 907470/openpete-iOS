@@ -50,6 +50,10 @@ over; the [arena](glossary.md#arena) does. A mod disabled in the Mods tab
 stays disabled. Rewind and runahead history recorded before the reload
 is discarded.
 
+For a mod with a [prepare step](prepare.md), a change of any file the step may
+read, or of `mod.toml`, makes the files again beside the game, and the reload
+follows when they are there. When the step fails, the running mod stays.
+
 `--mod-hot-reload 0` turns it off when the variable or the config file
 turns it on. It is off by default and is read at launch.
 
@@ -113,6 +117,12 @@ produces no output at all is diagnosed from these two files.
 | ++esc++ | Open and close the settings menu. |
 
 `--keys-report` prints the live map, including rebindings.
+
+## Running a prepare step alone
+
+[Work on a step](prepare.md#work-on-a-step) lists how to run a mod's prepare
+step without playing, how to run it again when no input changed, and how to test
+that it makes the same files each time.
 
 ## CLI args for scripted runs
 

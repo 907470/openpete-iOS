@@ -53,7 +53,8 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-GAME="$(pg_parse_game "$@")" || exit 64
+pg_only "--game: --game= --pre-fix-bin= --pre-fix-bin:" "$@" || exit 2
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 PRE_BIN=""
 while [ $# -gt 0 ]; do

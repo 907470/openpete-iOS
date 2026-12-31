@@ -39,10 +39,19 @@ op_oracle_environment() {
                 echo "[psx-oracle] WARNING: $k=${!k} from the environment; allowed: $reason"
                 ALLOWED+=("$k=${!k}: $reason") ;;
             OPENPETE_ORACLE_*|OPENPETE_BIN|OPENPETE_DISC|OPENPETE_BIOS|OPENPETE_SANDBOX*|OPENPETE_CARD_DIR|OPENPETE_CARD_GUARD|\
-            OPENPETE_BACKGROUND|OPENPETE_VIBRATION|OPENPETE_HARNESS_*|OPENPETE_REFERENCE_DIR|OPENPETE_TSAN_*|OPENPETE_THREAD_ROLE_*) ;;
+            OPENPETE_BACKGROUND|OPENPETE_VIBRATION|OPENPETE_OWN_TIMING_KEEP|OPENPETE_BENCH_DIR|OPENPETE_HARNESS_*|OPENPETE_TSAN_*|OPENPETE_THREAD_ROLE_*) ;;
             *) WITH+=("$k=${!k}") ;;
         esac
     done
+}
+
+# op_tolerated GAME REFERENCE TRACE: print the list of tolerated differences the row
+# is held to: the golden's own, named after it with its reference before it, or
+# `strict`, which holds none.
+op_tolerated() {
+    local list
+    list="games/$1/manifest/tolerated/$2-$(basename "$3" .bin).toml"
+    if [[ -f "$list" ]]; then printf '%s\n' "$list"; else echo strict; fi
 }
 
 # op_oracle_flags FLAG...: hold the flags a caller forwards. They come after
@@ -74,20 +83,12 @@ op_oracle_outputs() {
 }
 
 # op_golden_accepted GAME TRACE: whether the golden is the one that was
-# captured. One no script can capture again is held to its pinned digest over
-# every file of it and what else the row reads; one of a reference this
-# checkout builds to its manifest: every file, the anchor, the capture's
-# options and address lists, the disc and the BIOS. Reads the recipe's
-# variables and what op_reference left (REFERENCE, REF_ID, REF_CAPTURE).
+# captured, by its manifest: every file, the anchor, the capture's options and
+# address lists, the disc and the BIOS, and whether that manifest is the committed
+# one (baselines/oracle/goldens.sha256). Reads the recipe's variables and what
+# op_reference left (REFERENCE, REF_ID).
 op_golden_accepted() {
-    local game="$1" trace="$2" extra=() lists=() bios dir f rc=0
-    if [[ "$REF_CAPTURE" != yes ]]; then
-        [[ -n "${CARD1_FIXTURE:-}" && -f "$CARD1_FIXTURE" ]] && extra+=("card=$CARD1_FIXTURE")
-        [[ -n "${MOVIE:-}" && -f "$MOVIE" ]] && extra+=("movie=$MOVIE")
-        [[ -n "${MOVIE:-}" && -f "$MOVIE.args" ]] && extra+=("movie-flags=$MOVIE.args")
-        python3 tools/oracle_goldens.py check "$game" "$trace" "${extra[@]}"
-        return
-    fi
+    local game="$1" trace="$2" lists=() bios dir f rc=0
     if [[ -n "${OPENPETE_BIOS:-}" && ! -f "$OPENPETE_BIOS" ]]; then
         echo "[psx-oracle] OPENPETE_BIOS=$OPENPETE_BIOS is not a file" >&2
         return 1
@@ -98,13 +99,29 @@ op_golden_accepted() {
     if op_reference_lists "$game" "$dir" "${CAPTURE_ARGS[@]}"; then
         for f in "${REF_LISTS[@]}"; do lists+=(--list "$f"); done
         python3 tools/reference/golden_manifest.py verify "$trace" --reference "$REFERENCE" --id "$REF_ID" --game "$game" \
-            --records "$FRAMES" --anchor-pc "$ANCHOR_PC" "${lists[@]}" "${bios[@]}" --disc "$DISC" -- "${CAPTURE_ARGS[@]}" || rc=1
+            --records "$FRAMES" --anchor-pc "$ANCHOR_PC" --pins baselines/oracle/goldens.sha256 "${lists[@]}" "${bios[@]}" --disc "$DISC" -- "${CAPTURE_ARGS[@]}" || rc=1
     else
         rc=1
     fi
     rm -rf "${dir:?}"
     return "$rc"
 }
+
+# op_recipe_golden GAME RECIPE: print the path of the recipe's golden, once it is
+# accepted. Returns 64 when it is not there, 2 when it is not the one that was
+# captured, or not with this checkout; stderr says which.
+op_recipe_golden() (
+    GOLDEN="" DISC="" FRAMES="" ANCHOR_PC="" REFERENCE="" CAPTURE_ARGS=()
+    # shellcheck disable=SC1090
+    source "$2" >/dev/null || exit 2
+    # shellcheck source=scripts/lib/reference.sh
+    source scripts/lib/reference.sh
+    op_reference "$REFERENCE" || exit 2
+    DISC="${OPENPETE_DISC:-$DISC}"
+    [[ -n "$GOLDEN" && -f "$GOLDEN" ]] || { echo "golden ${GOLDEN:-of $2} missing" >&2; exit 64; }
+    op_golden_accepted "$1" "$GOLDEN" >&2 || { echo "golden $GOLDEN is not the one that was captured, or not with this checkout" >&2; exit 2; }
+    printf '%s\n' "$GOLDEN"
+)
 
 # op_program_path PROGRAM PATH: PATH as PROGRAM reads it and prints it, the
 # Windows spelling for a Windows exe.

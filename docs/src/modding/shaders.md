@@ -67,7 +67,7 @@ that uses an id below 100 keeps its default too, unless its contract file
 declares that id. In a vertex stage the engine sets 0, 1 and 6.
 
 To ship without source, place `<path>.spv` where no source sits beside
-it (a source that the mod's [prepare step](manifest.md#prepare) makes does not
+it (a source that the mod's [prepare step](prepare.md) makes does not
 count), with a `<path>.spv.ihash` sidecar holding the interface hash of the
 SDK it was built against. The module is the one the engine built from the
 source: for `shaders/crt.frag` the file
@@ -79,6 +79,13 @@ digits change with the source, so a script finds it by the pattern
 refuses the shader, and the log line names
 the running SDK's hash for it, to be copied into the sidecar of a module
 built with that SDK.
+
+Ship a material for terrain with its source. Without it the ground keeps the
+game's own look unless the player runs with `--terrain-cache 0`: the engine
+compiles a module of its own from the source for the ground it retains
+([Declare a material in the manifest](#declare-a-material-in-the-manifest)
+names the two ways terrain is drawn). The log warns of such a material when it
+loads.
 
 A module is held to the contract file it was built against and to every
 file that one includes: `openpete_shader_api.glsl`,
@@ -204,11 +211,11 @@ and `material_register` refuses the same channel with one log line and
 `declarative-example` is a complete example: one manifest,
 asset files and one `.frag`.
 
-Terrain is drawn two ways: near and changing geometry is walked per
-present; the rest is retained in GPU buffers. The engine compiles a
-material's `.frag` once per path and gates both with the same occlusion
-verdicts, so one shader covers both, and a terrain material does not
-reduce the retained set.
+Terrain is drawn two ways: retained in GPU buffers, near and changing
+geometry included, or, with `--terrain-cache 0` and on a software renderer,
+walked per present. The engine compiles a material's `.frag` once per path
+and gates both with the same occlusion verdicts, so one shader covers both,
+and a terrain material does not reduce the retained set.
 
 ### Register a material from C
 
@@ -471,6 +478,15 @@ path includes `openpete_psx_decal.glsl` instead; the function and body
 are unchanged and the engine picks the include from the draw path. The
 occlusion verdict is applied before `op_material` runs. Shadows blend
 subtractively, so a brighter tint darkens the ground more.
+
+With `--shadow-quality high` the shadow is a smooth circle instead of the
+game's sprite. `base` is then the circle's colour, with alpha 0 outside it, so
+a material that tints or scales `base` follows the circle with no change.
+Three kinds of material keep the sprite: one that reads it itself, a prebuilt
+shader from an SDK older than the setting, until it is built again, and one
+that computes its own shape from `op_uv()`. The circle has no texels, so a
+texture filter leaves it alone. A mod that replaces the sprite's picture in
+VRAM shows with `classic` only.
 
 `mods/channel-gallery` registers one highlight shader once per channel
 with a different selector each time, toggled live; it shows what each

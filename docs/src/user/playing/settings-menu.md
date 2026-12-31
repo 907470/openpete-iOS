@@ -92,6 +92,18 @@ opens the [dev overlay](dev-overlay.md) at the top of its Settings tab, where mo
 settings and, under [Controls](dev-overlay.md#controls), the key bindings are. When the overlay is not available it shows
 **NOT AVAILABLE**.
 
+## MOD FILES
+
+Some mods make files from your own disc when they are switched on or one of
+their settings changes. The game goes on meanwhile, and the menu has a row
+**MOD FILES** <!-- id: menu:menu.modfiles --> that shows how far that is.
+When several mods do so, it shows the first one, and the line below the list
+says how many more there are.
+
+The first press on the row changes it to **CANCEL?**; the second stops it.
+The mod then stays as it was before. The files a mod has made are on the
+[Mods tab](dev-overlay.md#files-a-mod-makes).
+
 ## EXIT GAME
 
 The first press on **EXIT GAME** <!-- id: menu:menu.quit --> changes the row

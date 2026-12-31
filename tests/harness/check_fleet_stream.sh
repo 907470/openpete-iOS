@@ -49,6 +49,7 @@ set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/presentation-game.sh
 source scripts/presentation-game.sh
+pg_only "" "$@" || exit 2
 # shellcheck source=scripts/corpus-resume.sh
 source scripts/corpus-resume.sh
 python3 -c "import PIL" 2>/dev/null || { echo "[fleet-stream] SKIP: PIL unavailable"; exit 64; }

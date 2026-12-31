@@ -74,7 +74,7 @@ source scripts/lib/game.sh
 # shellcheck source=scripts/lib/xvfb.sh
 source scripts/lib/xvfb.sh
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 
 OUT_DIR="/tmp/openpete-mod-imgui"
 FRAMES=900
@@ -87,7 +87,7 @@ for arg in "$@"; do
         --game|--game=*) ;;   # consumed by pg_parse_game above
         spyro-*)         ;;   # the two-word --game SLUG spelling
         --help|-h)  sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) echo "unknown arg: $arg" >&2; exit 64 ;;
+        *) echo "unknown arg: $arg" >&2; exit 2 ;;
     esac
 done
 

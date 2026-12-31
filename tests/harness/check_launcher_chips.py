@@ -42,17 +42,19 @@ Cases:
             crossfade (the label changes at its midpoint, 1.25 s on the sky clock) and restarts the
             rotation: the next label change follows the press by the 2.5 s crossfade, the 8 s hold
             and the next crossfade's midpoint (11.75 s), within CLOCK_TOL.
-  update    the update chip on the empty library's game page, each state pinned by
-            OPENPETE_UPDATE_CHECK_FAKE (idle, checking, failed, uptodate, available:v9.9.9) at 1280x800 and
-            the longest line (available) at every window preset: page.update.panel 12 layout px from the
-            right and top edges, the text 8 x 6 layout px inside it, or 6 layout px after the light or
+  update    the X and the update chip on the empty library's game page, each state pinned by
+            OPENPETE_UPDATE_CHECK_FAKE (idle, checking, failed, uptodate, available:v9.9.9, and available with
+            LONG_TAG) at UPDATE_SIZES and available:v9.9.9 at every window preset: close.panel
+            12 layout px from the right and top edges, its X centred in it; page.update.panel as tall, its right
+            edge 8 layout px left of close.panel, the text 8 x 6 layout px inside it, or 6 layout px after the light or
             spinner (a square of the text height 8 layout px inside the box) that the state draws and no
             other, the logged line naming the state, the box clear of the Mods chip's box and of the
-            title; and with off, no page.update item.
+            title; and with off, no page.update item and the X in the same place.
   update-input  the update chip's commands with Available pinned and OPENPETE_LAUNCHER_OPEN_URL_STUB=1:
             up from the boxes to the Mods chip, right to the update chip, Enter presses it (the site URL
-            logged as opened), left back to the Mods chip, down back to the box; a click on page.update
-            presses it too; a click on a pinned idle chip starts no request.
+            logged as opened), right to the X and left back, left back to the Mods chip, down back to the box; a
+            click on page.update presses it too; up, right twice and Space press the X, which quits; a click on a
+            pinned idle chip starts no request.
   update-roundtrip  the real check against a loopback server answering v0.0.2, the running version
             standing in as v0.0.1 (OPENPETE_UPDATE_CHECK_FAKE=version:v0.0.1,
             OPENPETE_UPDATE_CHECK_URL=http://127.0.0.1:<port>/api/latest): the first run logs the GET,
@@ -95,7 +97,7 @@ PROGRESS_BAND = 0.10                 # the Linux weights replayed over their eig
 # 0.089-0.173 at 2.5-7).
 PROGRESS_MAX_OTHERS = 3.0
 FIRST_BOOT = ("COPYING", "READING", "TRANSLATING", "BUILDING", "LINKING")
-CHIP_PX, CHIP_PAD_X, CHIP_PAD_Y, CHIP_MARGIN, SPIN_GAP = 10.0, 8.0, 6.0, 12.0, 6.0
+CHIP_PX, CHIP_PAD_X, CHIP_PAD_Y, CHIP_MARGIN, SPIN_GAP, CHIP_GAP = 10.0, 8.0, 6.0, 12.0, 6.0, 8.0
 CLICK_MS = 1000
 CLOCK_TOL = 0.35                     # s on the sky clock: one present period at llvmpipe's rate
 SHADER_ENV = {"OPENPETE_PRECOMPILE_FORCE": "1", "OPENPETE_PRECOMPILE_PANEL_MS": "0",
@@ -361,11 +363,31 @@ def case_chips(a):
 UPDATE_STATES = [("idle", "idle", "", None), ("checking", "checking", "", "spinner"),
                  ("failed", "failed", "", "light"), ("uptodate", "uptodate", "v0.0.0", "light"),
                  ("available:v9.9.9", "available", "v9.9.9", "light")]
+# The longest version the check accepts (nine digits a part).
+LONG_TAG = "v999999999.999999999.999999999"
+UPDATE_SIZES = ["640x432", "1280x720", "2560x1440", "3840x2160"]
 
 
 def overlaps(r, q):
     """Whether two [x0, y0, x1, y1] rects overlap."""
     return r[0] < q[2] and q[0] < r[2] and r[1] < q[3] and q[1] < r[3]
+
+
+def close_rect(m, w, h, tag, bad):
+    """Check the X's chip in a manifest, at the top-right corner with the X centred in it; returns its box."""
+    sc = layout_scale(w, h)
+    x, p = item(m, "close"), item(m, "close.panel")
+    if not x or not p:
+        bad.append(f"{tag} {w}x{h}: close or close.panel missing")
+        return None
+    r, q = p["rect"], x["rect"]
+    if not (near(r[2], w - CHIP_MARGIN * sc) and near(r[1], CHIP_MARGIN * sc)):
+        bad.append(f"{tag} {w}x{h}: X box {r} not {CHIP_MARGIN} layout px from the right and top")
+    if not near(r[2] - r[0], (CHIP_PX + 2 * CHIP_PAD_X) * sc):
+        bad.append(f"{tag} {w}x{h}: X box {r} not a {CHIP_PX} layout px square inside the padding")
+    if not (near(q[0] - r[0], r[2] - q[2]) and near(q[1] - r[1], r[3] - q[3]) and q[0] > r[0] and q[1] > r[1]):
+        bad.append(f"{tag} {w}x{h}: X {q} not centred in {r}")
+    return r
 
 
 def update_rects(m, w, h, state, lead, bad):
@@ -376,8 +398,9 @@ def update_rects(m, w, h, state, lead, bad):
         bad.append(f"{state} {w}x{h}: page.update, its panel or page.update.state.{state} missing")
         return
     x0, y0, x1, y1 = p["rect"]
-    if not (near(x1, w - CHIP_MARGIN * sc) and near(y0, CHIP_MARGIN * sc)):
-        bad.append(f"{state} {w}x{h}: box {p['rect']} not {CHIP_MARGIN} layout px from the right and top")
+    x = close_rect(m, w, h, state, bad)
+    if x and not (near(x1, x[0] - CHIP_GAP * sc) and near(y0, x[1]) and near(y1, x[3])):
+        bad.append(f"{state} {w}x{h}: box {p['rect']} not {CHIP_GAP} layout px left of the X {x}, as tall")
     other = {"spinner": "page.update.light", "light": "page.update.spinner"}
     for kind in ("light", "spinner"):
         it = item(m, "page.update." + kind)
@@ -414,10 +437,11 @@ def update_launch(a, tag, preset, env, inp="1500:quit"):
 def case_update(a):
     """Check the update chip's place and drawing in every pinned state, and its absence when off."""
     bad, seen = [], 0
-    runs = [(f, st, tag, lead, "1280x800") for f, st, tag, lead in UPDATE_STATES]
-    runs += [(UPDATE_STATES[-1][0], "available", "v9.9.9", "light", p) for p in cl.PRESETS if p != "1280x800"]
+    states = UPDATE_STATES + [("available:" + LONG_TAG, "available", LONG_TAG, "light")]
+    runs = [(*s, p) for s in states for p in UPDATE_SIZES]
+    runs += [(*UPDATE_STATES[-1], p) for p in cl.PRESETS if p not in UPDATE_SIZES]
     for fake, state, tag, lead, preset in runs:
-        m, log, _ = update_launch(a, f"update-{state}-{preset}", preset, {"OPENPETE_UPDATE_CHECK_FAKE": fake})
+        m, log, _ = update_launch(a, f"update-{state}{'-long' if tag == LONG_TAG else ''}-{preset}", preset, {"OPENPETE_UPDATE_CHECK_FAKE": fake})
         if m is None:
             bad.append(f"{state} {preset}: no game page manifest")
             continue
@@ -430,6 +454,9 @@ def case_update(a):
     m, log, _ = update_launch(a, "update-off", "1280x800", {"OPENPETE_UPDATE_CHECK_FAKE": "off"})
     if m is None or item(m, "page.update") or not item(m, "page.mods"):
         bad.append("off: the page drew page.update, or no page was drawn")
+    else:
+        w, h = m.get("window") or [1280, 800]
+        close_rect(m, w, h, "off", bad)
     return verdict("update", bad, f"{seen} pinned pages measured", vacuous=seen == 0)
 
 
@@ -437,12 +464,18 @@ def case_update_input(a):
     """Check the update chip's focus moves, its Enter and click presses, and a pinned chip's click."""
     bad = []
     env = {"OPENPETE_UPDATE_CHECK_FAKE": "available:v9.9.9", "OPENPETE_LAUNCHER_OPEN_URL_STUB": "1"}
-    keys = "1500:key=up,1700:key=right,1900:key=enter,2100:key=left,2300:key=down,2500:click=@page.update,3200:quit"
+    keys = ("1500:key=up,1700:key=right,1900:key=enter,2000:key=right,2050:key=right,2100:key=left,2200:key=left,"
+            "2300:key=down,2500:click=@page.update,2700:key=up,2900:key=right,3100:key=right,3300:key=space,9000:quit")
     _, log, _ = update_launch(a, "update-input", "1280x800", env, keys)
+    if "scripted input: quit" in log:
+        bad.append("Space on the X did not quit")
     want = [r"command: focus up from box 0 to the Mods chip", r"command: focus from the Mods chip to the update chip",
             r"update chip: pressed \(Enter or South\) in state available",
+            r"command: focus from the update chip to the X", r"command: right does nothing on the X",
+            r"command: focus from the X to the update chip",
             r"command: focus from the update chip to the Mods chip", r"command: focus from the Mods chip back to box 0",
-            r"update chip: pressed \(click\) in state available"]
+            r"update chip: pressed \(click\) in state available",
+            r"command: X pressed \(Enter, Space or South\)", r"command: quit \(Escape, the window closed"]
     for w_ in want:
         if not re.search(w_, log):
             bad.append(f"no log line /{w_}/")

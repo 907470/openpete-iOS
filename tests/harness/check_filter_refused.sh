@@ -45,13 +45,14 @@ source scripts/lib/game.sh
 source scripts/lib/xvfb.sh
 
 OUT="" ARGS=()
+pg_only "--game: --game= --out:" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 pg_resolve "$GAME"
 op_xvfb_prefix filter-refused 1280x960
 case "$GAME" in

@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 struct openpete_mod;
+struct openpete_mods_cfg_edit;
 
 /** The keys of one config.toml. Immutable, so any thread may read it. */
 typedef struct openpete_mod_config openpete_mod_config_t;
@@ -22,6 +23,15 @@ typedef struct openpete_mod_config openpete_mod_config_t;
  * @param log_tag The mod's log tag.
  * @return The table, for openpete_mod_config_free; NULL when out of memory. */
 openpete_mod_config_t* openpete_mod_config_read(const char* mod_dir, const char* log_tag);
+
+/** @brief Read a mod's config.toml as it would read once edits were written to it, without writing.
+ * @param mod_dir The mod's directory.
+ * @param log_tag The mod's log tag.
+ * @param n The number of edits; 0 reads the file as it is.
+ * @param e The edits, as for openpete_mods_config_write.
+ * @return The table, for openpete_mod_config_free; NULL, logged, when that write would fail too. */
+openpete_mod_config_t* openpete_mod_config_read_edited(const char* mod_dir, const char* log_tag, int n,
+                                                       const struct openpete_mods_cfg_edit* e);
 
 /** @brief Return the table a mod's own getters read (openpete_mods_config_load), to compare it with what else was made from its settings.
  * @param mod The mod.

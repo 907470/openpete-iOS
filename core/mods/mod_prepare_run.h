@@ -12,6 +12,7 @@
 #define OPENPETE_MODS_MOD_PREPARE_RUN_H
 
 #include "mod_config.h"
+#include "mod_config_edits.h"
 #include "mod_prepare_store.h"
 #include "openpete_mod_prepare.h"
 
@@ -30,6 +31,7 @@ typedef struct openpete_prep_step_desc {
     const openpete_prep_inputs_t* in;     /**< Copied. */
     openpete_prep_key_t*          key;    /**< Its key, from a lookup; the step takes it over. */
     openpete_mod_config_t*        config; /**< The settings the key was made from; the step takes it over. */
+    const openpete_mod_edits_t*   edits;  /**< Settings of the key that config.toml does not hold yet, or NULL. Copied. */
     const char*                   log_tag;
     const char*                   object; /**< The object to copy. */
     int                           kind;   /**< Passed to @p open. */
@@ -69,6 +71,11 @@ openpete_prep_step_t* openpete_prep_step_start(const openpete_prep_step_desc_t* 
  * @return 1 when it has. */
 int openpete_prep_step_done(const openpete_prep_step_t* step);
 
+/** @brief Report whether the lane has taken a step up; until then it waits for another mod's.
+ * @param step The step.
+ * @return 1 when it has. */
+int openpete_prep_step_begun(const openpete_prep_step_t* step);
+
 /** @brief Read what the mod last reported.
  * @param step The step.
  * @param done Receives the work done.
@@ -80,6 +87,11 @@ void openpete_prep_step_progress(openpete_prep_step_t* step, uint64_t* done, uin
 /** @brief Ask a step to stop; it then ends as cancelled unless it has ended.
  * @param step The step. */
 void openpete_prep_step_cancel(openpete_prep_step_t* step);
+
+/** @brief Cancel a step and give it up at once when none of the mod's code has begun to run.
+ * @param step The step.
+ * @return 1 when it is gone, 0 when it runs or has ended and stays the caller's. */
+int openpete_prep_step_drop(openpete_prep_step_t* step);
 
 /** @brief Take an ended step's outcome and free the step.
  * @param step The step; openpete_prep_step_done has returned 1.

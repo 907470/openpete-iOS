@@ -33,6 +33,14 @@ struct CPUState;
  *        world still reproduces tick N-1's when terrain_game.world_outlives_draw
  *        says the world is whole */
 void terrain_reextract(struct CPUState* cpu, double alpha, int interp_on, int hold) OP_REQUIRES(sim);
+/** @brief Settle the joins between ground tiles that are still owed when no ground is drawn any more.
+ *
+ * For a draw whose picture the game keeps behind a screen they are judged to
+ * the end and published at once, so that a filter chosen there reads them. For
+ * any other scene the debt ends, or a paused run would extract the scene again
+ * at every repaint; the next build of the ground takes it up. Does nothing
+ * without a debt or without a filter on the terrain. */
+void terrain_native_joins_settle(void) OP_REQUIRES(sim);
 /** @brief Whether a held camera cut cannot show tick N-1's world: that tick drew it, tick N did not and terrain_game.world_outlives_draw refuses.
  *
  * @param cpu guest state

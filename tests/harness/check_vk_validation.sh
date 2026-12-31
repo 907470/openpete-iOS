@@ -160,6 +160,7 @@ source scripts/lib/game.sh
 source scripts/lib/tools_dir.sh
 
 LEG=boot CACHED=0 LIVE=0
+pg_only "--game: --game= --build-dir= --leg=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
@@ -172,7 +173,7 @@ done
 [[ "$LEG" == cache || "$LEG" == filter ]] && CACHED=1
 case "$LEG" in live|eager|record) LIVE=1;; esac
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 # The level each game loads and the VBL the screenshot is taken at. The boot

@@ -5,8 +5,8 @@
 # Run: one headless `--skip-to-cutscene` run per row, to past the speech
 # voice's key-off, under OPENPETE_AUDIO_HEAD_LOG, OPENPETE_AUDIO_DUMP and
 # OPENPETE_SPU_WRITE_DUMP. Rows (game, cutscene, --frame-limit, ring runs,
-# reference capture):
-#   spyro-2 intro                 3673  1  psxtrace-cutscene-intro
+# recipe of the reference's recording):
+#   spyro-2 intro                 3673  1  oracle-cutscene-intro.conf
 #                                          (key-off at openpete_frame 2957)
 #   spyro-2 ending                6573  1  -  (key-off at frame 5877)
 #   spyro-3 the_second_warning    4973  1  -  (VBL 4907, frame 4334)
@@ -26,13 +26,12 @@
 # chunk, 0 slip steps, body correlation >= 0.95 on every chunk with signal,
 # the expected ring-run count, every run ending in a key-off.
 #
-# Body reference: a row with a reference capture
-# (REF_DIR/<game>/psxtrace-cutscene-<name>.bin with its .spuq, .watch and
-# .wav; generated from games/<game>/oracle-cutscene-<name>.conf, never
-# committed) correlates openpete's mix over each chunk against the
-# reference mix, and the instrument prints the reference's own overwrite,
-# stale and lead per chunk. A row without one falls back to the
-# self-consistency body check (each chunk's own SpuWrite payload, decoded
+# Body reference: a row whose table line names a recipe correlates openpete's mix
+# over each chunk against the reference mix of that recipe's recording (.spuq,
+# .watch and .wav; never committed), and the instrument prints the reference's own
+# overwrite, stale and lead per chunk. The recording is held to its manifest like in
+# the gate: a missing one is a SKIP, one of another recorder or cut short a FAIL.
+# A row that names none takes the self-consistency body check (each chunk's own SpuWrite payload, decoded
 # and resampled, against the engine's mix), which is not a hardware
 # reference; the verdict line names which ran (body=reference or
 # body=self-consistency). Only the S2 intro has a reference recipe: the
@@ -55,42 +54,66 @@
 # PITCH_P99_C, |max| <= PITCH_MAX_C, underruns = 0, overflow = 0.
 #
 # Usage: tests/harness/check_cutscene_audio.sh [--build-dir=DIR] [--game=G]
-#            [--row=CUTSCENE] [--ref-dir=DIR (default tests/golden)]
-# Exit 0 PASS, 2 FAIL, 64 SKIP (no row ran: binaries or discs missing).
+#            [--row=CUTSCENE]
+# Exit (tools/oracle_rows.py): 0 every row owed passed, 2 FAIL or a row without a
+# result, 3 VACUOUS, 64 SKIP (a binary, a disc or a recording missing, and none red).
+# The rows owed are those of tests/harness/oracle_owed.txt.
 set -u
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
+wrong() { echo "[cutscene-audio] $1" >&2; exit 2; }
+# shellcheck source=scripts/lib/oracle_inputs.sh
+source scripts/lib/oracle_inputs.sh
 
-only_game="" only_row="" ref_dir="tests/golden"
+only_game="" only_row=""
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
         --game=*) only_game="${a#--game=}";;
         --row=*) only_row="${a#--row=}";;
-        --ref-dir=*) ref_dir="${a#--ref-dir=}";;
-        *) echo "check_cutscene_audio: unknown argument $a" >&2; exit 64;;
+        *) echo "check_cutscene_audio: unknown argument $a" >&2; exit 2;;
     esac
 done
 
 ROWS=(
-    "spyro-2 intro 3673 1 psxtrace-cutscene-intro.bin"
+    "spyro-2 intro 3673 1 oracle-cutscene-intro.conf"
     "spyro-2 ending 6573 1 -"
     "spyro-3 the_second_warning 4973 1 -"
     "spyro-3 an_evil_plot_unfolds 10173 3 -"
 )
 
 ROOT="${PG_BUILD_DIR:-build/linux-release}/cutscene-audio"
-ran=0 failed=0 skipped=0
+PITCH_ROWS=("spyro-3 credits-pitch credits-cheat 9000 0.0")
+ORACLE_RUN="$(python3 tools/oracle_rows.py open --listed cutscene - ${only_game:+--game "$only_game"} ${only_row:+--row "$only_row"})" || exit 2
+ORACLE_RUN="${ORACLE_RUN%%$'\n'*}"   # the rows' names follow
+export ORACLE_RUN ORACLE_ROW
+# tell PART VERDICT WHY: print the row's line and tell it.
+tell() {
+    echo "[cutscene-audio] $ORACLE_ROW verdict=$2: $3"
+    python3 tools/oracle_rows.py tell "$ORACLE_RUN" "$ORACLE_ROW" "$1" "$2" "$3"
+}
 for row in "${ROWS[@]}"; do
-    read -r game cut limit runs refname <<<"$row"
+    read -r game cut limit runs recipe <<<"$row"
     [[ -n "$only_game" && "$game" != "$only_game" ]] && continue
     [[ -n "$only_row" && "$cut" != "$only_row" ]] && continue
+    ORACLE_ROW="$game/$cut"
     pg_resolve "$game"
     if [[ ! -x "$PG_BIN" || ! -f "$PG_DISC" ]]; then
-        echo "[cutscene-audio] $game/$cut SKIP (binary or disc missing)"
-        skipped=$((skipped + 1))
+        tell ring SKIP "binary or disc missing"
         continue
+    fi
+    refargs=() body="body=self-consistency"
+    if [[ "$recipe" != - ]]; then
+        ref="$(op_recipe_golden "$game" "games/$game/$recipe" 2>"$ORACLE_RUN/why")"
+        rc=$?
+        why="$(tail -n 1 "$ORACLE_RUN/why")"
+        case $rc in
+            0) tell recording PASS "$ref" ;;
+            64) tell recording SKIP "$why"; continue ;;
+            *) tell recording FAIL "$why"; continue ;;
+        esac
+        refargs=(--ref "$ref") body="body=reference"
     fi
     out="$ROOT/$game-$cut"
     mkdir -p "$out"
@@ -104,45 +127,30 @@ for row in "${ROWS[@]}"; do
     pg_capture "$out/run.log" "$out/dump.raw,$out/dump.raw.idx,$out/head.log" -- \
         --mute 0 --skip-to-cutscene "$cut" --frame-limit "$limit" </dev/null
     rc=$?
-    ran=$((ran + 1))
     if (( rc )); then
-        echo "[cutscene-audio] $game/$cut verdict=FAIL: run exited $rc (see $out/run.log)"
-        failed=$((failed + 1))
+        tell ring FAIL "run exited $rc (see $out/run.log)"
         continue
-    fi
-    refargs=() body="body=self-consistency"
-    ref="$ref_dir/$game/$refname"
-    if [[ "$refname" != - && -f "$ref.spuq" && -f "$ref.wav" ]]; then
-        refargs=(--ref "$ref") body="body=reference"
     fi
     python3 tools/audio_ring_check.py --head-log "$out/head.log" --dump "$out/dump.raw" \
         --writes "$out/writes" --min-corr 0.95 --expect-runs "$runs" \
         --tag "$game/$cut $body" "${refargs[@]}" >"$out/check.txt" 2>&1
-    crc=$?
-    line="$(grep '^\[audio-ring\]' "$out/check.txt" | tail -n 1)"
-    if [[ -z "$line" ]]; then
-        echo "[cutscene-audio] $game/$cut verdict=FAIL: no verdict from the instrument (see $out/check.txt)"
-        failed=$((failed + 1))
-        continue
-    fi
-    echo "[cutscene-audio] ${line#\[audio-ring\] }"
-    (( crc )) && failed=$((failed + 1))
+    grep '^\[audio-ring\]' "$out/check.txt" | tail -n 1 | sed 's/^\[audio-ring\]/[cutscene-audio]/'
 done
 
 # Pitch bound: p99 and max of |cents| of the tone read against 440 Hz at
 # the tick scale in force.
 PITCH_P99_C=2
 PITCH_MAX_C=5
-PITCH_ROWS=("spyro-3 credits-pitch credits-cheat 9000 0.0")
 for row in "${PITCH_ROWS[@]}"; do
     read -r game name bk2 limit drift <<<"$row"
     [[ -n "$only_game" && "$game" != "$only_game" ]] && continue
     [[ -n "$only_row" && "$name" != "$only_row" ]] && continue
     pg_resolve "$game"
+    ORACLE_ROW="$game/$name"
     bk2p="games/$game/bk2/$bk2.bk2"
-    if [[ ! -x "$PG_BIN" || ! -f "$PG_DISC" || ! -f "$bk2p" ]]; then
-        echo "[cutscene-audio] $game/$name SKIP (binary, disc or bk2 missing)"
-        skipped=$((skipped + 1))
+    [[ -f "$bk2p" ]] || { tell ring FAIL "no $bk2p, which the repository holds"; continue; }
+    if [[ ! -x "$PG_BIN" || ! -f "$PG_DISC" ]]; then
+        tell ring SKIP "binary or disc missing"
         continue
     fi
     out="$ROOT/$game-$name"
@@ -154,19 +162,19 @@ for row in "${PITCH_ROWS[@]}"; do
     pg_capture "$out/run.log" "$out/feed.log" -- \
         --mute 1 --bk2 "$bk2p" --frame-limit "$limit" </dev/null
     rc=$?
-    ran=$((ran + 1))
     if (( rc )); then
-        echo "[cutscene-audio] $game/$name verdict=FAIL: run exited $rc (see $out/run.log)"
-        failed=$((failed + 1))
+        tell ring FAIL "run exited $rc (see $out/run.log)"
         continue
     fi
     feed="$(grep -ao 'feed: pushed=.*' "$out/run.log" | tail -n 1)"
     python3 tools/audio_tone_pitch.py --tap "$out/tap.raw" --tone 440 --drift "$drift" --from-s 3 \
         --p99 "$PITCH_P99_C" --max "$PITCH_MAX_C" --tag "$game/$name" >"$out/pitch.txt" 2>&1
     rm -f "${out:?}/tap.raw"
-    verdict="$(python3 - "$out/pitch.txt" "$feed" <<'PY'
+    python3 - "$out/pitch.txt" "$feed" "[cutscene-audio] $game/$name drift=$drift" <<'PY'
 import re, sys
-text, feed = open(sys.argv[1]).read(), sys.argv[2]
+sys.path.insert(0, 'tools')
+import oracle_rows
+text, feed, head = open(sys.argv[1]).read(), sys.argv[2], sys.argv[3]
 def num(key, t):
     m = re.search(r'\b' + key + r'=([-+0-9.]+)', t)
     return float(m.group(1)) if m else None
@@ -174,24 +182,16 @@ v = {k: num(k, feed) for k in ('underruns', 'overflow', 'primes')}
 read = re.search(r'steady n=(\d+) median=(\S+) p99=(\S+) max=(\S+)', text)
 tone = re.search(r'verdict=(.*)', text)
 if any(x is None for x in v.values()) or not read or not tone:
-    print('verdict=FAIL: no tone read or feed counter line')
+    oracle_rows.say('ring', head + ' no tone read or feed counter line')
     sys.exit()
 fails = []
 if v['primes'] < 1 or int(read.group(1)) == 0: fails.append('VACUOUS (no data played)')
 if tone.group(1) != 'PASS': fails.append(tone.group(1))
 if v['underruns']: fails.append(f"underruns {v['underruns']:.0f}")
 if v['overflow']: fails.append(f"overflow {v['overflow']:.0f}")
-print(f"windows={read.group(1)} median={read.group(2)} p99={read.group(3)} max={read.group(4)} "
-      f"underruns={v['underruns']:.0f} overflow={v['overflow']:.0f} "
-      + ('verdict=PASS' if not fails else 'verdict=FAIL: ' + '; '.join(fails)))
+oracle_rows.say('ring', f"{head} windows={read.group(1)} median={read.group(2)} p99={read.group(3)} max={read.group(4)} "
+                f"underruns={v['underruns']:.0f} overflow={v['overflow']:.0f} {'; '.join(fails)}".rstrip(), not fails)
 PY
-)"
-    echo "[cutscene-audio] $game/$name drift=$drift $verdict"
-    [[ "$verdict" == *verdict=PASS* ]] || failed=$((failed + 1))
 done
 
-echo "[cutscene-audio] rows ran=$ran failed=$failed skipped=$skipped" \
-     "verdict=$( ((ran == 0)) && echo SKIP || { ((failed)) && echo FAIL || echo PASS; })"
-((ran == 0)) && exit 64
-((failed)) && exit 2
-exit 0
+python3 tools/oracle_rows.py close "$ORACLE_RUN"

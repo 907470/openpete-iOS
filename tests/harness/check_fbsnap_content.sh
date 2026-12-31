@@ -41,7 +41,7 @@ for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD="${a#--build-dir=}";;
         --out=*)       OUT="${a#--out=}";;
-        *) echo "check_fbsnap_content: unknown argument $a" >&2; exit 64;;
+        *) echo "check_fbsnap_content: unknown argument $a" >&2; exit 2;;
     esac
 done
 python3 -c "import PIL, numpy" 2>/dev/null || { echo "check_fbsnap_content: SKIP (no PIL or numpy)"; exit 64; }

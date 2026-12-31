@@ -40,13 +40,14 @@
 # Verdict line, one per row:
 #   [loop-trace] game=<g> row=<r> rc=<n> records=<n> digest=<12 hex>
 #                <counts> verdict=IDENTICAL|DIVERGED|VACUOUS|FAIL|SKIP
-# then `[loop-trace] game=<g> verdict=PASS|FAIL|SKIP rows=<n> ...`.
+# then the lines of tools/oracle_rows.py.
 #
 # Usage: tests/harness/check_loop_trace.sh [--game SLUG] [--build-dir=DIR]
 #            [--row NAME]... [--windowed] [--bless] [--ref-bin=PATH]
 # Outputs: <build-dir>/loop-trace/<slug>/<row>/{trace.lt,run.log}.
-# Exit 0 PASS, 1 FAIL (a DIVERGED, VACUOUS, FAIL or unblessed row), 64 SKIP
-# (binary, disc or manifest missing, or no row ran).
+# Exit (tools/oracle_rows.py): 0 every row asked for passed, 2 FAIL (a DIVERGED, FAIL or
+# unblessed row, a row without a result, or none asked for), 3 VACUOUS, 64 SKIP
+# (binary, disc, movie or golden missing, and none red).
 
 set -u
 set -o pipefail
@@ -64,15 +65,17 @@ for a in "$@"; do
         --windowed) WINDOWED=1 ;;
         --bless) BLESS=1 ;;
         --ref-bin=*) REF_BIN="${a#--ref-bin=}" ;;
+        --game|--game=*|--row) ;;
+        *) [[ "$prev" == --row || "$prev" == --game ]] || { echo "loop-trace: unknown argument $a" >&2; exit 2; } ;;
     esac
     [[ "$prev" == --row ]] && ROWS+=("$a")
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
-pg_resolve "$GAME" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
+pg_resolve "$GAME" || exit 2
 MANIFEST="$(pg_corpus_manifest "$GAME" loop-trace.manifest)"
-[[ -f "$MANIFEST" ]] || { echo "loop-trace: SKIP (no manifest $MANIFEST)"; exit 64; }
+[[ -f "$MANIFEST" ]] || { echo "loop-trace: no manifest $MANIFEST, which the repository holds" >&2; exit 2; }
 pg_manifest "$MANIFEST" pipe
 [[ -x "$PG_BIN" && -f "$PG_DISC" ]] || { echo "loop-trace: SKIP (binary or disc missing: $PG_BIN $PG_DISC)"; exit 64; }
 BASELINE="tests/golden/$GAME/loop-trace-baseline.tsv"
@@ -129,7 +132,7 @@ run_row() {
             sha256sum "$dir/movie.bk2" >"$dir/movie.sha"
             args+=(--bk2-record "$dir/movie.bk2" --frame-time-log "$dir/no-such-dir/ftl.bin") ;;
         setup-pace)
-            local g="tests/golden/$GAME/psxtrace-demo-20k.bin"
+            local g; g="$(bash -c 'source "$1" >/dev/null; printf %s "$GOLDEN"' _ "games/$GAME/oracle.conf")"
             [[ -f "$g" ]] || return 2
             args+=(--psxtrace-verify "$g" --pace-log "$dir/no-such-dir/pace.oppl") ;;
     esac
@@ -190,8 +193,17 @@ brief_counts() {
     echo "${out% }"
 }
 
+# The rows asked for are owed; a windowed one only with --windowed.
+owes=()
+while IFS='|' read -r row kind _; do
+    row="${row//[[:space:]]/}"; kind="${kind//[[:space:]]/}"
+    [[ -z "$row" || "$row" == \#* ]] || ! row_wanted "$row" || [[ "$kind" == windowed && "$WINDOWED" != 1 ]] || owes+=("$GAME/$row:trace")
+done <"$MANIFEST"
+RUN="$(python3 tools/oracle_rows.py open "${owes[@]}")" || exit 2
+# tell VERDICT TEXT: the result of the row in progress.
+tell() { python3 tools/oracle_rows.py tell "$RUN" "$GAME/$row" trace "$1" "$2"; }
+
 declare -A NEW_ROW=()
-n_run=0 n_ident=0 n_bad=0 n_skip=0
 while IFS='|' read -r row kind src launch covers; do
     row="${row//[[:space:]]/}"; kind="${kind//[[:space:]]/}"; src="${src//[[:space:]]/}"
     launch="$(echo "$launch" | xargs)"; covers="$(echo "$covers" | xargs)"
@@ -203,47 +215,46 @@ while IFS='|' read -r row kind src launch covers; do
     fi
     if [[ "$kind" == bk2 && ! -f "$PG_BK2_DIR/$src" ]]; then
         echo "[loop-trace] game=$GAME row=$row verdict=SKIP (no movie $PG_BK2_DIR/$src)"
-        n_skip=$((n_skip + 1)); continue
+        tell SKIP "no movie $PG_BK2_DIR/$src"; continue
     fi
     dir="$OUT_ROOT/$row"
     T0=$(date +%s)
     rc="$(run_row "$PG_BIN" "$dir" "$kind" "$src" "$launch")"
     if [[ -z "$rc" ]]; then
         echo "[loop-trace] game=$GAME row=$row verdict=SKIP (setup-pace needs the oracle golden; windowed needs xvfb-run)"
-        n_skip=$((n_skip + 1)); continue
+        tell SKIP "setup-pace needs the oracle golden; windowed needs xvfb-run"; continue
     fi
     wall=$(( $(date +%s) - T0 ))
-    n_run=$((n_run + 1))
     if [[ ! -s "$dir/trace.lt" ]]; then
         echo "[loop-trace] game=$GAME row=$row rc=$rc ${wall}s verdict=FAIL (no trace; see $dir/run.log)"
-        n_bad=$((n_bad + 1)); continue
+        tell FAIL "no trace; see $dir/run.log"; continue
     fi
     read -r dg recs < <(python3 "$LT" digest "$dir/trace.lt") ||
-        { echo "[loop-trace] game=$GAME row=$row verdict=FAIL (malformed trace $dir/trace.lt)"; n_bad=$((n_bad + 1)); continue; }
+        { echo "[loop-trace] game=$GAME row=$row verdict=FAIL (malformed trace $dir/trace.lt)"; tell FAIL "malformed trace $dir/trace.lt"; continue; }
     counts="$(python3 "$LT" counts "$dir/trace.lt")"
     brief="$(brief_counts "$counts")"
     unmet="$(covers_unmet "$dir" "$kind" "$covers" "$counts" | xargs)"
     line="[loop-trace] game=$GAME row=$row rc=$rc records=$recs digest=${dg:0:12} ${wall}s $brief"
     if [[ -n "$unmet" ]]; then
         echo "$line verdict=VACUOUS (unmet: $unmet)"
-        n_bad=$((n_bad + 1)); continue
+        tell VACUOUS "unmet: $unmet"; continue
     fi
     NEW_ROW[$row]="$row	$rc	$recs	$dg	$brief"
     base="$(awk -F'\t' -v r="$row" '$1 == r { print $2 "\t" $3 "\t" $4 }' "$BASELINE" 2>/dev/null)"
     if [[ "$base" == "$rc	$recs	$dg" ]]; then
         echo "$line verdict=IDENTICAL"
-        n_ident=$((n_ident + 1)); continue
+        tell PASS ""; continue
     fi
     if [[ "$BLESS" == 1 ]]; then
         echo "$line verdict=BLESSED (was: ${base:-no row})"
-        n_ident=$((n_ident + 1)); continue
+        tell PASS "blessed"; continue
     fi
     if [[ -z "$base" ]]; then
         echo "$line verdict=FAIL (no baseline row in $BASELINE; --bless writes it)"
-        n_bad=$((n_bad + 1)); continue
+        tell FAIL "no baseline row in $BASELINE"; continue
     fi
     echo "$line verdict=DIVERGED (baseline rc records digest: ${base//	/ })"
-    n_bad=$((n_bad + 1))
+    tell FAIL "$rc $recs ${dg:0:12}, the baseline has ${base//	/ }"
     if [[ -n "$REF_BIN" ]]; then
         rrc="$(run_row "$REF_BIN" "$dir/ref" "$kind" "$src" "$launch")"
         echo "  ref-bin rc=$rrc: $(python3 "$LT" compare "$dir/ref/trace.lt" "$dir/trace.lt" | tr '\n' ' ')"
@@ -270,8 +281,4 @@ if [[ "$BLESS" == 1 && ${#NEW_ROW[@]} -gt 0 ]]; then
     echo "loop-trace: blessed ${#NEW_ROW[@]} row(s) into $BASELINE"
 fi
 
-summary="rows=$n_run identical=$n_ident failed=$n_bad skipped=$n_skip"
-if (( n_bad > 0 )); then echo "[loop-trace] game=$GAME verdict=FAIL $summary"; exit 1; fi
-if (( n_run == 0 )); then echo "[loop-trace] game=$GAME verdict=SKIP $summary"; exit 64; fi
-echo "[loop-trace] game=$GAME verdict=PASS $summary"
-exit 0
+python3 tools/oracle_rows.py close "$RUN"

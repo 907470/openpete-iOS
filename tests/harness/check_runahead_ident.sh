@@ -104,11 +104,11 @@
 # counts are zero: its intermediate yields (a mode-2 tick's VSync(2), an
 # emitted site, the spin tick) never met a snapshot request.
 #
-# Card: a row whose card field names a fixture under tests/golden/<slug>/
-# runs both legs with a scratch copy of it in slot 1 and slot 2 empty (the
-# game's --no-card boot flag dropped). `<fixture>+<bk2>@<limit>` first replays
-# that movie on the fixture, without runahead, to VBL <limit>, and gives the
-# legs the card it leaves; a prepared card equal to the fixture is a FAIL. Frame writes under speculation
+# Card: a row whose card field is `blank` runs both legs with a scratch copy of
+# a blank formatted card (tests/harness/make_full_card.py) in slot 1 and slot 2
+# empty (the game's --no-card boot flag dropped). `blank+<bk2>@<limit>` first
+# replays that movie on it, without runahead, to VBL <limit>, and gives the
+# legs the card it leaves; a prepared card equal to the blank one is a FAIL. Frame writes under speculation
 # change the in-memory card and suppress only the disk write, so the card
 # the runahead leg leaves on disk must be byte-identical to the canonical
 # leg's (same frame limit), and differ from the card the legs started on: a
@@ -149,6 +149,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 FILTER="" SWEEP=0
+pg_only "--game: --game= --build-dir= --filter: --sweep -h --help" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --sweep) SWEEP=1;;
@@ -163,7 +164,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 MANIFEST="$(pg_corpus_manifest "$GAME" "runahead-$([[ $SWEEP = 1 ]] && echo sweep || echo corpus).manifest")"
@@ -215,14 +216,16 @@ scene_sig() {
     echo "${a:-0} ${p:-0}"
 }
 
-# prep_card SPEC TAG: sets FX to the card a row's legs start on: the fixture
-# SPEC names under tests/golden/, or, for <fixture>+<bk2>@<limit>, the card that
-# movie leaves on a copy of it, written to $OUT/TAG-prep.mcr. Returns 1 with a
-# message when there is no such card.
+# prep_card SPEC TAG: sets FX to the card a row's legs start on: a blank
+# formatted one, written to $OUT/TAG-blank.mcr, or, for blank+<bk2>@<limit>, the
+# card that movie leaves on a copy of it, written to $OUT/TAG-prep.mcr. Returns
+# 1 with a message when there is no such card.
 prep_card() {
     local spec="$1" tag="$2"
-    FX="tests/golden/$GAME/${spec%%+*}"
-    [[ -f "$FX" ]] || { echo "no card fixture $FX"; return 1; }
+    [[ "${spec%%+*}" == blank ]] || { echo "no card is called ${spec%%+*}"; return 1; }
+    FX="$OUT/$tag-blank.mcr"
+    rm -f "${OUT:?}/$tag-blank.mcr"
+    python3 tests/harness/make_full_card.py - "$FX" 0 || { echo "no blank card $FX"; return 1; }
     [[ "$spec" == *+* ]] || return 0
     local movie="${spec#*+}" made="$OUT/$tag-prep.mcr" t
     local limit="${movie##*@}"; movie="${movie%@*}"

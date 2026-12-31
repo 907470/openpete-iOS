@@ -21,12 +21,12 @@ def main(argv):
     failed = 0
     for vbl in vbls.split(","):
         off = picture(stem, "off", vbl)
-        fan, ell = (int(np.maximum(off - picture(stem, leg, vbl), 0).sum()) for leg in ("classic", "high"))
-        ratio = ell / max(fan, 1)
+        fan, smooth = (int(np.maximum(off - picture(stem, leg, vbl), 0).sum()) for leg in ("classic", "high"))
+        ratio = smooth / max(fan, 1)
         verdict = "VACUOUS" if fan < floor else "PASS" if least <= ratio <= most else "FAIL"
         failed |= verdict != "PASS"
-        print("[shadow-player-weight] game=%s bk2=%s vbl=%s fan=%d ellipse=%d ratio=%.2f verdict=%s" % (
-            game, bk2, vbl, fan, ell, ratio, verdict))
+        print("[shadow-player-weight] game=%s bk2=%s vbl=%s fan=%d smooth=%d ratio=%.2f verdict=%s" % (
+            game, bk2, vbl, fan, smooth, ratio, verdict))
     return failed
 
 

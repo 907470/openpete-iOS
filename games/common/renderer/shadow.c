@@ -32,6 +32,7 @@
 #include "renderer/shadow.h"
 #include "renderer/shadow_ground.h"
 #include "renderer/native_gte.h"    /* shared GTE float-mirror math */
+#include "openpete_psx.h"           /* openpete_psx_readable */
 #include "psx_runtime_internal.h"   /* full CPUState (gte_data, read_word, ..) */
 #include "openpete_native_render.h"
 #include "openpete_recomp_module.h" /* the game's own shadow draw, through the module dispatch */
@@ -263,11 +264,11 @@ static int shadow_synth_record(CPUState* cpu, const ngte_view* v, uint32_t mob, 
     if (mac3 >= SHADOW_LIST_VIEWZ_MAX) return 0;
     const uint32_t cls = cpu->read_half(mob + game_layout.moby.class_off);
     const uint32_t model = cpu->read_word(game_layout.moby.model_table + cls * 4u);
-    if (model < 0x80000000u || model >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(model, 4u)) return 0;
     const uint32_t st = mob + game_layout.moby.anim_state_off;
     const uint32_t hdr = cpu->read_word(model + game_layout.moby.model_anims_off +
                                         (uint32_t)cpu->read_byte(st + 0) * 4u);
-    if (hdr < 0x80000000u || hdr >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(hdr, 4u)) return 0;
     const uint32_t frame = cpu->read_byte(st + 2);
     out->moby = mob;
     out->size = cpu->read_byte(hdr + game_layout.moby.anim_frames +
@@ -286,7 +287,7 @@ static int shadow_synth_record(CPUState* cpu, const ngte_view* v, uint32_t mob, 
 static void shadow_synth_offer(CPUState* cpu, const ngte_view* v, const uint32_t* set, int n) {
     for (int i = 0; i < n && s_synth_n < SHADOW_SYNTH_MAX; i++) {
         const uint32_t mob = set[i];
-        if (mob < 0x80000000u || mob >= 0x80800000u) continue;
+        if (!openpete_psx_readable(mob, game_layout.moby.array_stride)) continue;
         if (shadow_list_has(s_list, s_list_game_n, mob) || shadow_list_has(s_synth, s_synth_n, mob)) continue;
         shadow_list_rec r;
         if (shadow_synth_record(cpu, v, mob, &r)) s_synth[s_synth_n++] = r;
@@ -332,7 +333,7 @@ static void shadow_list_append_synth(void) {
  *
  * The descriptor line decodes the tpage and its ABR from uv1's high half; each
  * list entry prints its moby's position and packed ground word (ground
- * height, idxB, idxA), or "bad ptr" for an entry outside main RAM. The list is
+ * height, idxB, idxA), or "bad ptr" for an entry that names no readable moby. The list is
  * read live from the latched base.
  * @param cpu The guest CPU state. */
 static void shadow_moby_dump(CPUState* cpu) {
@@ -354,7 +355,7 @@ static void shadow_moby_dump(CPUState* cpu) {
     for (uint32_t e = s_list_base; s_list_base && e < list_end && shown < 6; e += 8, shown++) {
         uint32_t mob = cpu->read_word(e + 0);
         uint32_t v1  = cpu->read_word(e + 4);
-        if (mob < 0x80000000u || mob >= 0x80800000u) { fprintf(stderr, "    [%d] mob=%08X v1=%08X (bad ptr)\n", shown, mob, v1); continue; }
+        if (!openpete_psx_readable(mob, game_layout.moby.array_stride)) { fprintf(stderr, "    [%d] mob=%08X v1=%08X (bad ptr)\n", shown, mob, v1); continue; }
         int px = (int)cpu->read_word(mob + game_layout.shadow.moby_pos + 0);
         int py = (int)cpu->read_word(mob + game_layout.shadow.moby_pos + 4);
         int pz = (int)cpu->read_word(mob + game_layout.shadow.moby_pos + 8);
@@ -410,16 +411,18 @@ void shadow_project(const int R[3][3], const double TR[3], double ofx, double of
  * R'·(-sinA, cosA, 0). Each product is shadow_mvmva_ir. The sine of index i
  * is the halfword at game_layout.sin_table + i*8, its cosine 0x80 bytes on.
  *
- * game_layout.shadow.matrix_fold_a selects the idxB block's handwritten
- * variant: it discards the new column-1 X term and instead adds idxA*8 into
+ * `fold` selects the idxB block's handwritten variant of a game whose layout
+ * sets shadow.matrix_fold_a. It is not a rotation and stretches the quad by up
+ * to an eighth: it discards the new column-1 X term and instead adds idxA*8 into
  * the R11/R12 word, so R12 becomes 0 (or the carry of that addition) and R11
  * is biased before the idxA rotation reads it.
  * @param cpu The guest CPU state; supplies the sine table.
  * @param C The camera matrix, Q12.
  * @param idxA The A index, bits 22..27 of the ground word.
  * @param idxB The B index, bits 16..21 of the ground word.
+ * @param fold 1 for the handwritten variant, 0 for the rotation.
  * @param Rp Receives R'. */
-static void assemble_matrix(CPUState* cpu, const int C[3][3], int idxA, int idxB, int Rp[3][3]) {
+static void assemble_matrix(CPUState* cpu, const int C[3][3], int idxA, int idxB, int fold, int Rp[3][3]) {
     const uint32_t sinb = game_layout.sin_table;
     memcpy(Rp, C, sizeof(int)*9);
     if (idxB != 0) {
@@ -429,7 +432,7 @@ static void assemble_matrix(CPUState* cpu, const int C[3][3], int idxA, int idxB
         shadow_mvmva_ir(Rp, 0,  cosB, sinB, P);     /* C·(0, cosB, sinB) */
         shadow_mvmva_ir(Rp, 0, -sinB, cosB, Q);     /* C·(0, -sinB, cosB) */
         int n[3][3];
-        if (game_layout.shadow.matrix_fold_a) {
+        if (fold) {
             int packed11 = (Rp[0][0] & 0xFFFF) + (idxA << 3);
             n[0][0]=shadow_s16(packed11 & 0xFFFF); n[0][1]=shadow_s16((packed11>>16)&0xFFFF);
         } else {
@@ -527,6 +530,19 @@ float shadow_slot_koff(int slot) {
 }
 
 #define MOBY_SHADOW_SKIP (-2)
+/* In place of the slot: a triangle of a shadow drawn as a circle. */
+#define MOBY_SHADOW_CIRCLE (-3)
+/* How far a circle's corners reach, in the game's corner distances, on the ground
+ * and in texels: the triangles hold the whole circle (shadow_circle.glsl,
+ * OP_CIRCLE_REACH), and a texel lies where the sprite's does. */
+#define SHADOW_CIRCLE_REACH 1.03
+
+/** @brief The slot key of a circle's triangle: below 0, and naming the anchor's texel (shadow_circle.glsl).
+ * @param u The anchor's texel column in its page, 0 to 255.
+ * @param v Its row, 0 to 255.
+ * @return The key. */
+static float shadow_circle_mark(int u, int v) { return -(float)(1 + u + 256 * v); }
+
 /** @brief The ordering-table slot of one moby shadow triangle (anchor, p1, p2).
  *
  * The key is (SZ1 + SZ2) * 3/2 + SZA on the GTE's integer SZ (each sum's
@@ -794,7 +810,8 @@ static int shadow_entry_world(CPUState* cpu, const ngte_view* v, uint32_t mob,
 /* One walk's invariants: the projection view, the camera in world/4 units
  * (fractional for the drawn geometry, the game's floored camera/4 for the
  * integer evaluation), the GTE's H, the FT3 material the fans share, the
- * screen-test mode, and whether the walk runs for a sub-tick present. */
+ * screen-test mode, whether the walk runs for a sub-tick present, and whether
+ * the shadows are drawn as circles in place of the sprite. */
 typedef struct {
     const ngte_view* v;
     int C[3][3];
@@ -806,6 +823,7 @@ typedef struct {
     shadow_wide_census* cs;
     int game_only;
     int subtick;
+    int circle;
 } shadow_walk;
 
 /* One admitted list record: the projected ground anchor, the four diamond
@@ -934,7 +952,8 @@ static int shadow_record_verdict(CPUState* cpu, const shadow_walk* w, const shad
     if (mac[2] - 0x1000 >= 0) return SHADOW_REJ_Z;
 
     int Rp[3][3];
-    assemble_matrix(cpu, w->C, (int)((sd >> 22) & 0x3F), (int)((sd >> 16) & 0x3F), Rp);
+    assemble_matrix(cpu, w->C, (int)((sd >> 22) & 0x3F), (int)((sd >> 16) & 0x3F),
+                    game_layout.shadow.matrix_fold_a, Rp);
     const uint32_t radius = rec->size << game_layout.shadow.size_shl;
     const int rlo = shadow_s16((int)(radius & 0xFFFF)), rhi = shadow_s16((int)((radius >> 16) & 0xFFFF));
     const int nlo = shadow_s16(-rlo);
@@ -976,13 +995,33 @@ static double shadow_record_radius(CPUState* cpu, const shadow_walk* w, const sh
     return r;
 }
 
+/** @brief Moves a projected corner away from the anchor to SHADOW_CIRCLE_REACH times its distance.
+ *
+ * The step is taken in view space through the corner as it was projected, the
+ * GTE's divide cap and screen bound included, so every point of the triangle
+ * inside the old corner stays where it was on the screen. A corner that would
+ * pass the eye plane stays.
+ * @param a The projected anchor.
+ * @param c The projected corner; moved. */
+static void shadow_corner_reach(const shadow_pt* a, shadow_pt* c) {
+    const double t = SHADOW_CIRCLE_REACH;
+    const double z = a->sz + t * ((double)c->sz - a->sz);
+    if (z < 1.0) return;
+    const double x = a->sx * (double)a->sz, y = a->sy * (double)a->sz;
+    c->sx = (float)((x + t * (c->sx * (double)c->sz - x)) / z);
+    c->sy = (float)((y + t * (c->sy * (double)c->sz - y)) / z);
+    c->sz = (float)z;
+}
+
 /** @brief Projects one list record's shadow in float: the ground anchor, its view-space Z and the four corners.
  *
  * The corners are V0 = (0, 0, r), V1 = (r, 0, 0), V2 = (0, 0, -r),
  * V3 = (-r, 0, 0) through the oriented-quad matrix from the ground word's two
  * angle indices; r is shadow_record_radius shifted by shadow.size_shl. The
  * size word is a byte, so the high half the game loads as V1's second
- * component is zero.
+ * component is zero. A circle's corners take the rotation in every game, so
+ * they lie at one distance from the anchor, and then reach further
+ * (shadow_corner_reach).
  * @param cpu The guest CPU state, read only.
  * @param w The walk; supplies the fractional camera.
  * @param rec The list record.
@@ -998,18 +1037,30 @@ static void shadow_record_project(CPUState* cpu, const shadow_walk* w, const sha
     const double ZERO[3] = {0, 0, 0};
     shadow_project(w->C, ZERO, ofx, ofy, w->v, vx, vy, vz, &f->anchor);
     int Rp[3][3];
-    assemble_matrix(cpu, w->C, (int)((ep->sd >> 22) & 0x3F), (int)((ep->sd >> 16) & 0x3F), Rp);
+    assemble_matrix(cpu, w->C, (int)((ep->sd >> 22) & 0x3F), (int)((ep->sd >> 16) & 0x3F),
+                    game_layout.shadow.matrix_fold_a && !w->circle, Rp);
     const double r = shadow_record_radius(cpu, w, rec) * (double)(1 << game_layout.shadow.size_shl);
     shadow_project(Rp, TR, ofx, ofy, w->v,  0.0, 0.0,  r,   &f->c[0]);
     shadow_project(Rp, TR, ofx, ofy, w->v,  r,   0.0,  0.0, &f->c[1]);
     shadow_project(Rp, TR, ofx, ofy, w->v,  0.0, 0.0, -r,   &f->c[2]);
     shadow_project(Rp, TR, ofx, ofy, w->v, -r,   0.0,  0.0, &f->c[3]);
+    for (int k = 0; w->circle && k < 4; k++) shadow_corner_reach(&f->anchor, &f->c[k]);
     f->trz = TR[2];
+}
+
+/** @brief Marks a shadow's four triangles as a circle's, or leaves them when the game inserts none of them.
+ *
+ * A circle is drawn whole or not at all.
+ * @param slot The four slots. */
+static void shadow_slots_circle(int slot[4]) {
+    int any = 0;
+    for (int k = 0; k < 4; k++) any |= slot[k] != MOBY_SHADOW_SKIP;
+    for (int k = 0; any && k < 4; k++) slot[k] = MOBY_SHADOW_CIRCLE;
 }
 
 /** @brief Admits one list record by the game's integer verdict and projects its drawn shadow in float.
  *
- * A record is rejected when its moby lies outside the first 8 MiB, when its
+ * A record is rejected when its address names no readable moby, when its
  * ground word is zero (shadow_entry_world), when shadow_record_verdict
  * rejects it, or when a late present's moby passes left its moby out
  * (moby_native_late_shadow_deferred, asked last so a deferral is counted
@@ -1024,7 +1075,7 @@ static void shadow_record_project(CPUState* cpu, const shadow_walk* w, const sha
 static int shadow_record_admit(CPUState* cpu, const shadow_walk* w, const shadow_list_rec* rec,
                                shadow_fan_pts* f) OP_REQUIRES(sim) {
     const uint32_t mob = rec->moby;
-    if (mob < 0x80000000u || mob >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(mob, game_layout.moby.array_stride)) return 0;
     shadow_entry_pose ep;
     if (!shadow_entry_world(cpu, w->v, mob, game_layout.shadow.moby_pos,
                             game_layout.shadow.moby_ground, &ep)) return 0;
@@ -1033,6 +1084,7 @@ static int shadow_record_admit(CPUState* cpu, const shadow_walk* w, const shadow
     if (moby_native_late_shadow_deferred(mob)) return 0;
     shadow_record_project(cpu, w, rec, &ep, f);
     memcpy(f->slot, ip.slot, sizeof f->slot);
+    if (w->circle) shadow_slots_circle(f->slot);
     moby_native_late_shadow_trace(mob, 0);
     return 1;
 }
@@ -1079,8 +1131,12 @@ static void shadow_moby_build(CPUState* cpu, shadow_wide_census* cs, int game_on
     const uint32_t desc = game_layout.shadow.desc;
     if (!desc || !s_list_base) return;
     ngte_view view; ngte_view_build(cpu, &view);   /* one projection view per walk */
-    shadow_walk w = { .cs = cs, .game_only = game_only, .subtick = !cs && !game_only };
+    shadow_walk w = { .cs = cs, .game_only = game_only, .subtick = !cs && !game_only,
+                      .circle = !game_only && openpete_native_shadow_quality_high() };
     shadow_walk_init(cpu, desc, &view, &w);
+    /* The circle's stage counts on corners 31 texels right of and below the anchor
+     * (shadow_circle.glsl); a descriptor that names others keeps its sprite. */
+    w.circle = w.circle && w.u[1] - w.u[0] == 31 && w.vt[1] == w.vt[0];
     /* Hand the depth-aware decal the camera-reconstruction params so the TEXTURED
      * moby-shadow decal (shadow_decal_tex.frag) can reject wall/steep/raised
      * terrain per pixel. Set here (not only in a player-shadow feeder) so moby
@@ -1214,7 +1270,7 @@ static void shadow_admit_cal(CPUState* cpu, int have_prims) {
     int n = 0, admit = 0, float_diff = 0, int_tris = 0, float_tris = 0;
     for (int li = 0; li < s_list_game_n; li++) {
         const shadow_list_rec* rec = &s_list[li];
-        if (rec->moby < 0x80000000u || rec->moby >= 0x80800000u) continue;
+        if (!openpete_psx_readable(rec->moby, game_layout.moby.array_stride)) continue;
         const uint32_t sd = cpu->read_word(rec->moby + game_layout.shadow.moby_ground);
         shadow_int_pts ip;
         int fslot[4] = { 0, 0, 0, 0 };
@@ -1286,16 +1342,16 @@ float shadow_bias_moby(void) {
  * feed draws spans the same interval, so no receiver the rule admits falls
  * outside the drawn cover. */
 #define SHADOW_FOOT_BELOW 16.0
-/* World units over which an ellipse's shadow fades out at its floor and its roof. */
-#define SHADOW_ELL_FADE 64.0
+/* World units over which a smooth shadow fades out at its floor and its roof. */
+#define SHADOW_SMOOTH_FADE 64.0
 /* World units its floor lies below the lowest ground at the ring. The game walks on
  * a bent quad folded along one diagonal and draws it folded along the other, or
  * divided, so the drawn ground lies above the walked one or below it. This holds a
  * drop of 128 at full weight and stays short of a step of 256. */
-#define SHADOW_ELL_REACH 192.0
+#define SHADOW_SMOOTH_REACH 192.0
 /* The same where the ring lies on see-through ground, whose opaque ground below
  * takes no shadow. */
-#define SHADOW_ELL_REACH_CLEAR 64.0
+#define SHADOW_SMOOTH_REACH_CLEAR 64.0
 /* A hull vertex nearer the eye plane than this view-Z, or projecting farther
  * off screen than this bound, replaces the hull by a full-screen cover: the
  * fragment stage decides every pixel from the fan data, so a larger cover
@@ -1529,14 +1585,15 @@ static void fan_trace(CPUState* cpu, const shadow_fan* f, const openpete_shadow_
         op_appendf(line, sizeof line, &n, "%s%.2f,%.2f,%.2f", i > 1 ? ";" : "",
                    (double)(fp->wrel[i][0] - a[0]), (double)(fp->wrel[i][1] - a[1]),
                    (double)(fp->wrel[i][2] - a[2]));
-    float box[4];   /* an ellipse leaves the block's own empty */
+    float box[4];   /* a smooth shadow leaves the block's own empty */
     fan_box(fp->scr, f->tri_mask, box);
     fprintf(stderr, "%s fan=%d box=%.2f,%.2f,%.2f,%.2f up=%.1f,%.1f", line, fan, (double)box[0], (double)box[1],
             (double)box[2], (double)box[3], f->anchor_up, f->caster_up);
-    if (f->ellipse)   /* the map's rows, the centre from the anchor, the darkest point's s, t */
-        fprintf(stderr, " ell=%.9g,%.9g,%.9g,%.9g,%.3f,%.3f,%.5f,%.5f", (double)fp->ell_inv[0], (double)fp->ell_inv[1],
-                (double)fp->ell_inv[2], (double)fp->ell_inv[3], (double)(fp->ell_at[0] - a[0]),
-                (double)(fp->ell_at[1] - a[1]), (double)fp->ell_at[2], (double)fp->ell_at[3]);
+    if (f->smooth > 0) {   /* the map's rows, then the radii */
+        fprintf(stderr, " edge=%.9g,%.9g,%.9g,%.9g", (double)fp->edge_inv[0], (double)fp->edge_inv[1],
+                (double)fp->edge_inv[2], (double)fp->edge_inv[3]);
+        for (int k = 0; k < SHADOW_FAN_RING; k++) fprintf(stderr, ",%.3f", (double)fp->edge_r[k]);
+    }
     fprintf(stderr, "\n");
 }
 
@@ -1545,65 +1602,68 @@ static void fan_trace(CPUState* cpu, const shadow_fan* f, const openpete_shadow_
  * Half way through a tick in which the ground under the caster steps, the blended
  * ring hangs between the two levels and finds neither; the two ticks' own heights
  * hold both.
- * @param f The fan; ell_ground is widened.
+ * @param f The fan; ground is widened.
  * @param p The tick's pose.
  * @param up The tick's anchor height. */
-static void ell_ground_add(shadow_fan* f, const shadow_pose* p, double up) {
+static void smooth_ground_add(shadow_fan* f, const shadow_pose* p, double up) {
     float w[SHADOW_FAN_RING][3];
     shadow_pose_ring(NULL, p, 1.0, w);
-    f->ell_ground[0] = fmin(f->ell_ground[0], up); f->ell_ground[1] = fmax(f->ell_ground[1], up);
+    f->ground[0] = fmin(f->ground[0], up); f->ground[1] = fmax(f->ground[1], up);
     for (int k = 0; k < SHADOW_FAN_RING; k++) {   /* a world rise lowers the GTE input's second component */
-        f->ell_ground[0] = fmin(f->ell_ground[0], up - (double)w[k][1]);
-        f->ell_ground[1] = fmax(f->ell_ground[1], up - (double)w[k][1]);
+        f->ground[0] = fmin(f->ground[0], up - (double)w[k][1]);
+        f->ground[1] = fmax(f->ground[1], up - (double)w[k][1]);
     }
 }
 
-/* The ellipse of a feed's poses; see shadow.h. */
-void shadow_fan_set_ellipse(shadow_fan* f, const shadow_pose* prev, const shadow_pose* curr,
+/* The outline of a feed's poses; see shadow.h. */
+void shadow_fan_set_outline(shadow_fan* f, const shadow_pose* prev, const shadow_pose* curr,
                             const double up[2], double alpha) OP_REQUIRES(sim) {
-    f->ellipse = 0;
+    f->smooth = 0;
     if (!openpete_native_shadow_quality_high()) return;
-    f->ell_ground[0] = f->ell_ground[1] = up[1];
-    ell_ground_add(f, curr, up[1]);
-    if (prev) ell_ground_add(f, prev, up[0]);
-    shadow_ellipse a, b;
-    f->ellipse = -1;
-    if (!shadow_ellipse_fit(curr->ring, &b)) return;
-    if (prev && !shadow_ellipse_fit(prev->ring, &a)) prev = NULL;
-    if (shadow_ellipse_place(prev ? &a : NULL, prev ? prev->rot : NULL, &b, curr->rot, (float)alpha, f->ell))
-        f->ellipse = 1;
+    f->ground[0] = f->ground[1] = up[1];
+    smooth_ground_add(f, curr, up[1]);
+    if (prev) smooth_ground_add(f, prev, up[0]);
+    shadow_outline a, b;
+    f->smooth = -1;
+    if (!shadow_outline_read(curr->ring, &b)) return;
+    if (prev && !shadow_outline_read(prev->ring, &a)) prev = NULL;
+    if (shadow_outline_place(prev ? &a : NULL, prev ? prev->rot : NULL, &b, curr->rot, (float)alpha,
+                             f->axes, f->radii))
+        f->smooth = 1;
 }
 
-/** @brief Writes the ellipse's map from the ground's plane, and its darkest point.
- *
- * The darkest point is the anchor, the ground under the caster, held inside nine
- * tenths of the rim.
- * @param at The centre from the anchor in world x, y.
- * @param a The first half axis there.
+/** @brief Writes the block's map from the ground to the outline's plane.
+ * @param a The plane's first axis in world x, y.
  * @param b The second.
  * @param w0 The anchor's camera-relative world position.
  * @param fp The block.
- * @return 1, or 0 when the ellipse stands so upright that it covers no ground. */
-static int ell_map(const double at[2], const double a[2], const double b[2], const double w0[3],
-                   openpete_shadow_footprint* fp) {
+ * @return 1, or 0 when the plane stands so upright that the shadow covers no ground. */
+static int smooth_map(const double a[2], const double b[2], const double w0[3], openpete_shadow_footprint* fp) {
     const double d = a[0] * b[1] - a[1] * b[0];
     if (!(fabs(d) > 1e-3 * hypot(a[0], a[1]) * hypot(b[0], b[1]))) return 0;
     const double inv[4] = { b[1] / d, -b[0] / d, -a[1] / d, a[0] / d };
-    double s = -(inv[0] * at[0] + inv[1] * at[1]), t = -(inv[2] * at[0] + inv[3] * at[1]);
-    const double r = hypot(s, t), k = r > 0.9 ? 0.9 / r : 1.0;
-    for (int i = 0; i < 4; i++) fp->ell_inv[i] = (float)inv[i];
-    fp->ell_at[0] = (float)(w0[0] + at[0]); fp->ell_at[1] = (float)(w0[1] + at[1]);
-    fp->ell_at[2] = (float)(s * k);         fp->ell_at[3] = (float)(t * k);
+    for (int i = 0; i < 4; i++) fp->edge_inv[i] = (float)inv[i];
+    fp->edge_at[0] = (float)w0[0]; fp->edge_at[1] = (float)w0[1];
     return 1;
 }
 
-/** @brief Fills the block for the fan's ellipse and gives the points its hull goes round.
+/** @brief A radius no point of the outline within two steps of ring point k passes.
+ * @param r The sixteen radii.
+ * @param k The point.
+ * @return The largest of the five radii round it, over cos(pi / 16), so that the
+ *         polygon through sixteen such points encloses the curve. */
+static double smooth_reach(const float r[SHADOW_FAN_RING], int k) {
+    float m = 0.0f;
+    for (int i = -2; i <= 2; i++) m = fmaxf(m, r[(k + i) & (SHADOW_FAN_RING - 1)]);
+    return 1.0195911582083184 * m;
+}
+
+/** @brief Fills the block for the fan's smooth outline and gives the points its hull goes round.
  *
- * Sixteen points round the ellipse at 1 / cos(pi / 16) of its size, whose
- * polygon encloses it, each at the prism's floor and at its roof. Both are level:
- * the floor SHADOW_ELL_REACH below the lowest ground at the ring, the roof
- * SHADOW_ELL_FADE above the highest and the caster. The ring carries the ground's
- * height at sixteen places.
+ * Sixteen points whose polygon encloses the outline, each at the prism's floor and
+ * at its roof. Both are level: the floor SHADOW_SMOOTH_REACH below the lowest
+ * ground at the ring, the roof SHADOW_SMOOTH_FADE above the highest and the
+ * caster. The ring carries the ground's height at sixteen places.
  * The screen box is left empty, so no pixel is taken for the fan's own surface.
  * @param f The fan.
  * @param w0 The anchor's camera-relative world position.
@@ -1611,29 +1671,29 @@ static int ell_map(const double at[2], const double a[2], const double b[2], con
  * @param fp The block.
  * @param pts Receives 2 * SHADOW_FAN_RING hull points.
  * @param cover Receives 1 when every point projects usably, else 0.
- * @return 1, or 0 when the ellipse covers no ground. */
-static int ell_fill(const shadow_fan* f, const double w0[3], double caster, openpete_shadow_footprint* fp,
-                    fan_xy* pts, int* cover) {
+ * @return 1, or 0 when the shadow covers no ground. */
+static int smooth_fill(const shadow_fan* f, const double w0[3], double caster, openpete_shadow_footprint* fp,
+                       fan_xy* pts, int* cover) {
     /* the GTE's input axes hold (-y, -up, x) */
-    const double at[2] = { (double)f->ell[0][2], -(double)f->ell[0][0] };
-    const double a[2] = { (double)f->ell[1][2], -(double)f->ell[1][0] };
-    const double b[2] = { (double)f->ell[2][2], -(double)f->ell[2][0] };
-    if (!ell_map(at, a, b, w0, fp)) return 0;
+    const double a[2] = { (double)f->axes[0][2], -(double)f->axes[0][0] };
+    const double b[2] = { (double)f->axes[1][2], -(double)f->axes[1][0] };
+    if (!smooth_map(a, b, w0, fp)) return 0;
     const double from = f->anchor_up;
-    const double rise[2] = { f->ell_ground[0] - SHADOW_ELL_REACH - from,
-                             fmax(caster, f->ell_ground[1]) + SHADOW_ELL_FADE - from };
+    const double rise[2] = { f->ground[0] - SHADOW_SMOOTH_REACH - from,
+                             fmax(caster, f->ground[1]) + SHADOW_SMOOTH_FADE - from };
     float foot[1 + SHADOW_FAN_RING][4] = { { 0 } };
+    foot[0][0] = (float)w0[0]; foot[0][1] = (float)w0[1];
     *cover = 1;
-    for (int n = 0; n <= SHADOW_FAN_RING; n++) {
-        const double th = 2.0 * 3.14159265358979323846 * n / SHADOW_FAN_RING, g = n ? 1.0195911582083184 : 0.0;
-        const double s = g * cos(th), t = g * sin(th);
-        const double x = at[0] + s * a[0] + t * b[0], y = at[1] + s * a[1] + t * b[1];
-        foot[n][0] = (float)(w0[0] + x); foot[n][1] = (float)(w0[1] + y);
-        for (int e = 0; n && e < 2; e++) {
+    for (int n = 0; n < SHADOW_FAN_RING; n++) {
+        const double th = 2.0 * 3.14159265358979323846 * n / SHADOW_FAN_RING, g = smooth_reach(f->radii, n);
+        const double s = g * cos(th), t = g * sin(th), x = s * a[0] + t * b[0], y = s * a[1] + t * b[1];
+        fp->edge_r[n] = f->radii[n];
+        foot[1 + n][0] = (float)(w0[0] + x); foot[1 + n][1] = (float)(w0[1] + y);
+        for (int e = 0; e < 2; e++) {
             double m[3] = { f->anchor.m1, f->anchor.m2, f->anchor.sz };
             for (int i = 0; i < 3; i++)
                 m[i] += (f->C[i][2] * x - f->C[i][0] * y - f->C[i][1] * rise[e]) / 4096.0;
-            *cover &= hull_project(f, m, &pts[2 * (n - 1) + e]);
+            *cover &= hull_project(f, m, &pts[2 * n + e]);
         }
     }
     fan_box(foot, 0xFFFFu, fp->foot_box);
@@ -1641,13 +1701,13 @@ static int ell_fill(const shadow_fan* f, const double w0[3], double caster, open
     fp->foot_low[0] = (float)(w0[2] + rise[0]);
     fp->foot_low[2] = 1.0f;
     fp->caster_up = (float)(from + rise[1]);
-    fp->below = (float)SHADOW_ELL_FADE;
+    fp->below = (float)SHADOW_SMOOTH_FADE;
     fp->footprint = 1.0f;
     return 1;
 }
 
 void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
-    if (f->ellipse < 0 || (f->ellipse && !f->tri_mask)) return;
+    if (f->smooth < 0 || (f->smooth && !f->tri_mask)) return;
     double inv[3][3]; shadow_cam_inverse(f->C, inv);
     const double caster = f->caster_up;
     openpete_shadow_footprint fp; memset(&fp, 0, sizeof fp);
@@ -1666,14 +1726,14 @@ void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
         cover &= fan_point(f, inv, w0, caster, i, &fp, &pts[3 * i]);
     fan_bounds(f->tri_mask, &fp);
     int npt = NPT;
-    if (f->ellipse) {
-        if (!ell_fill(f, w0, caster, &fp, pts, &cover)) return;
+    if (f->smooth) {
+        if (!smooth_fill(f, w0, caster, &fp, pts, &cover)) return;
         npt = 2 * SHADOW_FAN_RING;
     }
     fp.foot_low[1] = (float)f->anchor_up;
     const int fan = openpete_native_add_shadow_footprint(&fp);
     if (fan < 0) return;
-    const float clear = f->ellipse ? (float)(SHADOW_ELL_REACH - SHADOW_ELL_REACH_CLEAR) : 0.0f;
+    const float clear = f->smooth ? (float)(SHADOW_SMOOTH_REACH - SHADOW_SMOOTH_REACH_CLEAR) : 0.0f;
     shadow_ground_queue(fan, &fp, fp.foot_low[0] + clear);
     fan_trace(cpu, f, &fp, fan);
 
@@ -1713,7 +1773,8 @@ void shadow_fan_feed(CPUState* cpu, const shadow_fan* f) OP_REQUIRES(sim) {
  *
  * Each shadow is four textured FT3 fan triangles, blended by the tpage's ABR,
  * under the moby-shadow scene tag. A triangle the game does not insert
- * (MOBY_SHADOW_SKIP) is not fed. Depth is the world/4 MAC3 scaled by 4,
+ * (MOBY_SHADOW_SKIP) is not fed. A circle's triangles keep their fractional corners
+ * under the integer vertex snap. Depth is the world/4 MAC3 scaled by 4,
  * biased by shadow_bias_moby; pvz is unbiased. Nothing is fed, and the scene
  * frame is not begun, when the walk yields no triangle.
  * @param cpu The guest CPU state.
@@ -1725,24 +1786,29 @@ static void shadow_moby_feed_native(CPUState* cpu, shadow_wide_census* cs) OP_RE
     render_material_level_push(cpu);
     openpete_native_scene_begin_frame(openpete_frame);
     openpete_native_scene_set_tag(OPENPETE_TAG_SHADOW(OPENPETE_TAG_SHADOW_MOBY, 0));
+    openpete_native_scene_set_presnap(openpete_native_shadow_quality_high());
     for (int i = 0; i < s_mosh_n; i++) {
         moshtri* m = &s_mosh[i];
         if (m->slot == MOBY_SHADOW_SKIP) continue;
         openpete_scene_tri st = {0};
         float bias = shadow_bias_moby();
+        const float reach = m->slot == MOBY_SHADOW_CIRCLE ? (float)SHADOW_CIRCLE_REACH : 1.0f;
         for (int k = 0; k < 3; k++) {
             st.v[k].sx = m->sx[k]; st.v[k].sy = m->sy[k];
             st.v[k].z  = shadow_depth(m->sz[k], 4.0f, bias);  /* world/4 MAC3 -> full-world */
             st.v[k].pvz = shadow_depth(m->sz[k], 4.0f, 1.0f); /* true (unbiased) view-Z */
-            st.v[k].u = (float)m->u[k]; st.v[k].v = (float)m->v[k];
+            st.v[k].u = (float)m->u[0] + (float)(m->u[k] - m->u[0]) * reach;
+            st.v[k].v = (float)m->v[0] + (float)(m->v[k] - m->v[0]) * reach;
             st.v[k].rgba = (m->rgb & 0xFFFFFFu) | 0xFF000000u;
         }
         st.textured = 1; st.tpage_x = m->tpx; st.tpage_y = m->tpy;
         st.clut_x = m->clx; st.clut_y = m->cly; st.bpp = m->bpp; st.blend = m->blend;
-        st.koff = shadow_slot_koff(m->slot);           /* the fan triangle's ordering-table slot; the decal does not read it */
+        /* the fan triangle's ordering-table slot, which nothing reads, or the circle's mark */
+        st.koff = m->slot == MOBY_SHADOW_CIRCLE ? shadow_circle_mark(m->u[0], m->v[0]) : shadow_slot_koff(m->slot);
         openpete_scene_tri_bound_box(&st);             /* every fan triangle has the sprite's three corners */
         openpete_native_scene_add_tri(&st, OPENPETE_SCENE_SHADOW, 0);
     }
+    openpete_native_scene_set_presnap(0);
     openpete_native_scene_set_tag(0);
 }
 

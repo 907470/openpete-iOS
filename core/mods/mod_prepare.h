@@ -15,6 +15,8 @@
 #ifndef OPENPETE_MODS_MOD_PREPARE_H
 #define OPENPETE_MODS_MOD_PREPARE_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -93,11 +95,22 @@ void mod_prep_abandon(mod_prep_job_t* job);
  * @return 1 when it does. */
 int mod_prep_blocked(mod_prep_lane_t lane);
 
+/** @brief Name the job a lane runs.
+ * @param lane The lane.
+ * @param tag Receives the tag it was submitted with, "" for an idle lane.
+ * @param cap Size of @p tag. */
+void mod_prep_running(mod_prep_lane_t lane, char* tag, size_t cap);
+
 /** @brief Stop every lane: drop the queued jobs unrun, let the running ones finish, and join the threads.
  *
  * A dropped job reads as done with result -1. A lane an abandoned job runs on
- * is not joined. Safe without a worker. */
+ * is not joined. Safe without a worker. A job with many parts asks
+ * mod_prep_ending between two of them. */
 void mod_prep_shutdown(void);
+
+/** @brief Report whether mod_prep_shutdown was called: what a job still makes is for nobody.
+ * @return 1 when it was. */
+int mod_prep_ending(void);
 
 #ifdef __cplusplus
 }

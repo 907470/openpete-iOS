@@ -65,6 +65,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 BUILD_DIR=build/linux-release OUT="" ONLY="" PLANT="" KEEP=0 ARGS=()
+pg_only "--game: --game= --row: --plant: --build-dir: --out: --keep" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --row) ONLY="$2"; shift 2 ;;
@@ -75,8 +76,8 @@ while [ $# -gt 0 ]; do
         *) ARGS+=("$1"); shift ;;
     esac
 done
-case "$PLANT" in ""|outer|inner|noring) ;; *) echo "[walk-filter] no plant $PLANT"; exit 64 ;; esac
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+case "$PLANT" in ""|outer|inner|noring) ;; *) echo "[walk-filter] no plant $PLANT" >&2; exit 2 ;; esac
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 PG_BUILD_DIR="$BUILD_DIR"
 pg_resolve "$GAME" || exit 64
 [ -x "$PG_BIN" ] || { echo "[walk-filter] SKIP: no binary at $PG_BIN"; exit 64; }

@@ -106,6 +106,20 @@ load as usual. A mod that ships a prebuilt library in
 `.build/<game>/<id>.dll` (Windows) or `.build/<game>/<id>.so` (Linux) and
 no `src/` loads that library as-is when it was built for the running game.
 
+## Files made from your disc
+
+Some mods make models, sounds or textures from your own disc, since a mod may
+not contain them. The first start with such a mod shows the step **Preparing**
+with the mod's name. ++c++, the pad button named below the bar, or a click on
+that line stops the step and starts the game; the next start tries again. Later
+starts use the files that are there. The mod makes them again when it is updated
+or a setting changes in a way that needs other files.
+
+The files take disk space, for each mod and each game. The
+[Mods tab](../playing/dev-overlay.md#files-a-mod-makes) shows how much and
+deletes them, also those of a mod you have removed. They are kept in the
+[`cache` folder](../help/file-locations.md#what-openpete-writes).
+
 ## Mods and Spyro 3's anti-piracy checks
 
 Spyro: Year of the Dragon checks its own program code while it runs, and a

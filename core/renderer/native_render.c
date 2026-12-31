@@ -91,6 +91,7 @@ extern int  GR_ReadPresentSceneRGBA(unsigned char *pixels, int w, int h,
 #include "openpete_thread_roles.h"
 #include "openpete_tile_census.h"  /* capture tallies and the sidecar beside a tile */
 #include "nr/nr_scene_tri.h"
+#include "nr/nr_uv_corners.h"
 #include "nr/nr_carry.h"
 #include "nr/nr_carry_match.h"
 #include "nr/nr_filter.h"
@@ -1560,7 +1561,7 @@ void openpete_native_scene_begin(void) OP_REQUIRES(sim) {
 }
 int openpete_native_scene_stale(void) OP_REQUIRES(sim) {
     openpete_native_producer_knobs_latch();
-    if (!s_scene_ter_table && openpete_tercache_nbr_mode()) return 1;
+    if ((!s_scene_ter_table && openpete_tercache_nbr_mode()) || openpete_tercache_nbr_owed()) return 1;
     return s_scene_prod_knobs != s_prod_knobs || s_scene_env_epoch != knob_registry_env_epoch() ||
            s_scene_bounded < openpete_bound_wanted();
 }
@@ -2209,7 +2210,7 @@ static _Atomic(int) s_perf_stats_want  = OPENPETE_PERF_FPS;
 static _Atomic(int) s_vsync_want       = 0;
 static int s_vsync = 0;   /* the device's vsync preference as last latched */
 static int s_hide_player = 0;  /* --hide-player: the feeders drop the player's draws */
-static int s_shadow_high OP_GUARDED_BY(sim) = 0;  /* --shadow-quality high: the feeders shape the player's shadow as an ellipse */
+static int s_shadow_high OP_GUARDED_BY(sim) = 0;  /* --shadow-quality high: the feeders draw the smooth shadows. thread-roles: written by the latch and read by the feeds, both on sim */
 static _Atomic(int) s_lod_trans_far = 0;  /* --lod-translucent-far: the moby near band at every distance */
 static int s_hide_hud = 0;     /* --hide-hud: the compose skips the HUD layers */
 static uint32_t s_hide_hud_layers;  /* HUD layer draws skipped under --hide-hud */
@@ -7462,21 +7463,24 @@ static bool     s_vram_full    = true;    /* first sync = full snapshot */
 
 /** @brief Accumulate a VRAM write rectangle reported by PsyCross.
  *
- * The rectangle is clamped to the 1024x512 mirror and dropped when empty or
- * when a full refresh is already pending. A 65th rectangle in one interval
- * turns the pending refresh into a full one.
+ * The rectangle is clamped to the 1024x512 mirror, dropped when empty, told to
+ * the ground's neighbour table, and dropped here when a full refresh is already
+ * pending. A 65th rectangle in one interval turns the pending refresh into a
+ * full one.
  * @param x Left edge.
  * @param y Top edge.
  * @param w Width.
  * @param h Height. */
 static void nr_vram_dirty_cb(int x, int y, int w, int h)
 {
+    OP_ROLE_ASSERT(sim);
     /* Defensive clamp (GR_ClearVRAM can pass unmasked coords). */
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > NR_VRAM_W) w = NR_VRAM_W - x;
     if (y + h > NR_VRAM_H) h = NR_VRAM_H - y;
     if (w <= 0 || h <= 0) return;
+    openpete_tercache_nbr_vram(x, y, w, h);
     if (s_vram_full) return;
     if (s_vram_nrects >= NR_VRAM_MAX_RECTS) { s_vram_full = true; return; }
     s_vram_rects[s_vram_nrects++] = (rhi_rect){ x, y, w, h };
@@ -8493,6 +8497,26 @@ static inline float scene_key_channel(const scene_tri_t *st)
     return st->koff;
 }
 
+/** @brief Give a packed face its texture coordinates, the corners moved into the texture's rectangle (nr_uv_corners.h).
+ *
+ * Every pass that packs a textured face takes them here, so its key, its
+ * cut-out coverage and its colour select one texel. A terrain tile off the
+ * 32-texel layout keeps its corners: the retained terrain moves a corner by its
+ * place in the block, which for such a tile says nothing, and leaves it too.
+ * @param T Scene triangle.
+ * @param o The face's three packed vertices. */
+static void face_uv(const scene_tri_t *T, rhi_vertex *restrict o)
+{
+    _Static_assert(offsetof(openpete_scene_vert, v) == offsetof(openpete_scene_vert, u) + sizeof(float) &&
+                       offsetof(rhi_vertex, v) == offsetof(rhi_vertex, u) + sizeof(float),
+                   "u and v stand side by side");
+    if (T->tf[1] & OPENPETE_BOUND_ODD) {
+        for (int k = 0; k < 3; k++) { o[k].u = T->v[k].u; o[k].v = T->v[k].v; }
+        return;
+    }
+    nr_uv_face(&T->v[0].u, &T->v[1].u, &T->v[2].u, &o[0].u, &o[1].u, &o[2].u);
+}
+
 /* What a packed face's UV slot carries. */
 typedef enum {
     FACE_UV_NONE = 0,   /* 0: an untextured pass                              */
@@ -8527,7 +8551,7 @@ static void pack_scene_face(const nr_clip_map *map, rhi_vertex *restrict o, cons
         o[k].rgbq = (float)st->v[k].rgbq;
     }
     if (uv == FACE_UV_TEX)
-        for (int k = 0; k < 3; k++) { o[k].u = st->v[k].u; o[k].v = st->v[k].v; }
+        face_uv(st, o);
     else if (uv == FACE_UV_SCREEN)
         for (int k = 0; k < 3; k++) { o[k].u = st->v[k].sx; o[k].v = st->v[k].sy; }
     if (!map->tint) return;
@@ -9885,14 +9909,14 @@ static void pack_key_face(const nr_clip_map *map, const scene_tri_t* T, int prop
         /* w: the cutout UV's perspective W, and the drain face-local
          * coordinate's (terrain_key.vert), so every face carries it. */
         o->x = cx; o->y = cy; o->z = z; o->w = tv;
-        o->u = tex ? T->v[k].u : 0.0f;
-        o->v = tex ? T->v[k].v : 0.0f;
+        o->u = 0.0f; o->v = 0.0f;
         o->rgba = rgba;
         o->koff = prop_class == 1 ? -0.5f : px ? 0.25f : 0.5f;
         o->akc = px ? T->akc : 0.0f;
         o->rgbq = 0.0f;
         o->sx = over; o->sy = ord;
     }
+    if (tex) face_uv(T, out);
 }
 
 /* Per-face admission and vertex writer of a key-layout batch
@@ -10157,12 +10181,12 @@ static void pack_rank_face(const nr_clip_map *map, const scene_tri_t* T, int tex
          * perspective (textured) AND the owner-depth the frag encodes into
          * the rank image alpha (the select's near-tie margin). */
         o->x = cx; o->y = cy; o->z = 0.0f; o->w = tv;
-        o->u = tex ? T->v[k].u : 0.0f;
-        o->v = tex ? T->v[k].v : 0.0f;
+        o->u = 0.0f; o->v = 0.0f;
         o->rgba = 0xFF000000u;
         o->koff = 0.0f;
         o->sx = T->rank; o->sy = (float)T->mordinal;
     }
+    if (tex) face_uv(T, out);
 }
 
 
@@ -19408,15 +19432,18 @@ static void flip_plant_latch(void) {
     if (s_flip_plant.step > 0) openpete_native_set_texture_filter(1);
 }
 
-/** @brief Free the modules of the filters that are neither drawn nor asked for (openpete_mods_forms_trim). */
+/** @brief Free the modules of the filters that were not drawn for longest (openpete_mods_forms_trim), and keep those of the last ones, so that a switch back finds them.
+ *
+ * The filters asked for and drawn go to the front of the list last, so they
+ * are never among those let go. */
 static void nr_forms_trim(void) {
-    const nr_filter_plan plan[2] = { nr_filter_asked(), nr_filter_drawn() };
-    const openpete_filter_t* use[2 * RHI_PIPE_FORMS];
+    const nr_filter_plan asked = nr_filter_asked(), drawn = nr_filter_drawn();
     int n = 0;
-    for (int i = 0; i < 2 * RHI_PIPE_FORMS; i++)
-        if (plan[i / RHI_PIPE_FORMS].of[i % RHI_PIPE_FORMS]) use[n++] = plan[i / RHI_PIPE_FORMS].of[i % RHI_PIPE_FORMS];
+    nr_forms_note(s_nr.forms_last, &asked);
+    nr_forms_note(s_nr.forms_last, &drawn);
+    while (n < NR_FORMS_KEPT && s_nr.forms_last[n]) n++;
     openpete_mods_registry_read_lock();
-    openpete_mods_forms_trim(use, n);
+    openpete_mods_forms_trim(s_nr.forms_last, n);
     openpete_mods_registry_read_unlock();
 }
 
@@ -23733,8 +23760,9 @@ static int ring_bd_keep(void)
  * texel filters, the
  * pipeline variants installed (texture filter, texture mapping, notex,
  * wireframe and the moby key contest; counted at the install, since the
- * request comes while the old pipelines still draw) and the live edits of
- * OPENPETE_* rows. A setting the producers read while they feed a scene
+ * request comes while the old pipelines still draw), the live edits of
+ * OPENPETE_* rows and the ground's neighbour tables taken, one of which may
+ * come with its joins after the filter that reads it. A setting the producers read while they feed a scene
  * (field of view, LOD, fog, sector visibility, vertex precision, hide player)
  * moves nothing here: a kept scene redrawn under it is the same picture. Nor
  * does one applied to the finished scene over the backdrop (dither, raster
@@ -23744,7 +23772,7 @@ static int ring_bd_keep(void)
  * @return The number. */
 static unsigned freeze_bd_look(void)
 {
-    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch();
+    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch() + openpete_tercache_nbr_gen();
 }
 
 /** @brief Size the displayed-world reference to the live backdrop's extent when OPENPETE_FREEZE_BD_DUMP names a directory.
@@ -23908,6 +23936,14 @@ static const scene_slot_t *hold_bd_slot(int k) { return &s_hold.e[k].sl; }
  * @param k The entry.
  * @return The copy, or NULL when the entry holds none for its scene. */
 static const uint16_t *hold_bd_vram(int k) { return s_hold.e[k].vram_ok ? s_hold.e[k].vram : NULL; }
+
+const uint16_t *openpete_native_kept_vram(uint32_t stamp) OP_REQUIRES(sim)
+{
+    SDL_LockMutex(hold_mx());
+    const int k = s_hold.bd_pin - 1;
+    SDL_UnlockMutex(hold_mx());
+    return k >= 0 && hold_bd_slot(k)->stamp == stamp ? hold_bd_vram(k) : NULL;
+}
 
 /** @brief Count one backdrop render request: rendered, refused, or lost when nothing was pinned.
  *

@@ -23,12 +23,11 @@
 # cd_load_transient rows in the main image hold the state the level load
 # fills or advances while sectors arrive (load stage and wait counters,
 # the SPU and model tables, CD bookkeeping, the XA stream request, the
-# environment and cyclorama pointers, the title sequence). In the two rows
-# on the earlier reference openpete lands a read instantly where the
-# reference lands it over the load's VBLs, so each diverges for the load
-# window and re-converges at its end (heal window 600 ticks); the lists of
-# those two goldens (tolerated/) hold the records. The ares row replays the
-# loads and has no list: a difference in one of these rows fails it. No
+# environment and cyclorama pointers, the title sequence). Without the recorded
+# reads openpete lands a read instantly where the reference lands it over the
+# load's VBLs, so each diverges for the load window and re-converges at its end
+# (heal window 600 ticks). The oracle's rows replay the loads and have no
+# list: a difference in one of these rows fails them. No
 # CdRead destination lies inside the main image (the level images load at
 # 0x8007AA38 and 0x8007DDE8), so no partial sector landing reaches these
 # rows.

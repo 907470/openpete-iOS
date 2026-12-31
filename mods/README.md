@@ -11,9 +11,9 @@ Mods are native programs. A mod's C compiles into the game process and
 runs with its privileges; there is no sandbox and no signing. Install
 only mods you trust. A mod with no `src/` directory never loads code.
 
-Mods must not ship data derived from a Spyro disc. Ship a generator that
-derives the assets from the player's own disc; `recolored-artisans`
-(source tree only) shows the pattern.
+Mods must not ship data derived from a Spyro disc. A mod makes such files
+from the player's own disc in its prepare step
+(`docs/src/modding/prepare.md`).
 
 ## Documentation
 
@@ -50,9 +50,9 @@ for every game, through the game services), and `debug-flags` (Mods
 panel buttons that set progress flags a memory card would hold) ship
 code.
 
-CI fixtures, not examples: `arena-canary`, `arena-probe`, `chain-duo-a`,
-`chain-duo-b`, `crash-dummy`, `demo-lib`, `frame-inner`, `frame-park`,
-`frame-peer`, `lib-and-client`, `raw-probe`, `sfx-replace-probe`,
+CI fixtures, not examples: `arena-canary`, `arena-mobys`, `arena-probe`,
+`chain-duo-a`, `chain-duo-b`, `crash-dummy`, `demo-lib`, `frame-inner`,
+`frame-park`, `frame-peer`, `lib-and-client`, `raw-probe`, `sfx-replace-probe`,
 `vstream-rehandle`. `tests/harness/check_mods.sh` runs
 every mod's `modtest.toml`; `python3 tools/modtest.py mods/<id>` runs
 one. A mod whose assets are derived locally from a disc and never

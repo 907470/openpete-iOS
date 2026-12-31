@@ -3,8 +3,8 @@
  * game's, a track, a sound that the entry plays, a shader with an include
  * that the entry registers, and a level's data as the disc holds it. A file of
  * the same path in the mod's folder is used in place of each. gen.assets = 2
- * leaves the game's sound and the level out, and 3 adds a track list. The
- * names and the disc's layout are Spyro 1's. */
+ * leaves the game's sound and the level out, 3 adds a track list, and 4 makes a
+ * texture filter alone. The names and the disc's layout are Spyro 1's. */
 #include "prepare/gen.h"
 #include "openpete_mod_prepare.h"
 
@@ -113,8 +113,10 @@ int probe_assets_make(const openpete_mod_prepare_api_t* api, openpete_mod_t* sel
                                    "#include \"openpete_psx_material.glsl\"\n#include \"probe_part.glsl\"\n"
                                    "vec4 op_material(vec4 base) { return vec4(probe_part(base.rgb), base.a); }\n";
     static const char k_part[] = "vec3 probe_part(vec3 c) { return c * vec3(0.5, 1.0, 0.5); }\n";
+    static const char k_filter[] = "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS]) { w[0] = 1.0; }\n";
     static const char k_list[] = "20 named.wav\n";
     const int which = (int)api->config_int(self, "gen.assets", 0);
+    if (which == 4) return api->output_write(self, "shaders/made.glsl", k_filter, sizeof k_filter - 1);
     int rc = image(api, self, "assets/textures/own/0f21.png");
     if (rc == 0) rc = image(api, self, "assets/textures/title_ui.png");
     if (rc == 0 && which != 2) rc = sound(api, self, "assets/sfx/spyroCharge.wav");

@@ -51,13 +51,14 @@ source scripts/lib/tools_dir.sh
 export OPENPETE_VIBRATION=0
 
 OUT=""
+pg_only "--game: --game= --build-dir= --out=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
         --out=*)       OUT="${a#--out=}";;
     esac
 done
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 [[ -x "$PG_BIN" ]] || { echo "target-refusal: SKIP (no binary at $PG_BIN)"; exit 64; }
 [[ -f "$PG_DISC" ]] || { echo "target-refusal: SKIP (no disc at $PG_DISC)"; exit 64; }

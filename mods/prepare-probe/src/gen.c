@@ -1,14 +1,14 @@
 /* gen.c - prepare-probe's prepare step.
  *
  * gen.mode picks what it does; "" makes the files. "fail" (or gen.fail = 1),
- * "later" and "seven" return a failure, "wait" runs until it is cancelled and "hang" runs
+ * "later" and "seven" return a failure, "tardy" makes the files, sleeps 5 s, deaf to a cancel, and returns well, "late-fail" fails once all but one file is made, "wait" runs until it is cancelled and "hang" runs
  * on after that, "lock" does so with a stream locked, "late" makes a call after it was given up, "crash" and "exit"
  * end the game, "exithang" leaves an exit handler that does not return.
  * "file", "key", "disc", "info", "installed", "path", "null", "past", "case"
  * and "flood" make a call that fails, and "reread" reads a file it has
  * changed; these return 0. "threads" makes its calls from four threads of its
  * own, and "strays" does so for refused ones; "dot" and "tilde" read a file with
- * a name that is no input. */
+ * a name that is no input. "vary" makes the files and two more: one with other content in each run, and one with another name. */
 #include "prepare/gen.h"
 #include "openpete_mod_prepare.h"
 
@@ -228,6 +228,17 @@ static void threaded(const openpete_mod_prepare_api_t* api, openpete_mod_t* self
     api->log(self, 2, "probe: the calls of %d threads are %s", THREADS, ok ? "right" : "wrong");
 }
 
+/** @brief Write the files of the mode "vary", or none for another mode.
+ * @return 0, or output_write's result. */
+static int varying(const openpete_mod_prepare_api_t* api, openpete_mod_t* self, const char* mode) {
+    char now[32], name[48];
+    if (strcmp(mode, "vary") != 0) return 0;
+    const int n = snprintf(now, sizeof now, "%010lld-%010d", (long long)time(NULL), (int)getpid());
+    snprintf(name, sizeof name, "vary/%s.txt", now);
+    const int rc = api->output_write(self, "vary/same-name.txt", now, (uint64_t)n);
+    return rc == 0 ? api->output_write(self, name, "x", 1) : rc;
+}
+
 /** @brief Fold the disc's first sectors into one batch.
  * @return 0, or -1 when a read fails or the run is cancelled. */
 static int fold(const openpete_mod_prepare_api_t* api, openpete_mod_t* self, uint8_t* sum, uint8_t* raw) {
@@ -236,6 +247,7 @@ static int fold(const openpete_mod_prepare_api_t* api, openpete_mod_t* self, uin
         if (api->cancelled(self) || api->read_sectors(self, api->game_id(self), lba, BATCH, raw) != 0) return -1;
         for (uint32_t i = 0; i < BATCH * SECTOR; i++) sum[i] = (uint8_t)(sum[i] * 31u + raw[i]);
         api->progress(self, lba + BATCH, SECTORS, "reading the disc");
+        if (lba / BATCH == SECTORS / BATCH / 2) probe_hold("half");
     }
     return 0;
 }
@@ -275,10 +287,17 @@ int openpete_mod_prepare(const openpete_mod_prepare_api_t* api, openpete_mod_t* 
     if (rc == 0) rc = api->output_write(self, "sectors.bin", buf, PROBE_SECTORS * SECTOR);
     free(buf);
     if (rc == 0 && api->config_int(self, "gen.assets", 0)) rc = probe_assets_make(api, self);
+    if (rc == 0) rc = varying(api, self, mode);
     probe_hold("step");
+    if (strcmp(mode, "late-fail") == 0) {
+        api->fail(self, "the probe failed at the end");
+        return OPENPETE_MOD_PREPARE_FAILED;
+    }
     if (rc != 0) return 1;
     const int n = snprintf(text, sizeof text, "note=%s scale=%d extra=%s sectors=%u sha256=%s grown=%d", GEN_NOTE,
                            (int)api->config_int(self, "gen.scale", 1), extra, info.sector_count, info.sha256,
                            info_grown(api, self));
-    return api->output_write(self, "info.txt", text, (uint64_t)n);
+    rc = api->output_write(self, "info.txt", text, (uint64_t)n);
+    if (strcmp(mode, "tardy") == 0) nap(5000);
+    return rc;
 }

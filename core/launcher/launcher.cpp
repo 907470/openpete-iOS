@@ -158,6 +158,8 @@ struct State {
     bool title_held = false;     /* this present holds the cached 3D title back (prepare_title) */
     bool pointer_moved = false;  /* a pointer motion arrived since the selector last looked */
     bool pointer_placed = false; /* the window's first pointer motion arrived: it placed the pointer */
+    bool close_lit = false;      /* the keyboard and pad focus is on the X */
+    int close_view = -1;         /* the screen the X was last presented on (close_view_changed) */
     SDL_ThreadID ui_tid = 0;
     char stage[128] = {};
     int done = 0, total = 0;
@@ -486,12 +488,16 @@ void prepare_title(struct rhi_device* dev) {
     (void)launcher_title_prepare((float)w, (float)h, x0, cy, width, 0.004f * kLayoutH * f.scale);
 }
 
+void close_press(const char* how);
+
 /** @brief Draw one frame of a screen: the pixel title, then the screen's content, in one borderless window over the whole display.
  *
  * The per-present callback openpete_native_launcher_present runs between
  * imgui's NewFrame and Render. Before the hand-off and outside the drawn
  * picker, the corner chips (launcher_corner_chips_draw) draw before the
- * content, the shader chip left out on the shader step.
+ * content, the shader chip left out on the shader step. Before the hand-off
+ * every screen draws the X (launcher_close_chip_draw); a click on it closes
+ * the launcher (close_press) and does nothing else.
  * @param ud The View. */
 void draw_view(void* ud) {
     View& v = *static_cast<View*>(ud);
@@ -510,10 +516,12 @@ void draw_view(void* ud) {
     if (!s.handed_off && !launcher_picker_shown())
         launcher_corner_chips_draw(f.scale, v.screen == Screen::Progress && v.stage &&
                                                 strncmp(v.stage, "COMPILING SHADERS", 17) == 0);
+    const bool closed = !s.handed_off && launcher_close_chip_draw(f.scale, s.close_lit);
+    if (closed) close_press("click");
     if (v.screen == Screen::Progress) draw_progress(f, v);
     else if (v.screen == Screen::Pending) draw_pending(f);
     else if (launcher_picker_shown()) {
-        v.picked = launcher_picker_draw(f.scale, f.ox, f.oy);
+        v.picked = launcher_picker_draw(f.scale, f.ox, f.oy, !s.close_lit);
     } else {
         if (!s.panel_only) {
             v.mods_pressed = launcher_mods_chip_draw(f.scale, v.mods_focus);
@@ -526,7 +534,7 @@ void draw_view(void* ud) {
         const bool link = launcher_panel_draw(
             f.scale, s.panel_only ? 0.45f * io.DisplaySize.y
                                   : launcher_page_row_bottom(io.DisplaySize.x, io.DisplaySize.y));
-        v.clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !link;
+        v.clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !link && !closed;
     }
     s.item_hovered = ImGui::IsAnyItemHovered();
     ImGui::End();
@@ -609,6 +617,15 @@ bool present_on(struct rhi_device* dev, View& v, int tag) {
 void scripted_input_poll();
 void present(View& v, bool may_wait = true);
 
+/** @brief Take the keyboard and pad focus off the X when another screen, or the drawn picker in or out of the page's place, is about to present.
+ *
+ * @param v The view about to present. */
+void close_view_changed(const View& v) {
+    const int view = 2 * (int)v.screen + (launcher_picker_shown() ? 1 : 0);
+    if (view != s.close_view) s.close_lit = false;
+    s.close_view = view;
+}
+
 /** @brief Present one frame of a view on the launcher's device at the present rate, naming the launcher's game, then run the harness input that is due.
  *
  * None runs after a quit was taken (the window is hidden while the work
@@ -620,6 +637,7 @@ void present(View& v, bool may_wait = true);
  *        present that comes before it (a caller doing the work itself). */
 void present(View& v, bool may_wait) {
     if (launcher_quit_taken()) return;   /* the window is hidden while the work stops */
+    close_view_changed(v);
     if (!launcher_pace_begin(s.presented, may_wait)) {
         scripted_input_poll();
         return;
@@ -1376,8 +1394,9 @@ void carry_window_state(openpete_options_t* opts) {
 /* What one input event asks of a waiting screen. */
 /* Quit is immediate (the window closing) and so is Escape, except in the
  * drawn picker, which Escape closes; Back is the gamepad's east button, which
- * the game page asks once for and the other screens take as Quit. */
-enum class Ask { None, Quit, Escape, Back, Pick, Browse, Up, Down, Left, Right, Dropped };
+ * the game page asks once for and the other screens take as Quit. Space
+ * presses the X while it has the focus and is Browse elsewhere. */
+enum class Ask { None, Quit, Escape, Back, Pick, Browse, Up, Down, Left, Right, Dropped, Space };
 
 /** @brief Read a left-stick axis motion as a move: X as left or right, Y as up or down.
  *
@@ -1400,7 +1419,29 @@ Ask stick_ask(const SDL_GamepadAxisEvent& m) {
     return m.value < 0 ? Ask::Up : Ask::Down;
 }
 
-/** @brief Read one event as a launcher command: keys, gamepad buttons, the left stick (stick_ask), a dropped file, the window closing.
+/** @brief Read one key, gamepad button or left stick event (stick_ask) as a launcher command.
+ *
+ * @param e The event.
+ * @return The command, Ask::None for any other event. */
+Ask input_ask(const SDL_Event& e) {
+    static const struct { SDL_Keycode k; Ask a; } k_keys[] = {
+        {SDLK_ESCAPE, Ask::Escape}, {SDLK_RETURN, Ask::Pick}, {SDLK_KP_ENTER, Ask::Pick},
+        {SDLK_SPACE, Ask::Space}, {SDLK_UP, Ask::Up}, {SDLK_DOWN, Ask::Down},
+        {SDLK_LEFT, Ask::Left}, {SDLK_RIGHT, Ask::Right}};
+    static const struct { Uint8 b; Ask a; } k_buttons[] = {
+        {SDL_GAMEPAD_BUTTON_SOUTH, Ask::Pick}, {SDL_GAMEPAD_BUTTON_EAST, Ask::Back},
+        {SDL_GAMEPAD_BUTTON_WEST, Ask::Browse},
+        {SDL_GAMEPAD_BUTTON_DPAD_UP, Ask::Up}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, Ask::Down},
+        {SDL_GAMEPAD_BUTTON_DPAD_LEFT, Ask::Left}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, Ask::Right}};
+    if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) return stick_ask(e.gaxis);
+    if (e.type == SDL_EVENT_KEY_DOWN)
+        for (const auto& k : k_keys) if (e.key.key == k.k) return k.a;
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+        for (const auto& b : k_buttons) if (e.gbutton.button == b.b) return b.a;
+    return Ask::None;
+}
+
+/** @brief Read one event as a launcher command: keys, gamepad buttons and the left stick (input_ask), a dropped file, the window closing.
  *
  * A pointer motion is no command; every motion after the window's first
  * is recorded for the game page's focus (State::pointer_moved). A window gesture (window_gesture) is acted on first and is no command:
@@ -1422,30 +1463,49 @@ Ask ask_of(const SDL_Event& e) {
             snprintf(s.drop_path, sizeof s.drop_path, "%s", e.drop.data);
             return Ask::Dropped;
         case SDL_EVENT_GAMEPAD_ADDED: open_first_gamepad(); return Ask::None;
-        case SDL_EVENT_KEY_DOWN: {
-            static const struct { SDL_Keycode k; Ask a; } k_keys[] = {
-                {SDLK_ESCAPE, Ask::Escape}, {SDLK_RETURN, Ask::Pick}, {SDLK_KP_ENTER, Ask::Pick},
-                {SDLK_SPACE, Ask::Browse}, {SDLK_UP, Ask::Up}, {SDLK_DOWN, Ask::Down},
-                {SDLK_LEFT, Ask::Left}, {SDLK_RIGHT, Ask::Right}};
-            for (const auto& k : k_keys) if (e.key.key == k.k) return k.a;
-            return Ask::None;
-        }
-        case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
-            static const struct { Uint8 b; Ask a; } k_buttons[] = {
-                {SDL_GAMEPAD_BUTTON_SOUTH, Ask::Pick}, {SDL_GAMEPAD_BUTTON_EAST, Ask::Back},
-                {SDL_GAMEPAD_BUTTON_WEST, Ask::Browse},
-                {SDL_GAMEPAD_BUTTON_DPAD_UP, Ask::Up}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, Ask::Down},
-                {SDL_GAMEPAD_BUTTON_DPAD_LEFT, Ask::Left}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, Ask::Right}};
-            for (const auto& b : k_buttons) if (e.gbutton.button == b.b) return b.a;
-            return Ask::None;
-        }
-        case SDL_EVENT_GAMEPAD_AXIS_MOTION: return stick_ask(e.gaxis);
-        default: return Ask::None;
+        default: return input_ask(e);
     }
 }
 
 /* Commands of an input batch not yet returned by wait_input, oldest first. */
 std::deque<Ask> s_asks;
+
+/** @brief Act on a press of the X: drop the commands not yet returned and post the quit event the window's close posts, which every screen's event loop takes by its own way out.
+ *
+ * @param how What pressed it, for the log. */
+void close_press(const char* how) {
+    OPL_INFO_F("launcher", "command: X pressed (%s): the window's close is posted", how);
+    s_asks.clear();
+    SDL_Event e = {};
+    e.type = SDL_EVENT_QUIT;
+    (void)SDL_PushEvent(&e);
+}
+
+/** @brief Act on one command on a screen where the X is the only element the keyboard and pad reach: up and right put the focus on it, down and left take it off, Enter, Space and South press it while it has the focus.
+ *
+ * @param a The command.
+ * @return true when the command was one of these and is consumed. */
+bool close_command(Ask a) {
+    const bool onto = a == Ask::Up || a == Ask::Right;
+    if (!onto && !s.close_lit) return false;
+    if (a == Ask::Pick || a == Ask::Space) {
+        close_press("Enter, Space or South");
+        return true;
+    }
+    if (!onto && a != Ask::Down && a != Ask::Left) return false;
+    if (onto != s.close_lit) OPL_INFO_F("launcher", "command: focus %s the X", onto ? "to" : "off");
+    s.close_lit = onto;
+    return true;
+}
+
+/** @brief Read an event on a progress view as a command to the X (close_command); a key's repeats and Alt+Enter are none.
+ *
+ * @param e The event.
+ * @return true when the event is consumed. */
+bool close_gesture(const SDL_Event& e) {
+    if (e.type == SDL_EVENT_KEY_DOWN && (e.key.repeat || (e.key.mod & SDL_KMOD_ALT) != 0)) return false;
+    return close_command(input_ask(e));
+}
 
 /** @brief Return the next command of the input batches, waiting up to 100 ms for a batch only while the window cannot show, and stepping the launcher's precompile at each wake.
  *
@@ -1603,7 +1663,7 @@ int panel_command(Ask a, bool clicked) {
     if (!launcher_panel_shown() || (a == Ask::None && !clicked)) return kPagePass;
     if ((a == Ask::Up || a == Ask::Down) && launcher_panel_scroll(a == Ask::Up ? -1 : 1)) return kPageStays;
     static const char* const k_name[] = {"none", "quit", "escape", "east", "activate", "browse", "up", "down",
-                                         "left", "right", "a dropped disc"};
+                                         "left", "right", "a dropped disc", "browse"};
     const bool quits = launcher_panel_quits();
     if (a == Ask::Pick && !clicked) launcher_panel_open_ref();
     launcher_panel_dismiss(clicked ? "a click" : k_name[(int)a]);
@@ -1666,7 +1726,7 @@ void mods_chip_press(const char* how) {
  * @return true unless it is hidden. */
 bool update_chip_shown() { return launcher_update_view().state != OP_UPDATE_HIDDEN; }
 
-/** @brief Act on one command while the Mods chip holds the focus: Enter and South open the mods folder, down returns to the boxes, right moves to the update chip (to the boxes while it is hidden), Escape, the window closing, East, a drop and Space act as on the boxes, up and left do nothing.
+/** @brief Act on one command while the Mods chip holds the focus: Enter and South open the mods folder, down returns to the boxes, right moves to the update chip (to the X while it is hidden), Escape, the window closing, East, a drop and Space act as on the boxes, up and left do nothing.
  *
  * @param a The command.
  * @param focus The page's focus.
@@ -1680,7 +1740,7 @@ int mods_chip_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, cons
             mods_chip_press("Enter or South");
             return kPageStays;
         case Ask::Right:
-            (void)launcher_focus_chip(&focus, update_chip_shown() ? launcher_focus_on::update_chip : launcher_focus_on::boxes);
+            (void)launcher_focus_chip(&focus, update_chip_shown() ? launcher_focus_on::update_chip : launcher_focus_on::close_chip);
             return kPageStays;
         case Ask::Down:
             (void)launcher_focus_chip(&focus, launcher_focus_on::boxes);
@@ -1692,7 +1752,7 @@ int mods_chip_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, cons
     }
 }
 
-/** @brief Act on one command while the update chip holds the focus: Enter and South press it, down returns to the boxes, left moves to the Mods chip, Escape, the window closing, East, a drop and Space act as on the boxes, up and right do nothing.
+/** @brief Act on one command while the update chip holds the focus: Enter and South press it, down returns to the boxes, left moves to the Mods chip, right to the X, Escape, the window closing, East, a drop and Space act as on the boxes, up does nothing.
  *
  * @param a The command.
  * @param focus The page's focus.
@@ -1711,13 +1771,44 @@ int update_chip_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, co
         case Ask::Left:
             (void)launcher_focus_chip(&focus, launcher_focus_on::mods_chip);
             return kPageStays;
-        case Ask::Up: case Ask::Right:
-            OPL_INFO_F("launcher", "command: %s does nothing on the update chip", a == Ask::Up ? "up" : "right");
+        case Ask::Right:
+            (void)launcher_focus_chip(&focus, launcher_focus_on::close_chip);
+            return kPageStays;
+        case Ask::Up:
+            OPL_INFO_F("launcher", "%s", "command: up does nothing on the update chip");
             return kPageStays;
         default: return page_command(a, focus, ask, games, count);
     }
 }
 
+/** @brief Act on one command while the X holds the focus: Enter, Space and South press it, down returns to the boxes, left moves to the update chip (to the Mods chip while it is hidden), West returns to the boxes and opens the file picker, Escape, the window closing, East and a drop act as on the boxes, up and right do nothing.
+ *
+ * @param a The command.
+ * @param focus The page's focus.
+ * @param ask The east button's ask state.
+ * @param games Each library entry's game id.
+ * @param count The entry count.
+ * @return As page_command. */
+int close_chip_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, const char* const* games, int count) {
+    switch (a) {
+        case Ask::Pick: case Ask::Space:
+            close_press("Enter, Space or South");
+            return kPageStays;
+        case Ask::Left:
+            (void)launcher_focus_chip(&focus, update_chip_shown() ? launcher_focus_on::update_chip : launcher_focus_on::mods_chip);
+            return kPageStays;
+        case Ask::Down:
+            (void)launcher_focus_chip(&focus, launcher_focus_on::boxes);
+            return kPageStays;
+        case Ask::Up: case Ask::Right:
+            OPL_INFO_F("launcher", "command: %s does nothing on the X", a == Ask::Up ? "up" : "right");
+            return kPageStays;
+        case Ask::Browse:
+            (void)launcher_focus_chip(&focus, launcher_focus_on::boxes);
+            return page_command(a, focus, ask, games, count);
+        default: return page_command(a, focus, ask, games, count);
+    }
+}
 
 /** @brief Take what the drawn picker did: a chosen image becomes the drop path.
  *
@@ -1731,10 +1822,13 @@ int picker_taken(launcher_picker_result r) {
 
 /** @brief Act on one command while the drawn picker is open: up and down move its selection, Enter and South open the folder or choose the image, East and left go up (closing from the root list), Escape closes it, a dropped file closes it and is taken, the window closing quits.
  *
- * Space and West, and right, do nothing in it.
+ * Right puts the focus on the X, where left and down return to the list and
+ * Enter, Space and South press it (close_command). Space on the list and West
+ * do nothing.
  * @param a The command.
  * @return LAUNCHER_SEL_DROPPED (the path in s.drop_path), LAUNCHER_SEL_QUIT, or kPageStays. */
 int picker_command(Ask a) {
+    if ((s.close_lit || a == Ask::Right) && close_command(a)) return kPageStays;
     switch (a) {
         case Ask::Quit:
             OPL_INFO_F("launcher", "command: quit (the window closed)");
@@ -1797,11 +1891,22 @@ int page_frame_result(const View& v, int scripted, const char* const* games) {
  * @return As page_command. */
 int focused_command(Ask a, launcher_focus& focus, launcher_quit_ask& ask, const char* const* games, int count) {
     if (launcher_picker_shown()) return picker_command(a);
+    if (a == Ask::Space && focus.on != launcher_focus_on::close_chip) a = Ask::Browse;
     switch (focus.on) {
+        case launcher_focus_on::close_chip: return close_chip_command(a, focus, ask, games, count);
         case launcher_focus_on::mods_chip: return mods_chip_command(a, focus, ask, games, count);
         case launcher_focus_on::update_chip: return update_chip_command(a, focus, ask, games, count);
         default: return page_command(a, focus, ask, games, count);
     }
+}
+
+/** @brief Light the X while the game page's focus is on it; the drawn picker keeps its own focus on the X, and sends the page's back to the boxes.
+ *
+ * @param focus The page's focus. */
+void page_close_focus(launcher_focus& focus) {
+    const bool on = focus.on == launcher_focus_on::close_chip;
+    if (!launcher_picker_shown()) s.close_lit = on;
+    else if (on) (void)launcher_focus_chip(&focus, launcher_focus_on::boxes);
 }
 
 /** @brief Present the game page until a box with a library entry is activated, a disc is dropped or chosen, or the player quits.
@@ -1843,6 +1948,7 @@ int page_loop(const char* const* games, int count, int scripted) {
         v.activated = LAUNCHER_PAGE_NONE;
         v.picked = LAUNCHER_PICKER_STAYS;
         v.hovered = -1;
+        page_close_focus(focus);
         v.focus = focus.on == launcher_focus_on::boxes ? focus.index : -1;
         v.mods_focus = focus.on == launcher_focus_on::mods_chip;
         v.update_focus = focus.on == launcher_focus_on::update_chip;
@@ -1900,8 +2006,9 @@ void log_boxless_entries(const char* const* labels, const char* const* games, in
  * A wait (the ingest copy, a module build, the mod compile, an asset job)
  * is a progress view: launcher_quit_gesture takes the quit (the window
  * closed, SIGTERM, which SDL turns into a quit event, Escape, or East twice)
- * or arms it (one East), and the work stops; the event is consumed. The
- * harness gesture (launcher_quit_script_poll) is posted first. The
+ * or arms it (one East), and the work stops; the event is consumed, as is
+ * one that moves the focus to or from the X or presses it (close_gesture),
+ * whose press posts the quit event. The harness gesture (launcher_quit_script_poll) is posted first. The
  * launcher's precompile is stepped after the events, and its wake events
  * (openpete_native_launcher_precompile_event) are consumed. */
 void drain_events() {
@@ -1910,7 +2017,7 @@ void drain_events() {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (wake && e.type == wake) continue;
-        if (launcher_quit_gesture(e) != QuitGesture::None || skip_gesture(e)) continue;
+        if (launcher_quit_gesture(e) != QuitGesture::None || skip_gesture(e) || close_gesture(e)) continue;
         openpete_devui_process_event(&e);
         (void)window_gesture(e);
     }
@@ -2021,7 +2128,8 @@ int SDLCALL scan_main(void* p) {
  *
  * The wait between presents (wait_input) steps the launcher's precompile
  * and ends at the first event other than a compile wake, the worker's wake
- * event included.
+ * event included. The X takes its commands as on the progress view
+ * (close_command).
  * @return 0, LAUNCHER_SEL_QUIT or LAUNCHER_SEL_DROPPED. */
 int pending_loop() {
     View v;
@@ -2032,6 +2140,7 @@ int pending_loop() {
         launcher_jobs_pump();
         if (SDL_GetAtomicInt(&s.scan_done)) break;
         const Ask a = wait_input();
+        if (close_command(a)) continue;
         if (ask == 0 && (a == Ask::Quit || a == Ask::Escape || a == Ask::Back)) ask = LAUNCHER_SEL_QUIT;
         else if (ask == 0 && a == Ask::Dropped) ask = LAUNCHER_SEL_DROPPED;
     }

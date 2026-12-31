@@ -52,7 +52,7 @@
 # Env:   OPENPETE_BIN / OPENPETE_DISC as for every pg_capture harness;
 #        MODSAVE_WORK=<dir> keeps the run directories there (default: a
 #        temporary directory removed at exit).
-# Exit:  0 every run leg passed, 1 a leg failed, 64 bad usage or no build.
+# Exit:  0 every run leg passed, 1 a leg failed, 2 bad usage, 64 no build.
 
 set -u
 export OPENPETE_VIBRATION=0
@@ -74,13 +74,13 @@ for a in "$@"; do
         --calibrate) SECTION="calibrate" ;;
         --section) ;;
         record|repair|driver|api|more|calibrate|all|s23) SECTION="$a" ;;
-        *) echo "check_modsave: unknown argument $a" >&2; exit 64 ;;
+        *) echo "check_modsave: unknown argument $a" >&2; exit 2 ;;
     esac
 done
 case "$GAME" in spyro-1|spyro-2|spyro-3) ;;
-    *) echo "check_modsave: unknown game $GAME" >&2; exit 64 ;; esac
+    *) echo "check_modsave: unknown game $GAME" >&2; exit 2 ;; esac
 case "$SECTION" in default|record|repair|driver|api|more|calibrate|all|s23) ;;
-    *) echo "check_modsave: unknown section $SECTION" >&2; exit 64 ;; esac
+    *) echo "check_modsave: unknown section $SECTION" >&2; exit 2 ;; esac
 [ "$GAME" != spyro-1 ] && SECTION=s23
 pg_resolve "$GAME"
 on() { [ "$SECTION" = "$1" ] || { [ "$SECTION" = default ] && [ "$1" != calibrate ]; } ||
@@ -162,10 +162,12 @@ leg() {
     fi
     [ -n "${CARD_ARGS:-}" ] && cards=($CARD_ARGS)
     # DURING_WAIT/DURING_CMD: once the log holds DURING_WAIT, run DURING_CMD
-    # while the game runs (an edit the hot reload watches).
+    # while the game runs (an edit the hot reload watches). Its start may wait
+    # for a timing window, so the end of the leg ends the watch, not a time.
     local during=""
     if [ -n "${DURING_WAIT:-}" ]; then
-        ( for _ in $(seq 1 600); do
+        rm -f "${d:?}/rc"
+        ( while [ ! -e "$d/rc" ] && kill -0 $$ 2>/dev/null; do
               grep -q -- "$DURING_WAIT" "$d/log.txt" 2>/dev/null && { eval "$DURING_CMD"; break; }
               sleep 0.5
           done ) &
@@ -945,7 +947,7 @@ section_s23_carve() {
 [ "$HAVE_API" = 1 ] && say "save-record api present in $SDK_HDR" ||
     say "no save-record api in $SDK_HDR: pre-fix record; api legs SKIP"
 if [ "$SECTION" = s23 ]; then
-    [ "$GAME" = spyro-1 ] && { echo "check_modsave: section s23 needs --game spyro-2 or spyro-3" >&2; exit 64; }
+    [ "$GAME" = spyro-1 ] && { echo "check_modsave: section s23 needs --game spyro-2 or spyro-3" >&2; exit 2; }
     [ "$GAME" = spyro-2 ] && section_s2
     [ "$GAME" = spyro-3 ] && section_s3
     section_s23_modset

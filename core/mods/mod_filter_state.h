@@ -41,7 +41,7 @@ typedef struct {
  * @param root The manifest's root table.
  * @param name The mod's name.
  * @param id The mod's id.
- * @param path The manifest's path, for the line. */
+ * @param path The manifest's path, for the lines, or NULL to log none. */
 void openpete_mods_filters_read(openpete_mod_filter_own_t* own, const struct toml_table_t* root, const char* name,
                                 const char* id, const char* path);
 

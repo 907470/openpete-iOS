@@ -51,7 +51,7 @@ for a in "$@"; do
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
         --seeds=*) SEEDS="${a#--seeds=}";;
         --legs=*) LEGS="${a#--legs=}";;
-        *) echo "check_audio_feed_hitch: unknown argument $a" >&2; exit 64;;
+        *) echo "check_audio_feed_hitch: unknown argument $a" >&2; exit 2;;
     esac
 done
 
@@ -85,7 +85,7 @@ IFS=',' read -ra seed_list <<<"$SEEDS"
 IFS=',' read -ra leg_list <<<"$LEGS"
 jobs_run=()
 for leg in "${leg_list[@]}"; do
-    [[ -n "${INJECT[$leg]:-}" ]] || { echo "[audio-feed-hitch] unknown leg $leg" >&2; exit 64; }
+    [[ -n "${INJECT[$leg]:-}" ]] || { echo "[audio-feed-hitch] unknown leg $leg" >&2; exit 2; }
     for seed in "${seed_list[@]}"; do
         for rule in new single; do jobs_run+=("$leg $rule $seed"); done
     done

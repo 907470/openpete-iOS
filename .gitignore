@@ -79,11 +79,9 @@ hang-*.bin
 # Oracle goldens are derived from the disc and the reference emulator
 # (games/<game>/oracle.conf); the gate captures them on first run.
 tests/golden/*/psxtrace-*
-# The card fixture is the fork's export of the card it formats, written by
-# scripts/capture_reference_trace.sh --card-export.
+# What lies beside them from the reference before this one: its cards and its play
+# sessions. No check reads them.
 tests/golden/*/card-*.mcd
-# Soak-oracle sessions (tests/harness/soak_oracle.sh bless): the recording,
-# fixture and reference capture of each session; generated, never committed.
 tests/golden/*/soak/
 
 # Golden images are generated: a golden's verdict is its committed digest

@@ -10,7 +10,8 @@
 #
 # Usage:
 #   source scripts/presentation-game.sh
-#   GAME="$(pg_parse_game "$@")" || exit 64     # --game SLUG / --game=SLUG
+#   pg_only "--game: --game= --out:" "$@" || exit 2   # the arguments it knows
+#   GAME="$(pg_parse_game "$@")" || exit 2      # --game SLUG / --game=SLUG
 #   pg_resolve "$GAME"           || exit 64     # sets the PG_* variables
 #
 # pg_resolve sets:
@@ -52,8 +53,8 @@ pg_parse_game() {
   for a in "$@"; do
     if [[ "$a" == "--help" || "$a" == "-h" ]]; then
       # Every harness that shares this parser prints its usage header and
-      # exits 64 instead of starting a run; the caller treats the failed
-      # parse as exit 64.
+      # exits 2 instead of starting a run; the caller treats the failed
+      # parse as a wrong call, never as 64, which ctest reads as skipped.
       sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2
       return 1
     fi
@@ -67,6 +68,36 @@ pg_parse_game() {
     *) echo "unknown --game '$game' (expected one of: $PG_GAMES)" >&2; return 1;;
   esac
   echo "$game"
+}
+
+# Refuse an argument that is not in the list of the script's own, its first
+# argument: an option passed over in silence leaves the run without what it was
+# to test, and the run passes. In the list `--x` stands alone, `--x=` holds its
+# value, `--x:` takes the next word as its value whatever that is, and WORD lets
+# words through that do not begin with a dash. The other arguments are the
+# script's. `--help` prints the script's header. Returns 1 when one is refused.
+pg_only() {
+  local known="$1" a word fits value=""; shift
+  for a in "$@"; do
+    if [[ -n "$value" ]]; then value=""; continue; fi
+    fits=""
+    for word in $known; do
+      case "$word" in
+        WORD) [[ -n "$a" && "$a" != -* ]] && fits=1;;
+        *:)   [[ "$a" == "${word%:}" ]] && fits=1 value="$a";;
+        *=)   [[ "$a" == "$word"* ]] && fits=1;;
+        *)    [[ "$a" == "$word" ]] && fits=1;;
+      esac
+    done
+    [[ -n "$fits" ]] && continue
+    if [[ "$a" == -h || "$a" == --help ]]; then
+      sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2
+    else
+      echo "$(basename "$0"): unknown argument '$a'" >&2
+    fi
+    return 1
+  done
+  [[ -z "$value" ]] || { echo "$(basename "$0"): $value takes a value" >&2; return 1; }
 }
 
 # A per-game executable (games/<game>/<name> in a static tree) is

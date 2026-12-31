@@ -68,6 +68,27 @@ static void test_region_edges(void) {
     psx_runtime_unregister_region(0x80300000u);
 }
 
+/** @brief Checks the pointer test of the scene producers: RAM, its mirrors and a mod's memory at any address pass, nothing else does. */
+static void test_readable(void) {
+    static uint8_t near_blk[256], far_blk[256];
+    CHECK(openpete_psx_readable(0x80000000u, 4u) == 1, "first RAM word readable");
+    CHECK(openpete_psx_readable(0x80200000u - 0x58u, 0x58u) == 1, "record ending at the top of RAM readable");
+    CHECK(openpete_psx_readable(0x80200000u - 0x57u, 0x58u) == 0, "record crossing the top of RAM refused");
+    CHECK(openpete_psx_readable(0x80700000u, 0x58u) == 1, "RAM mirror readable");
+    CHECK(openpete_psx_readable(0u, 4u) == 0 && openpete_psx_readable(0x00100000u, 4u) == 0, "NULL and KUSEG refused");
+    CHECK(openpete_psx_readable(0xA0100000u, 4u) == 0 && openpete_psx_readable(0x9F800000u, 4u) == 0,
+          "KSEG1 and the scratchpad refused");
+    CHECK(openpete_psx_readable(0x8092AA78u, 0x58u) == 0 && openpete_psx_readable(0x9E000000u, 4u) == 0,
+          "an address no block holds refused");
+    CHECK(psx_runtime_register_region(0x8092AA00u, sizeof near_blk, near_blk) == 0, "region above 8 MB registers");
+    CHECK(psx_runtime_register_region(0x9E000000u, sizeof far_blk, far_blk) == 0, "region near the pool's end registers");
+    CHECK(openpete_psx_readable(0x8092AA78u, 0x58u) == 1 && openpete_psx_readable(0x9E0000FCu, 4u) == 1,
+          "a mod's record readable wherever its block lies");
+    CHECK(openpete_psx_readable(0x8092AAF0u, 0x58u) == 0, "record crossing its block's end refused");
+    psx_runtime_unregister_region(0x8092AA00u);
+    psx_runtime_unregister_region(0x9E000000u);
+}
+
 /** @brief Checks the bus accessors: an unaligned word or half at the top of RAM or the scratchpad touches no host byte past the array. */
 static void test_bus_accessors(void) {
     static CPUState cpu;
@@ -240,6 +261,7 @@ int main(void) {
     test_ram_edges();
     test_scratch_edges();
     test_region_edges();
+    test_readable();
     test_bus_accessors();
     test_thunk_refusals();
     test_mirror_widths();

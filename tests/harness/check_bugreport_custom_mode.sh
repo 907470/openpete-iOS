@@ -56,6 +56,7 @@ source scripts/lib/game.sh
 # shellcheck source=scripts/lib/custom_level_fixture.sh
 source scripts/lib/custom_level_fixture.sh
 
+pg_only "--build-dir=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;

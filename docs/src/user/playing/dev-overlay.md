@@ -264,6 +264,32 @@ the next tick; the default is the level's `replace` setting in its mod's
 first custom level in name order <!-- id: knob:custom_level -->. See
 [Mods](../customizing/mods.md).
 
+### Files a mod makes
+
+A mod can make files from your own disc, such as models or sounds, once for
+each game. While it does, the right end of its row has a bar that reads
+**Making files**, and a **Cancel** button; the tooltip of the bar says more. The
+game goes on. The mod is switched on, or its changed setting is saved, when the
+files are ready. When they cannot be made, a line below the row says why.
+
+The same place shows **Compiling shaders**, and why the
+[texture filter](../graphics/quality.md) of a mod that is on is not drawn.
+
+Under the mod's name stand the size of its files and three buttons:
+
+| Button | Effect |
+| --- | --- |
+| **Rebuild** | Makes the files again. |
+| **Delete** | Deletes them. The mod makes them again when it is switched on. The files of a mod that has run since the game started cannot be deleted: switch the mod off and start the game again first. |
+| **Open folder** | Shows them in the file manager. |
+
+A file of the same name in the mod's own folder is used in place of the one
+the mod made; the row lists those.
+
+**Files of other mods and games**, below the mods, lists the files of mods
+that are not installed and those made for your other games, each with a
+**Delete** button.
+
 ## The I and L keys
 
 Two more keys toggle renderer settings.

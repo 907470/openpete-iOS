@@ -173,6 +173,7 @@ vec4 ter_decode555(uint p)
 #define OP_FILTER_DECODE ter_decode555
 #define OP_FILTER_VRAM u_vram
 #include "psx_filter.glsl"
+#include "psx_filter_mix.glsl"
 
 /* The tile bound vTexBlock carries: lo the page-relative origin of the
  * 32-texel block holding the face's unscrolled tile; ring 0 for an
@@ -916,6 +917,15 @@ uvec2 ter_one_src(int b, int k)
     return op_nbr_s.s[2 * TER_SRC_BASE + (k != 0 ? b * 8 + k - 1 : 0)];
 }
 
+/* Block-relative texel l held to one past the tile on the axes its source word
+ * w clamps. */
+ivec2 ter_one_held(uvec2 w, ivec2 l)
+{
+    if ((w.x & (1u << 30)) != 0u) l.x = clamp(l.x, -1, 31);
+    if ((w.x & (1u << 31)) != 0u) l.y = clamp(l.y, -1, 31);
+    return l;
+}
+
 /* The four taps of a fragment: t the first texel of the page, l the same
  * relative to the art's block, q their coordinate (texel k centred at k); at
  * the block's first texel in the VRAM image (column in texels of the face's
@@ -963,41 +973,42 @@ vec4 ter_one_weights(vec2 q)
     return vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
 }
 
-/* The taps' source words, in the order of ter_one_weights, and the columns l0.x
- * and l1.x and rows l0.y and l1.y of the block they read: the face's source
- * block names them, or without one the art's own texels, clamped to it. */
-void ter_one_sources(TerOneTaps o, out uvec2 s0, out uvec2 s1, out uvec2 s2, out uvec2 s3, out ivec2 l0, out ivec2 l1)
+/* The taps' source words, in the order of ter_one_weights, and the texels of
+ * the block they read: the face's source block names them, or without one the
+ * art's own texels, clamped to it. */
+void ter_one_sources(TerOneTaps o, out uvec2 s0, out uvec2 s1, out uvec2 s2, out uvec2 s3,
+                     out ivec2 l0, out ivec2 l1, out ivec2 l2, out ivec2 l3)
 {
     const int b = int(op_nbr_word >> 16);
-    l0 = o.l;
-    l1 = o.l + 1;
+    ivec2 first = o.l, last = o.l + 1;
     s0 = s1 = s2 = s3 = uvec2(0u);
+    /* A scrolled tile's V stays in its ring: past no V side. */
+    const bool scr = o.ring != 0;
     if (b != 0) {
-        /* A scrolled tile's V stays in its ring: past no V side. */
-        const bool scr = o.ring != 0;
-        const ivec2 v3 = ivec2(1, scr ? 0 : 3), k0 = ter_one_side(l0) * v3, k1 = ter_one_side(l1) * v3;
+        const ivec2 v3 = ivec2(1, scr ? 0 : 3), k0 = ter_one_side(first) * v3, k1 = ter_one_side(last) * v3;
         s0 = ter_one_src(b, k0.x + k0.y);
         s1 = ter_one_src(b, k1.x + k0.y);
         s2 = ter_one_src(b, k0.x + k1.y);
         s3 = ter_one_src(b, k1.x + k1.y);
-        /* More than one texel past the tile, an axis its words clamp stays
-         * one past. The words of one column agree on U and of one row on V
-         * where every quadrant of the record is valid (terrain.c
-         * tnbr_quad); beside one that is not, a corner tap two or more
-         * texels past can take its side's clamp. */
-        if (uint(o.l.x + 1) > 31u || (!scr && uint(o.l.y + 1) > 31u)) {
-            if ((s0.x & (1u << 30)) != 0u) l0.x = clamp(l0.x, -1, 31);
-            if ((s1.x & (1u << 30)) != 0u) l1.x = clamp(l1.x, -1, 31);
-            if ((s0.x & (1u << 31)) != 0u) l0.y = clamp(l0.y, -1, 31);
-            if ((s2.x & (1u << 31)) != 0u) l1.y = clamp(l1.y, -1, 31);
-        }
     } else if (o.art) {
-        l0.x = clamp(l0.x, 0, 31);
-        l1.x = clamp(l1.x, 0, 31);
-        if (o.ring == 0) {
-            l0.y = clamp(l0.y, 0, 31);
-            l1.y = clamp(l1.y, 0, 31);
+        first.x = clamp(first.x, 0, 31);
+        last.x = clamp(last.x, 0, 31);
+        if (!scr) {
+            first.y = clamp(first.y, 0, 31);
+            last.y = clamp(last.y, 0, 31);
         }
+    }
+    l0 = first;
+    l1 = ivec2(last.x, first.y);
+    l2 = ivec2(first.x, last.y);
+    l3 = last;
+    /* More than one texel past the tile, an axis a tap's own word clamps stays
+     * one past: a side's word and the corner's beside it can differ in it. */
+    if (b != 0 && (uint(o.l.x + 1) > 31u || (!scr && uint(o.l.y + 1) > 31u))) {
+        l0 = ter_one_held(s0, l0);
+        l1 = ter_one_held(s1, l1);
+        l2 = ter_one_held(s2, l2);
+        l3 = ter_one_held(s3, l3);
     }
 }
 
@@ -1081,7 +1092,11 @@ float ter_one_counts(uint e, int stp)
  * not read by itself, else the nearest texel's. The nearest texel, when it is a tap, weighs about a quarter or more, so the
  * weights sum to 0 only where it is not one; the colour is then its own. A
  * gather repeats the image's last column where a tap lies past it, and the
- * stock path's fetch does not, so a quad that reaches past it is fetched. */
+ * stock path's fetch does not, so a quad that reaches past it is fetched.
+ *
+ * The weights of a mod's filter in place (psx_filter_mix.glsl) stand in the sum
+ * alone: class, coverage and which taps count stay the bilinear ones'. A face
+ * without a bound has its nearest texel alone, and the filter is not asked. */
 vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool lad, int lrow,
                    float lfrac, bool blended)
 {
@@ -1104,12 +1119,12 @@ vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool l
             own = bppc == 2u ? own & 0xFFFFu : ter_one_entry(own, lad, lrow);
         }
         uvec2 s0, s1, s2, s3;
-        ivec2 l0, l1;
-        ter_one_sources(o, s0, s1, s2, s3, l0, l1);
+        ivec2 l0, l1, l2, l3;
+        ter_one_sources(o, s0, s1, s2, s3, l0, l1, l2, l3);
         a.x = ter_one_index(s0, l0, o.at, bppc, cw, o.rowm);
-        a.y = ter_one_index(s1, ivec2(l1.x, l0.y), o.at, bppc, cw, o.rowm);
-        a.z = ter_one_index(s2, ivec2(l0.x, l1.y), o.at, bppc, cw, o.rowm);
-        a.w = ter_one_index(s3, l1, o.at, bppc, cw, o.rowm);
+        a.y = ter_one_index(s1, l1, o.at, bppc, cw, o.rowm);
+        a.z = ter_one_index(s2, l2, o.at, bppc, cw, o.rowm);
+        a.w = ter_one_index(s3, l3, o.at, bppc, cw, o.rowm);
     }
     if (bppc != 2u) {
         a = uvec4(ter_one_entry(a.x, lad, lrow), ter_one_entry(a.y, lad, lrow),
@@ -1131,10 +1146,23 @@ vec4 ter_one_shade(vec2 uvq, ivec2 ti, ivec2 page, ivec2 clut, uint bppc, bool l
         w *= vec4(ter_one_counts(a.x, stp), ter_one_counts(a.y, stp), ter_one_counts(a.z, stp), ter_one_counts(a.w, stp));
         alpha = 1.0 - 0.5 * float((en >> 15) & 1u);
     }
+#if OP_FORM_IN_PLACE_
+    const bool alone = !(w.x + w.y + w.z + w.w > 0.0);
+    if (o.art && !alone) {
+        const int cl = blended ? int(cover ? alpha < 0.0 : alpha == 0.5) : -1;
+        w = op_form_mix_(w, vec4(ter_one_counts(a.x, cl), ter_one_counts(a.y, cl), ter_one_counts(a.z, cl), ter_one_counts(a.w, cl)), fract(o.q));
+    }
+#endif
     const float ws = w.x + w.y + w.z + w.w;
     vec3 c = (ter_one_colour(a.x, lf) * w.x + ter_one_colour(a.y, lf) * w.y + ter_one_colour(a.z, lf) * w.z
               + ter_one_colour(a.w, lf) * w.w) / ws;
+#if OP_FORM_IN_PLACE_
+    /* Not bounded here: under a negative weight the sum can pass 1, and light
+     * under 1 brings it back. ter_stock_shade bounds the lit colour. */
+    if (alone) c = ter_one_colour(en, lf);
+#else
     c = ws > 0.0 ? clamp(c, 0.0, 1.0) : ter_one_colour(en, lf);
+#endif
     return vec4(c, alpha);
 }
 #endif

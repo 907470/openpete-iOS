@@ -185,7 +185,10 @@ through `scratch_cards.sh`, `presentation-game.sh`, `game.sh` and
 `$TMPDIR/openpete-harness-sandbox/<pid>.<random>` removed at exit (another
 parent with `OPENPETE_SANDBOX_PARENT`), its `state/openpete/cache` a link to
 one shared pipeline cache, `~/.cache/openpete-harness/cache`
-(`OPENPETE_SANDBOX_CACHE`), so runs stay warm. `op_sandbox_run_root` and
+(`OPENPETE_SANDBOX_CACHE`), so runs stay warm. The files that mods' prepare
+steps make stand in `cache/prepared/` and are shared with it; a run that must
+make its own has a plain `cache` directory in its root
+(`hostenv.sandbox_own_cache`, which `modtest.py` uses). `op_sandbox_run_root` and
 `hostenv.sandbox_run_root()` make a fresh root per run; `pg_capture` uses
 one for every run. `scripts/lib/wslenv.sh` and `hostenv.child_env` forward
 the root to a Windows exe as a Windows path, and the shared cache directory

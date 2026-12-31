@@ -37,6 +37,7 @@ static const char* focus_name(launcher_focus_on on) {
     switch (on) {
         case launcher_focus_on::mods_chip: return "the Mods chip";
         case launcher_focus_on::update_chip: return "the update chip";
+        case launcher_focus_on::close_chip: return "the X";
         default: return "box";
     }
 }

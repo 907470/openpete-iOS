@@ -454,7 +454,7 @@ static int shader_refuse_float64(const char* id, const char* path, const char* w
 /* The thread that runs the tick boundary (openpete_mods_shader_note_sim_thread)
  * and the glslang runs counted on it and on the prepare worker. */
 static _Atomic SDL_ThreadID s_sim_tid;
-static _Atomic unsigned s_compiles_sim, s_compiles_prep;
+static _Atomic unsigned s_compiles_sim, s_compiles_prep, s_compiles_all;
 /* Set on the prepare worker while it warms a mod's cache: profile failures
  * are left for the entry to log, and failed compiles are remembered. */
 static _Thread_local int t_preparing;
@@ -513,11 +513,12 @@ static int prep_failed_has(const char* stamp_path) {
     return hit;
 }
 
-/** @brief Count one glslang run by the thread that makes it: the sim thread or the prepare worker. */
-static void compile_note_thread(void) {
-    if (t_preparing) atomic_fetch_add(&s_compiles_prep, 1u);
-    else if (SDL_GetCurrentThreadID() == atomic_load(&s_sim_tid))
-        atomic_fetch_add(&s_compiles_sim, 1u);
+unsigned openpete_mods_shader_compiles(void) { return atomic_load(&s_compiles_all); }
+
+void openpete_mods_shader_count_runs(unsigned n, int worker) {
+    atomic_fetch_add(&s_compiles_all, n);
+    if (worker) atomic_fetch_add(&s_compiles_prep, n);
+    else if (SDL_GetCurrentThreadID() == atomic_load(&s_sim_tid)) atomic_fetch_add(&s_compiles_sim, n);
 }
 
 void openpete_mods_shader_note_sim_thread(void) {
@@ -558,7 +559,7 @@ enum { CACHE_FAILED, CACHE_NO_MEMORY, CACHE_HIT, CACHE_COMPILED };
  * is refused (shader_refuse_float64). A miss that the prepare worker already
  * failed under the same key fails without a second glslang run
  * (prep_failed_has); a failure on the worker is recorded for that check.
- * Each glslang run is counted by thread (compile_note_thread).
+ * Each glslang run is counted by thread (openpete_mods_shader_count_runs).
  * @param s The module's place in the cache.
  * @param in All that glslang is given.
  * @param how Receives how it went; may be NULL.
@@ -586,7 +587,7 @@ static size_t compile_cached(const cache_slot_t* s, const openpete_mod_glsl_inpu
     if (!t_preparing && prep_failed_has(stamp_path)) return 0;
     /* The compile rewrites the stamp: a later read opens it. */
     openpete_mod_link_prefetch_drop(stamp_path);
-    compile_note_thread();
+    openpete_mods_shader_count_runs(1, t_preparing);
     openpete_mod_glsl_deps_t* deps = (openpete_mod_glsl_deps_t*)calloc(1, sizeof *deps);
     shader_crumb_set("compiling", s->id, s->path, s->suffix);
     const size_t n = openpete_mod_glsl_compile(in, deps, s->log_path, out_words);
@@ -2102,13 +2103,30 @@ static void material_unfiltered_log(const char* id, int channel, int vert_shader
                    shader_at(vert_shader)->path, channel == -1 ? " outside terrain" : "");
 }
 
+/** @brief Warn of a material that can cover ground and came without its source: the ground of the terrain cache draws without it.
+ *
+ * The cache draws a material's ground with the module compiled from the source
+ * under OP_PROFILE_TERRAIN (openpete_mods_shader_spv_terrain), and a prebuilt is
+ * the stock module alone, which only ground the CPU walk draws takes. With the
+ * source beside it the author sees the material, and a player of the prebuilt does
+ * not.
+ * @param id The mod id.
+ * @param channel The selector's channel, -1 for any.
+ * @param frag_shader The fragment handle, or -1. */
+static void material_sourceless_ground_log(const char* id, int channel, int frag_shader) {
+    if (frag_shader < 0 || (channel != OP_CHAN_TERRAIN && channel != -1) || shader_at(frag_shader)->key[0]) return;
+    OPL_WARN_F("mods", "%s: material with prebuilt frag %s: it is not drawn on the ground while the terrain cache is on, "
+               "as it is by default - ship the shader's source", id, shader_at(frag_shader)->path);
+}
+
 /** @brief Body of openpete_mods_material_register, run under the registry write lock.
  *
  * Validates the selector, the shader handles and, for a refine material,
  * where the refine can take effect (mod_mat_refine_valid), then appends the material
  * through mod_mat_append, which registers it enabled, bumps the terrain
  * epoch when it could bucket terrain, and re-arms the tag split. A material
- * the texture filter does not reach is logged (material_unfiltered_log). */
+ * the texture filter does not reach is logged (material_unfiltered_log), and one
+ * the cached ground draws without (material_sourceless_ground_log). */
 static int openpete_mods_material_register_locked(openpete_mod_t* self,
                                     const openpete_mod_material_selector_t* sel,
                                     int vert_shader, int frag_shader,
@@ -2151,6 +2169,7 @@ static int openpete_mods_material_register_locked(openpete_mod_t* self,
                                    fits ? slot_generation_next() : 0u);
     if (idx >= 0 && frag_shader >= 0) shader_link_to_materials(frag_shader, shader_at(frag_shader));
     if (idx >= 0) material_unfiltered_log(id, sel->channel, vert_shader, frag_shader);
+    if (idx >= 0) material_sourceless_ground_log(id, sel->channel, frag_shader);
     return mod_mat_handle(idx);
 }
 int openpete_mods_material_register(openpete_mod_t* self,

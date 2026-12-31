@@ -7,14 +7,15 @@ golden, every sidecar, the BIOS, the disc's data files, the address lists
 the recorder read and, where the recipe has them, the card image and the movie. `verify` refuses a
 golden whose files, reference, options, BIOS or disc are no longer those, so a
 sidecar copied from another capture, or a golden older than the code that
-would capture it, never reaches a verdict.
+would capture it, never reaches a verdict. Nor does another recording made the
+same way: --pins names the file that holds the digest of this golden's manifest.
 
   golden_manifest.py write  GOLDEN --reference NAME --id ID --game G --records N
                             --anchor-pc PC [--list FILE]... --bios FILE --disc CUE
                             -- CAPTURE_ARG...
   golden_manifest.py verify GOLDEN --reference NAME --id ID --game G --records N
                             --anchor-pc PC [--list FILE]... [--bios FILE] --disc CUE
-                            -- CAPTURE_ARG...
+                            --pins FILE -- CAPTURE_ARG...
 
 --list names each file of tools/psxtrace_selfentry.py's output the recorder
 was given, in the same order for write and verify.
@@ -34,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sidecar_check  # noqa: E402
 
 sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+import oracle_goldens  # noqa: E402
 import psxtrace_format  # noqa: E402
 
 VERSION = 1
@@ -191,6 +193,7 @@ def main() -> int:
     parser.add_argument("--list", action="append", default=[])
     parser.add_argument("--records", type=int, required=True)
     parser.add_argument("--bios")
+    parser.add_argument("--pins", help="verify: the digests of the goldens' manifests")
     parser.add_argument("--taken", action="append", default=[], metavar="OPTION=FILE", help="the copy the recorder read in place of the option's file")
     own, capture = sys.argv[1:], []
     if "--" in own:
@@ -215,6 +218,8 @@ def main() -> int:
         path.write_text(json.dumps(held, indent=1) + "\n")
         print(f"[golden-manifest] wrote {path}")
         return 0
+    if not args.pins:
+        parser.error("verify needs --pins")
     if not path.is_file():
         print(f"[golden-manifest] {args.golden} has no manifest {path.name}; recapture", file=sys.stderr)
         return 1
@@ -222,6 +227,8 @@ def main() -> int:
     found = unlike(Path(args.golden), args) + differences(held, describe(args))
     if held.get("bios") != os.environ.get("OPENPETE_BIOS_SHA256", BIOS):
         found.append(f"bios: recorded on an image of SHA-256 {held.get('bios')}, not on the goldens' console")
+    if other := oracle_goldens.pinned(args.game, args.golden, args.pins):
+        found.append(other)
     for line in found:
         print(f"[golden-manifest] {args.golden}: {line}", file=sys.stderr)
     if not found:

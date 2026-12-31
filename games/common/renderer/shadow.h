@@ -157,10 +157,11 @@ typedef struct {
     int       C[3][3];       /* camera matrix the points projected through */
     double    ofx, ofy, H;   /* projection registers of that view */
     int       shrunk;        /* 1 = the routine's three-quarter scale is on */
-    int       ellipse;       /* 1 = ell is drawn in place of the ring, -1 = nothing is, 0 = the ring */
-    double    ell_ground[2]; /* the lowest and highest world height of the ground at the ring's points, over
+    int       smooth;        /* 1 = the smooth outline is drawn in place of the ring, -1 = nothing is, 0 = the ring */
+    double    ground[2];     /* the lowest and highest world height of the ground at the ring's points, over
                               * both ticks of a sub-tick present */
-    float     ell[3][3];     /* the centre and the two half axes from the anchor, in the GTE's input axes */
+    float     axes[2][3];    /* the outline's plane: the directions of ring points 0 and 4, in the GTE's input axes */
+    float     radii[SHADOW_FAN_RING]; /* its radii round the anchor */
 } shadow_fan;
 
 /* One tick's player ring before the camera: the sixteen points round the
@@ -215,46 +216,45 @@ void   shadow_pose_heights(const shadow_pose_pair* p, uint32_t off, double up[2]
 void   shadow_pose_ring(const shadow_pose* prev, const shadow_pose* curr, double alpha,
                         float w[SHADOW_FAN_RING][3]);
 
-/* One tick's shadow as an ellipse in the ring's own axes: the centroid x, z;
- * the symmetric matrix xx, xz, zz whose image of the unit disc is the ellipse;
- * its area. The ring's heights are left out: the shadow falls on the ground under it. */
+/* One tick's outline in the ring's own plane: the sixteen radii round the anchor,
+ * the angle of point 0 from the plane's x towards its z, and the way the points
+ * run from there (1 or -1; 0 = no outline). The ring's heights are left out: the
+ * shadow falls on the ground under it. */
 typedef struct {
-    float c[2];
-    float m[3];
-    float area;
-} shadow_ellipse;
+    float r[SHADOW_FAN_RING];
+    float start;
+    float winding;
+} shadow_outline;
 
-/** @brief Fits an ellipse of the ring's area, centroid and second moments to a tick's ring.
+/** @brief Reads a tick's outline off its ring.
+ * @param ring The ring round the anchor, in its own axes; its points lie at equal angles.
+ * @param o Receives the outline; winding 0 when the ring has no area.
+ * @return 1 when read, 0 for a ring without area. */
+int    shadow_outline_read(const float ring[SHADOW_FAN_RING][3], shadow_outline* o);
+/** @brief The outline at a phase between two ticks, its plane turned into the GTE's input axes.
  *
- * Exact for a ring that is an ellipse, whichever way it is turned.
- * @param ring The ring round the anchor, in its own axes.
- * @param o Receives the fit; all 0 when none exists.
- * @return 1 when fitted, 0 for a ring without area. */
-int    shadow_ellipse_fit(const float ring[SHADOW_FAN_RING][3], shadow_ellipse* o);
-/** @brief The ellipse at a phase between two ticks, turned into the GTE's input axes.
- *
- * Centre, matrix and area are blended linearly in the ring's axes, the
- * rotation along the shortest arc. Without an earlier fit of positive area the
- * newer one stands alone.
- * @param prev The earlier tick's fit, or NULL.
+ * The radii are blended linearly, the rotation along the shortest arc. Without an
+ * earlier outline the newer one stands alone.
+ * @param prev The earlier tick's outline, or NULL.
  * @param prev_rot Its byte-angles Y, X, Z.
- * @param curr The newer tick's fit.
+ * @param curr The newer tick's outline.
  * @param curr_rot Its byte-angles.
  * @param t The phase, 0 at prev and 1 at curr.
- * @param out Receives the centre and the two half axes from the anchor.
- * @return 1 when placed, 0 when the newer fit has no area. */
-int    shadow_ellipse_place(const shadow_ellipse* prev, const float prev_rot[3], const shadow_ellipse* curr,
-                            const float curr_rot[3], float t, float out[3][3]);
+ * @param axes Receives the unit direction of ring point 0 and of ring point 4.
+ * @param r Receives the sixteen radii.
+ * @return 1 when placed, 0 when the newer tick has none. */
+int    shadow_outline_place(const shadow_outline* prev, const float prev_rot[3], const shadow_outline* curr,
+                            const float curr_rot[3], float t, float axes[2][3], float r[SHADOW_FAN_RING]);
 
-/** @brief Places the fan's ellipse from the ticks' poses, or marks the fan as the ring.
+/** @brief Gives the fan its smooth outline from the ticks' poses, or marks it as the ring.
  *
  * A newer pose without area leaves the fan drawing nothing.
- * @param f The fan; ellipse and ell are written.
+ * @param f The fan; smooth, axes, radii and ground are written.
  * @param prev The earlier tick's pose, or NULL for `curr` alone.
  * @param curr The newer tick's pose.
  * @param up The world heights of the anchor at `prev` and at `curr`.
  * @param alpha The phase, 0 at `prev` and 1 at `curr`. */
-void   shadow_fan_set_ellipse(shadow_fan* f, const shadow_pose* prev, const shadow_pose* curr,
+void   shadow_fan_set_outline(shadow_fan* f, const shadow_pose* prev, const shadow_pose* curr,
                               const double up[2], double alpha) OP_REQUIRES(sim);
 
 /** @brief Hands the renderer the fan's footprint block and feeds the fan triangles and the prism hull.

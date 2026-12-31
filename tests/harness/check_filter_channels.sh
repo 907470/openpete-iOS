@@ -11,7 +11,11 @@
 #
 # mods/mat-fx-fog (mode 0, the engine's own colour) stands on the mobys of one
 # level, so that a material's pipelines and twins are among those that change.
-# Captures at VBL F (the change), F+2, ... F+12.
+# Captures at VBL F (the change), F+2, ... F+12. These legs run with the joins
+# between the ground's tiles of different texture records off
+# (OPENPETE_TEXFILTER_NBR=2): the table takes them some ticks after the filter
+# comes on, by which two legs that switch at different VBLs would differ. Two
+# more legs have them, compared at F+90, when both tables carry them.
 # Legs:
 #   near, on, ground   nearest, bilinear, and bilinear on the terrain alone, throughout
 #   any                the table any:bilinear, which must be `on` in every way
@@ -21,6 +25,7 @@
 #   moby               bilinear on the mobys alone, throughout
 #   mixhold            as hold, from the terrain alone to the mobys alone
 #   turn               the mobys alone; from F+2 the terrain alone
+#   joinon, joinhold   on and hold with the joins
 # Pass:
 #   any = on at every capture, with the same pipelines;
 #   switch = ground from F, = on from F+6, to the byte; the first change compiles
@@ -31,9 +36,11 @@
 #   mobys' filter does not ask for, is built at the terrain build after the
 #   change. At F+2 the ground may still keep the lines between its tiles:
 #   printed, not judged.
+#   joinhold = joinon at F+90.
 # Engagement: near, on and ground differ from one another, and ground from
 # moby, by at least 500 pixels; the material drew in every leg; the plant
-# held four captures of each hold leg; no textured triangle of a filtered
+# held four captures of each hold leg; the joins stood in both join legs before
+# F+90 and change at least 500 pixels there against on; no textured triangle of a filtered
 # pipeline is without a channel, and the mobys, the material's among them, drew
 # through the filters of their table.
 #
@@ -47,6 +54,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 OUT="" RUN=1 ARGS=()
+pg_only "--game: --game= --out: --leg-only" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
@@ -54,7 +62,7 @@ while [ $# -gt 0 ]; do
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 pg_resolve "$GAME"
 case "$GAME" in
     spyro-1) LEVEL=artisans LEVEL_ID=10 F=1900 ;;
@@ -70,12 +78,12 @@ WORK="${OUT:-${TMPDIR:-/tmp}/openpete-filter-channels.$$}"
 mkdir -p "$WORK"
 [ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"; op_sandbox_cleanup' EXIT
 fail=0
-CAPS="$F" LAST=$((F + 12))
-for ((v = F + 2; v <= LAST; v += 2)); do CAPS+=",$v"; done
+CAPS="$F" JOINED=$((F + 90))
+for ((v = F + 2; v <= F + 12; v += 2)); do CAPS+=",$v"; done
 
-# leg <tag> <filter> [env]: the captures at $WORK/<tag>.<VBL>-vk.png, the log beside them.
+# leg <tag> <filter> [env]: the captures of CAPS at $WORK/<tag>.<VBL>-vk.png, the log beside them, NBR the neighbour table's mode.
 leg() {
-    local tag="$1" filter="$2" md="$WORK/mods-$1"
+    local tag="$1" filter="$2" md="$WORK/mods-$1" last="${CAPS##*,}"
     shift 2
     rm -rf "${md:?}"
     mkdir -p "$md"
@@ -84,18 +92,20 @@ leg() {
     sed -i "s/^channel = .*/&\nlevel   = $LEVEL_ID/" "$md/mat-fx-fog/mod.toml"
     echo mat-fx-fog > "$md/enabled.txt"
     rm -f "$WORK/$tag".*-vk.png "$WORK/$tag.log"
-    local -a PG_CAPTURE_ENV=(OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_PIPE_CENSUS=2 OPENPETE_MATERIAL_STATS=1 "$@")
+    local -a PG_CAPTURE_ENV=(OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_PIPE_CENSUS=2 OPENPETE_MATERIAL_STATS=1
+        "${NBR[@]+"${NBR[@]}"}" "$@")
     local PG_CAPTURE_TIMEOUT=900
-    pg_capture "$WORK/$tag.log" "$WORK/$tag.$LAST-vk.png" -- \
+    pg_capture "$WORK/$tag.log" "$WORK/$tag.$last-vk.png" -- \
         --mute 1 --vibration 0 --no-card --mods-dir "$md" --texture-filter "$filter" \
         --skip-to-level "$LEVEL" --lod extended --screenshot-native-only \
         --screenshot-on-frame "$CAPS" \
-        --screenshot-output "$WORK/$tag.{n}.png" --frame-limit $((LAST + 10)) ||
+        --screenshot-output "$WORK/$tag.{n}.png" --frame-limit $((last + 10)) ||
         { echo "[filter-channels] FAIL: $tag: run failed (log $WORK/$tag.log)"; fail=1; }
 }
 if [ "$RUN" = 1 ]; then
+    NBR=(OPENPETE_TEXFILTER_NBR=2)
     leg near nearest
-    leg on bilinear
+    CAPS="$CAPS,$JOINED" leg on bilinear
     leg ground nearest OPENPETE_FILTER_CHANNELS=terrain:bilinear
     leg any nearest OPENPETE_FILTER_CHANNELS=any:bilinear
     leg switch nearest "OPENPETE_FILTER_CHANNELS=any:bilinear;$F=terrain:bilinear;$((F + 6))=any:bilinear"
@@ -103,17 +113,21 @@ if [ "$RUN" = 1 ]; then
     leg moby nearest OPENPETE_FILTER_CHANNELS=moby:bilinear
     leg mixhold nearest "OPENPETE_FILTER_CHANNELS=terrain:bilinear;$((F + 2))=moby:bilinear" OPENPETE_FILTER_HOLD_PLANT=2,2
     leg turn nearest "OPENPETE_FILTER_CHANNELS=moby:bilinear;$((F + 2))=terrain:bilinear"
+    NBR=(OPENPETE_TEXFILTER_NBR_CENSUS=1)
+    CAPS+=",$JOINED"
+    leg joinon bilinear
+    leg joinhold nearest "OPENPETE_FILTER_CHANNELS=any:nearest;$((F + 2))=any:bilinear" OPENPETE_FILTER_HOLD_PLANT=2,2
 fi
 [ "$fail" = 0 ] || exit 1
 
-python3 - "$WORK" "$F" <<'PY' || fail=1
+python3 - "$WORK" "$F" "$JOINED" <<'PY' || fail=1
 import re
 import sys
 from collections import Counter
 import numpy as np
 from PIL import Image
 
-w, first = sys.argv[1], int(sys.argv[2])
+w, first, joined = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 caps = range(first, first + 13, 2)
 bad = 0
 
@@ -166,6 +180,18 @@ for t, old, new in (("hold", "near", "on"), ("mixhold", "ground", "moby")):
 
 d = [px("turn", "ground" if v > first else "moby", v) for v in caps]
 say(not d[0] and not any(d[2:]), f"turn against moby, then ground: {d} px, the second not judged")
+
+# A joins line names openpete_frame, the captures their key (first, joined), which runs ahead of it by a fixed
+# count in Spyro 2 and 3: a line is held against the other leg's lines alone. That the joins stand at the capture
+# is in its pixels, which differ from the leg without them. Joins judged after the change come later than those
+# of the leg that had the filter from the start with the plant or without, so the plant's own lines are asked for.
+stood = {t: [int(v) for v in re.findall(r"^\[tcnbr\] joins frame=(\d+) ", log(t), re.M)]
+         for t in ("joinon", "joinhold")}
+held = [h[1] for h in re.findall(r"filter-hold-plant: present (\d+) held, (.*)", log("joinhold"))]
+say(held == ["twin out"] * 2 + ["in flight"] * 2, f"joinhold: the plant held {len(held)} captures")
+n, d = px("joinon", "on", joined), px("joinhold", "joinon", joined)
+say(all(stood.values()) and stood["joinhold"][-1] > stood["joinon"][-1] and n >= 500 and not d,
+    f"joinhold against joinon at {joined}: {d} px; the joins, shown at {stood['joinon'][-1:]} and {stood['joinhold'][-1:]}, change {n} px of on")
 
 MOBYS = {"ground": {"0"}, "any": {"7"}, "moby": {"7"}}      # the filters the mobys, the material's among them, may draw with
 for t in ("ground", "any", "moby", "switch", "hold", "mixhold", "turn"):

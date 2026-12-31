@@ -44,7 +44,7 @@ BUILD="build/linux-release"
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD="${a#--build-dir=}";;
-        *) echo "check_fbsnap_mode_parity: unknown argument $a" >&2; exit 64;;
+        *) echo "check_fbsnap_mode_parity: unknown argument $a" >&2; exit 2;;
     esac
 done
 PG_BUILD_DIR="$BUILD" pg_resolve spyro-3 >/dev/null 2>&1 || true

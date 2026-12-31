@@ -28,6 +28,7 @@ source scripts/lib/game.sh
 
 EXE=""; OUT=""
 prev=""
+pg_only "--game: --game= --exe: --out:" "$@" || exit 2
 for a in "$@"; do
     case "$prev" in
         --exe) EXE="$a";; --out) OUT="$a";;
@@ -35,7 +36,7 @@ for a in "$@"; do
     prev="$a"
 done
 # --game defaults to spyro-3, the game the row is defined on.
-GAME="$(pg_parse_game --game spyro-3 "$@")" || exit 64
+GAME="$(pg_parse_game --game spyro-3 "$@")" || exit 2
 pg_resolve "$GAME"
 [[ -n "$EXE" ]] && PG_BIN="$EXE"
 [[ -x "$PG_BIN" ]] || { echo "capture-repeat: SKIP (no binary at $PG_BIN)"; exit 64; }
@@ -44,7 +45,7 @@ command -v taskset >/dev/null || { echo "capture-repeat: SKIP (no taskset)"; exi
 
 case "$GAME" in
     spyro-3) LEVEL=country_speedway; FIRST=1590; LAST=1610;;
-    *) echo "capture-repeat: SKIP (no row for $GAME)"; exit 64;;
+    *) echo "capture-repeat: no row for $GAME" >&2; exit 2;;
 esac
 [[ -n "$OUT" ]] || OUT="${TMPDIR:-/tmp}/capture-repeat/$GAME"
 mkdir -p "$OUT"

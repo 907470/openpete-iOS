@@ -64,9 +64,12 @@ const openpete_launcher_game* launcher_game(void);
  *
  * Opens the launcher's window when it is not open. Left and right (keys,
  * d-pad, left stick) move the focus one box without wrapping; up moves it to
- * the Mods chip at the top-left corner, and down or right from the chip
- * back to the box it left; Enter, South or a click on the chip opens the
- * mods folder (openpete_mods_open_folder) and the page stays; the pointer
+ * the Mods chip at the top-left corner, right from there to the update chip
+ * (while it shows) and then to the X at the top-right corner, left back, and
+ * down from any of them to the box the focus left; Enter, South or a click
+ * on the Mods chip opens the mods folder (openpete_mods_open_folder) and the
+ * page stays, and on the X closes the launcher as the window's close does,
+ * as does Space with the focus on it; the pointer
  * takes the focus only after it moves. The focus
  * starts on the box of the game launcher_focus_game names, else the first.
  * Enter, the gamepad's south button or a click activates a box: a box with
@@ -97,7 +100,7 @@ int launcher_select(const char* const* labels, const char* const* games, int cou
  * it (launcher_focus_hover) only once the pointer has moved since
  * (launcher_focus_pointer_moved). */
 /* Where the game page's keyboard and pad focus sits. */
-enum class launcher_focus_on { boxes, mods_chip, update_chip };
+enum class launcher_focus_on { boxes, mods_chip, update_chip, close_chip };
 
 struct launcher_focus {
     int index;               /* the focused box, or the box the focus returns to from a chip */
@@ -114,7 +117,7 @@ struct launcher_focus {
  * @return 1 when the focused box changed, else 0. */
 int launcher_focus_move(launcher_focus* f, int dir);
 
-/** @brief Move the focus between the boxes and the top chips (the Mods chip up from the boxes, the update chip right of it, the box it left down from either), and hold it against a still pointer.
+/** @brief Move the focus between the boxes and the top chips (the Mods chip up from the boxes, the update chip and the X right of it, the box it left down from each), and hold it against a still pointer.
  *
  * Logs the move.
  * @param f The focus.

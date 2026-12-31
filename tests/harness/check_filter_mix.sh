@@ -66,6 +66,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 OUT="" RUN=1 WALKED=0 ARGS=()
+pg_only "--game: --game= --out: --leg-only --walked" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
@@ -74,7 +75,7 @@ while [ $# -gt 0 ]; do
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 pg_resolve "$GAME"
 # view|captures|full, or the one channel it is for|the channels with texels in
 # it, one with too few to ask for by a ?, one asked for at one capture by @VBL

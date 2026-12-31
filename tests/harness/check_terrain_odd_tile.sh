@@ -20,6 +20,7 @@
 #            code in mark and none here are where the planted tile's faces lie
 #   walks    as smooth, the terrain drawn by the CPU walk (--terrain-cache 0)
 #   walko    as oddf, drawn by the walk
+#   walkn    as odd, drawn by the walk
 #   stock    no mod: the attract loop through a demo and the load that ends it
 #            (on Spyro 1 into the title screen), every native path on. The
 #            title screen keeps the demo's scroll list, whose memory the game
@@ -32,7 +33,8 @@
 # the tile's own holes leave open belongs to the good tile behind it, so the
 # pictures alone cannot tell them.
 # Pass: no pixel without a bound lies outside the planted tile's faces; at
-# every pixel without a bound oddf and walko equal odd; no pixel the shift
+# every pixel without a bound oddf, walko and walkn equal odd, since the filter
+# leaves the tile alone and no path moves its texel corners; no pixel the shift
 # changes has a bound its texel lies outside of, which a face of the planted
 # tile that skipped the rule would show (a good tile's face shows a few at its
 # edges, by rounding); the log names the tile once a part, and names none at
@@ -49,13 +51,14 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 OUT="" ARGS=()
+pg_only "--game: --game= --out:" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 pg_resolve "$GAME"
 case "$GAME" in
     spyro-1) SLOT=39 FRAME=1900 STOCK=7400
@@ -106,6 +109,7 @@ leg mark 5 bilinear OPENPETE_TERRAIN_TEXCENSUS=1
 leg area 0 bilinear OPENPETE_TERRAIN_TEXCENSUS=1
 leg walks 32 bilinear
 leg walko 5 bilinear
+leg walkn 5 nearest
 
 # stock: no capture, so OPENPETE_HEADLESS_NATIVE brings the renderer up.
 rm -rf "${WORK:?}/mods-stock"
@@ -119,11 +123,11 @@ pg_capture "$WORK/stock.log" "" -- --mute 1 --vibration 0 --no-card --renderer v
     || { echo "[oddtile] FAIL: stock: run failed (log $WORK/stock.log)"; fail=1; }
 [ "$fail" = 0 ] || exit 1
 
-for tag in plain smooth odd oddf mark area walks walko; do
+for tag in plain smooth odd oddf mark area walks walko walkn; do
     n="$(grep -c "texture tile $SLOT (.*does not fill" "$WORK/$tag.log")"
     other="$(grep "texture tile .*does not fill" "$WORK/$tag.log" | grep -vc "texture tile $SLOT (")"
     dup="$(grep -o "level .* texture tile [0-9]* ([a-z ]*)" "$WORK/$tag.log" | sort | uniq -d | wc -l)"
-    case "$tag" in odd|oddf|mark|walko) want=1 ;; *) want=0 ;; esac
+    case "$tag" in odd|oddf|mark|walko|walkn) want=1 ;; *) want=0 ;; esac
     if [ "$other" != 0 ] || [ "$dup" != 0 ] || { [ "$want" = 1 ] && [ "$n" -lt 1 ]; } || { [ "$want" = 0 ] && [ "$n" != 0 ]; }; then
         echo "[oddtile] FAIL: $tag: tile $SLOT named $n time(s), other tiles $other, twice $dup"; fail=1
     else
@@ -145,7 +149,7 @@ import sys
 import numpy as np
 from PIL import Image
 w = sys.argv[1]
-im = {k: np.asarray(Image.open(f"{w}/{k}-vk.png").convert("RGB")).astype(int) for k in ("plain", "smooth", "odd", "oddf", "mark", "area", "walks", "walko")}
+im = {k: np.asarray(Image.open(f"{w}/{k}-vk.png").convert("RGB")).astype(int) for k in ("plain", "smooth", "odd", "oddf", "mark", "area", "walks", "walko", "walkn")}
 d = lambda a, b: np.abs(im[a] - im[b]).max(axis=2) > 0
 # terrain_shade.glsl ter_tex_census: B is a check byte; R bit 0 the census ran, 1 no bound, 2 and 3 the texel outside it.
 def coded(k):
@@ -160,13 +164,13 @@ skip = out & d("odd", "plain")
 eng, bad = int((free & d("smooth", "plain")).sum()), int((free & d("oddf", "odd")).sum())
 print(f"[oddtile]   {int(free.sum())} px without a bound; filter off against on: shift 32 {eng} px differ (control), shift 5 {bad}; "
       f"{int(skip.sum())} px of the shifted tile with a bound that misses their texel ({int(out.sum())} on every face)")
-weng, wbad = int((free & d("walks", "plain")).sum()), int((free & d("walko", "odd")).sum())
-print(f"[oddtile]   the CPU walk there: shift 32 {weng} px differ (control), shift 5 {wbad}")
+weng, wbad, wnear = (int((free & d(a, b)).sum()) for a, b in (("walks", "plain"), ("walko", "odd"), ("walkn", "odd")))
+print(f"[oddtile]   the CPU walk there: shift 32 {weng} px differ (control), shift 5 {wbad}, without the filter {wnear}")
 if free.sum() < 2000 or min(eng, weng) * 10 < free.sum():
     print("[oddtile] FAIL: VACUOUS: too few of the tile's pixels, or the filter did not reach them at shift 32"); sys.exit(1)
 if stray:
     print("[oddtile] FAIL: the filter leaves more alone than the planted tile")
-sys.exit(1 if bad or wbad or stray or skip.any() else 0)
+sys.exit(1 if bad or wbad or wnear or stray or skip.any() else 0)
 PY
 [ "$fail" = 0 ] && echo "[oddtile] $GAME PASS" || echo "[oddtile] $GAME FAIL"
 exit "$fail"

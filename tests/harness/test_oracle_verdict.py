@@ -213,6 +213,19 @@ class Verdicts(unittest.TestCase):
         for name in ("no-schedule-line", "sidecar-not-loaded", "controller-says-nothing", "replay-line-twice"):
             self.assertEqual(ov.judge(want, oracle_fake.SPOILS[name][2](log))["verdict"], "FAIL", name)
 
+    def test_replay_of_a_run_that_always_ends_there(self):
+        """Its row is named by the VBLANK it ends at and holds the end's numbers too; without that row it is red, though the golden's plain one stands there."""
+        want, log = oracle_fake.healthy(reached=21)
+        other = log.replace("consumed 9/9", "consumed 4/9").replace("9 of 9 waits compared", "4 of 4 waits compared")
+        path, _, name = want["replay"].rpartition(":")
+        own = f"{name} {want['truncate']}"
+        with tempfile.TemporaryDirectory() as d:
+            copy = Path(d) / "replay.txt"
+            for rows, verdicts in (((name, own), ("TRUNCATED", "FAIL")), ((name,), ("FAIL", "FAIL")), ((name, f"{own}0"), ("FAIL", "FAIL"))):
+                ov.replay.write_file(copy, {row: ov.replay.read_log(log) for row in rows})
+                self.assertEqual(tuple(ov.judge(dict(want, replay=f"{copy}:{own}"), x)["verdict"] for x in (log, other)), verdicts, rows)
+            self.assertEqual(ov.judge(dict(want, replay=f"{copy}:{name}"), other)["verdict"], "TRUNCATED")   # one asked to be short this once
+
     def test_replay_without_the_gte_row(self):
         """A run made without the gate says no GTE line, and is held to the others."""
         want, log = oracle_fake.healthy()
@@ -502,6 +515,10 @@ class Verdicts(unittest.TestCase):
         for reach in (20, 22):
             self.assertEqual(ov.judge(dict(want, reach=reach), log)["verdict"], "FAIL")
         self.assertEqual(ov.judge(want, log.replace("frame-limit", "psxtrace-eof"))["verdict"], "FAIL")
+        # It ends at the limit asked for, and what a whole run may do at most binds a part of it.
+        for other, check in ((log.replace(" key=9 ", " key=8 "), "exit"), (log.replace("reads_rt_clear=0", "reads_rt_clear=1"), "music")):
+            self.assertEqual([f["check"] for f in ov.judge(want, other)["findings"]], [check])
+        self.assertEqual(ov.judge(want, log.replace("mode_rt_cleared=2", "mode_rt_cleared=0"))["findings"], [])
 
     def test_fail_outranks_vacuous(self):
         """A run that is both keeps the FAIL, in either order."""
@@ -544,6 +561,8 @@ class Verdicts(unittest.TestCase):
                     if data is not None:
                         path.write_bytes(data)
                 self.assertEqual(ov.judge(want, log)["verdict"], verdict, (a, b))
+            found = ov.judge(dict(want, card_left=str(reference), card_reference="-"), log)["findings"]
+            self.assertEqual([(f["level"], "names none that the reference left" in f["text"]) for f in found], [("FAIL", True)])
 
     def test_checks_that_do_not_run(self):
         """A check that raises or returns nothing, and a row that owes too little, are red."""
@@ -619,7 +638,7 @@ class Lists(unittest.TestCase):
 
     def test_short_run(self):
         """A short run owes the rows it settled, and a region no more than its listed count."""
-        self.want.update(truncate=100, reach=16)
+        self.want.update(truncate=9, reach=16)
         short = self.log.replace("records=40 frames_compared=40", "records=16 frames_compared=16").replace("gte: records=39", "gte: records=15")
         short = short.replace("reason=psxtrace-eof", "reason=frame-limit").replace("psxtrace: burst row: %s\n" % oracle_fake.DIFFERS["bursts"], "")
         short = re.sub(r"psxtrace: trace exhausted .*\n", "", short.replace("5 3 19", "4 3 15"))
@@ -655,15 +674,6 @@ class Lists(unittest.TestCase):
         self.want["tolerated"] = "strict"
         bare = re.sub(r"psxtrace: (gte|vbl|burst) row: .*\n", "", log).replace("key=golden", "key=strict")
         self.assertEqual([t.split(":")[-1] for t in listed(bare)], [" spu_voice_table 5 3 19 00000000000000ee", " listed none, in the run ['calls_not_made 2']"])
-
-    def test_list_up_to_a_cut(self):
-        """--cut takes the rows that end before the record, and the calls; a run that did not get there is refused."""
-        seen = tolerated.read_log(self.log + "psxtrace: gte row: 30 9/00000000000000aa/00000000000000ff 7/00000000000000bb/00000000000000ff\n")
-        self.assertEqual({k: len(v) for k, v in tolerated.before_cut(dict(seen, counts=["accesses_not_made 9", "calls_not_made 2"]), 30).items()},
-                         {"gte": 1, "vbl": 1, "bursts": 1, "regions": 1, "counts": 1})
-        self.assertEqual(tolerated.before_cut(seen, 19)["regions"], [])
-        self.assertEqual(tolerated.cut_run(self.log, 30)[1], 40)
-        self.assertRaises(tolerated.Malformed, tolerated.cut_run, self.log, 40)
 
     def test_accesses_not_made(self):
         """SPU register accesses openpete does not make pass at exactly the listed number."""

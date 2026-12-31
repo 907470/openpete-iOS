@@ -218,6 +218,25 @@ void* openpete_psx_to_host_ptr(uint32_t addr);
  *         crossing its region's end. */
 void* openpete_psx_to_host_span(uint32_t addr, uint32_t len);
 
+/** @brief Whether a KSEG0 pointer the game or a mod left in guest memory names @p len readable bytes.
+ *
+ * True inside main RAM, and wherever openpete_psx_to_host_span() maps the
+ * span: a mod's memory, which reaches up to 0x9F000000 and holds whatever a
+ * mod moves there (a moby array, a model, an animation table), and the RAM
+ * mirrors. A constant upper bound refuses one or the other. Main RAM is
+ * answered inline, without the region table. The scratchpad, KUSEG and KSEG1
+ * are refused; a caller whose word may lack the KSEG0 bit (a simple model's
+ * row of the model table) sets the bit first.
+ * @param addr PSX virtual address.
+ * @param len Bytes the caller reads from it, at most OPENPETE_PSX_RAM_SIZE.
+ * @return 1 when every byte is readable, else 0. */
+static inline int openpete_psx_readable(uint32_t addr, uint32_t len) {
+    const uint32_t off = addr - OPENPETE_PSX_KSEG0_BASE;
+    if (off <= OPENPETE_PSX_RAM_SIZE - len) return 1;
+    return off < OPENPETE_PSX_SCRATCH_BASE - OPENPETE_PSX_KSEG0_BASE &&
+           openpete_psx_to_host_span(addr, len) != 0;
+}
+
 /** @brief Map a guest C string to a host pointer whose bytes up to its terminator lie inside one region.
  *
  * The scan for the NUL stops at the end of the address's region (main RAM,

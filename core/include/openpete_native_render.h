@@ -751,18 +751,18 @@ void openpete_native_set_vertex_precision(int integer_snap);
  * @return 1 for the integer grid, 0 for sub-pixel. */
 int openpete_native_get_vertex_precision(void);
 
-/** @brief Choose the shape of the player's shadow: the game's own, or a smooth ellipse.
+/** @brief Choose the shape of the shadows on the ground: the game's own, or a smooth fan and circle.
  *
  * Stores a wanted value from any thread; the feeds take it at the next
  * openpete_native_producer_knobs_latch. Logs the new setting. Renderer state only.
- * @param high Non-zero for the ellipse, zero for the game's shape. */
+ * @param high Non-zero for the smooth shapes, zero for the game's. */
 void openpete_native_set_shadow_quality(int high);
 
 /** @brief Return the shadow quality the next latch applies, for the settings rows and the settings save.
- * @return 1 for the ellipse, 0 for the game's shape. */
+ * @return 1 for the smooth shapes, 0 for the game's. */
 int openpete_native_get_shadow_quality(void);
 
-/** @brief Return whether the feeds draw the ellipse, as latched on the sim thread.
+/** @brief Return whether the feeds draw the smooth shadows, as latched on the sim thread.
  * @return 1 when they do, else 0. */
 int openpete_native_shadow_quality_high(void) OP_REQUIRES_SHARED(sim);
 
@@ -938,6 +938,14 @@ void openpete_native_texture_filter_table(const struct openpete_texture_filter_t
  *
  * @return The serial, 0 while something is out or before the first present. */
 uint32_t openpete_native_texture_filter_whole(void);
+/** @brief Return whether anything was compiled since the picture was last complete (openpete_native_texture_filter_whole), by glslang or by the graphics driver; any thread.
+ *
+ * A change to a filter whose modules and pipelines are at hand compiles
+ * nothing. The driver says of a pipeline whether it was compiled once it has
+ * it, so a change that only the driver compiles for counts from its first
+ * finished pipeline on.
+ * @return 1 or 0. */
+int openpete_native_texture_filter_compiling(void);
 /** @brief Read OPENPETE_MOBY_TRUESCOPE: whether moby ordering keys yield to true depth.
  *
  * Reads the variable at each call and keeps nothing, so any thread may call
@@ -1977,17 +1985,19 @@ typedef struct {
     float scr_box[4];     /* x0, y0, x1, y1 round the linked triangles' scr */
     float foot_box[4];    /* x0, y0, x1, y1 round their wrel */
     float foot_low[4];    /* [0]: the lowest wrel height (B) takes; [1]: the world
-                           * height of the fan's ground plane; [2]: 1 = the ellipse
-                           * below is drawn in place of the ring; [3]: above 0 =
+                           * height of the fan's ground plane; [2]: 1 = the smooth
+                           * outline below is drawn in place of the ring; [3]: above 0 =
                            * SHADOW_GROUND triangles carry the shadow wherever the
                            * opaque ground lies below [0], down to this many world
                            * units under the ring */
-    /* The ellipse on the ground: a camera-relative world (x, y) lies in it where
-     * (s, t) = ell_inv * ((x, y) - ell_at.xy) has s^2 + t^2 < 1. ell_inv is row by
-     * row; ell_at[2..3] are the s, t of the darkest point. Its shadow reaches from
-     * foot_low[0] up to caster_up and fades out over `below` before either. */
-    float ell_inv[4];
-    float ell_at[4];
+    /* The smooth outline on the ground: a camera-relative world (x, y) has the plane
+     * coordinates (s, t) = edge_inv * ((x, y) - edge_at.xy), edge_inv row by row, with
+     * ring point k at k sixteenths of a turn from s to t; edge_r holds the radii the
+     * curve runs over. Its shadow reaches from foot_low[0] up to caster_up and fades
+     * out over `below` before either. */
+    float edge_inv[4];
+    float edge_at[4];     /* the anchor's x, y; the rest unused */
+    float edge_r[16];
 } openpete_shadow_footprint;
 /* The fans one scene holds: one per player call the tick recorded. The decal's
  * uniform block is this array, inside the 16 KiB every device binds. */
@@ -2053,10 +2063,20 @@ void openpete_native_scene_mark_replay(void) OP_REQUIRES(sim);
  * so call it only where that may run. Any setting latched there counts, an
  * edit of an OPENPETE_* row (knob_registry_env_epoch) does, and so does a
  * texture filter that wants texel bounds, or the retained terrain's neighbour
- * table, the scene was fed without. A setting
+ * table or the last of its joins, the scene was fed without. A setting
  * only the present reads does not: the next compose of the same scene shows it.
  * @return Nonzero when a re-extract would build another scene. */
 int openpete_native_scene_stale(void) OP_REQUIRES(sim);
+/** @brief Return the VRAM the last world scene was drawn from, as it was then, if that scene is the one asked for.
+ *
+ * The game may load a screen's picture over the texture pages the world behind
+ * it was drawn from, so what is still to be read of them is read here. The copy
+ * is the freeze backdrop's, which pins every world scene, whether a screen
+ * keeps its picture (openpete_kept_world_draw) or not. It stands until the next
+ * one is captured, which the sim thread does.
+ * @param stamp The build stamp of the draw's scene (openpete_native_scene_build_stamp).
+ * @return 1024 by 512 texels, or NULL when the pinned scene has another stamp or no copy. */
+const uint16_t *openpete_native_kept_vram(uint32_t stamp) OP_REQUIRES(sim);
 /** @brief Return the display instant the scene accumulated last was re-extracted for.
  * @return The instant on the op_now() clock, 0 for the game render's own scene. */
 op_time_t openpete_native_scene_instant(void) OP_REQUIRES(sim);

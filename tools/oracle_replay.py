@@ -18,17 +18,31 @@ before the first record, so a short run that was asked for says the same ones,
 and says each `ended` line once with numbers of its own.
 
   oracle_replay.py show LOG FILE ROW     what differs from the stored block
-  oracle_replay.py write LOG FILE ROW    store the block of a full run,
-                                         reviewed as a change like any other
+  oracle_replay.py write LOG FILE ROW RESULT CAUSE
+                                         store the block of a full run, reviewed
+                                         as a change like any other
+
+`write` takes a log only with RESULT, the gate's verdict of that very log
+(OPENPETE_ORACLE_LOG and OPENPETE_ORACLE_RESULT of one run): every check it owes
+ran, the stored numbers are all it found, and nothing was added to the row.
+CAUSE is a sentence that says what moved the numbers; it is stored with them as
+`cause: ...`.
+
+ROW is "GOLDEN TIMING", and "GOLDEN TIMING VBLS" for a run that is always ended at
+that VBLANK count: a run ended there is held to the `ended` lines too.
 """
 import hashlib
+import json
 import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import oracle_rows  # noqa: E402  (the path is set above)
+
 HEADER = """# How a green run replays each golden: every number openpete prints about it, by
-# golden and timing. Written by `python3 tools/oracle_replay.py write LOG FILE ROW`
-# and reviewed as a change; no number is edited by hand.
+# golden and timing. Written by `python3 tools/oracle_replay.py write` from a run
+# the gate judged, and reviewed as a change; no number is edited by hand.
 # docs/src/developer/psx-oracle.md, "The replay's numbers".
 """
 # The lines that depend on the golden and on nothing a renderer change moves.
@@ -96,25 +110,35 @@ def read_log(log):
 
 def read_file(path):
     """Return {row: {(group, name): numbers}} of a replay.txt; an absent file holds none."""
-    out, block = {}, None
+    return read_blocks(path)[0]
+
+
+def read_blocks(path):
+    """Return the rows of a replay.txt as read_file does, and {row: the cause stored with it}."""
+    out, causes, block, row = {}, {}, None, ""
     for line in Path(path).read_text().splitlines() if Path(path).exists() else []:
         if not line or line.startswith("#"):
             continue
         if line[0] == "[" and line[-1] == "]" and line[1:-1] not in out:
-            block = out[line[1:-1]] = {}
+            row = line[1:-1]
+            block = out[row] = {}
+            continue
+        if line.startswith("cause: ") and block == {} and row not in causes:
+            causes[row] = line[len("cause: "):]
             continue
         m = ROW.fullmatch(line)
         if not m or block is None or (m[1], m[2]) in block:
             raise Malformed(f"{path}: {line!r} is no row, or twice there")
         block[(m[1], m[2])] = m[3]
-    return out
+    return out, causes
 
 
-def write_file(path, rows):
-    """Write ROWS to PATH."""
+def write_file(path, rows, causes=None):
+    """Write ROWS to PATH, each with its cause where CAUSES has one."""
     out = [HEADER]
     for row in sorted(rows):
-        out.append(f"[{row}]\n" + "".join(f"{group} {name} = {numbers}\n" for (group, name), numbers in rows[row].items()))
+        why = (causes or {}).get(row)
+        out.append(f"[{row}]\n" + (f"cause: {why}\n" if why else "") + "".join(f"{group} {name} = {numbers}\n" for (group, name), numbers in rows[row].items()))
     Path(path).write_text("\n".join(out))
 
 
@@ -135,27 +159,60 @@ def differences(stored, seen, short=False, gte=True):
     return out
 
 
+def held(log, path, row, result):
+    """Raise Malformed unless RESULT is the gate's verdict of LOG for ROW of the file at PATH, whole and with no finding but the stored numbers."""
+    try:
+        said = json.loads(Path(result).read_text())
+        name, _, judged = said["replay"].rpartition(":")
+        others = sorted({f["check"] for f in said["findings"]} - {"replay"})
+        whole = said["owed"] == said["ran"] and "replay" in said["ran"]
+        # Every record is compared under the first; a runahead row names its depth.
+        ahead = re.search(r" runahead (\d+)$", row)
+        own = {"PSXTRACE_KEEP_GOING=1", *(("--runahead", ahead[1], f"--runahead={ahead[1]}") if ahead else ())}
+        added = [w for w in said["with"] if w not in own] + said["allowed"]
+        records = said["records"], said["golden_records"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise Malformed(f"{result} is no verdict of the gate: {e!r}") from e
+    if said["log"] != hashlib.sha256(Path(log).read_bytes()).hexdigest():
+        raise Malformed(f"{result} is not the verdict of {log}")
+    if judged != row or Path(name).resolve() != Path(path).resolve():
+        raise Malformed(f"the run was judged by {judged} of {name}, not by {row} of {path}")
+    if not whole:
+        raise Malformed("a check the run owes did not run: " + (" ".join(sorted({*said["owed"]} - {*said["ran"]})) or "none is named"))
+    if others:
+        raise Malformed("the gate found more than the stored numbers, which comes first: " + " ".join(others))
+    if added:
+        raise Malformed("the run is not the row as it stands; it was given: " + "; ".join(added))
+    if records[0] < 1 or not re.search(r" (?:stock|clock) \d+$", row) and records[0] != records[1]:
+        raise Malformed(f"the run compared {records[0]} of {records[1]} records")
+
+
 def main():
     """Run the command and return the exit code: 0 the same or written, 1 a difference shown, 2 an unusable input."""
-    if len(sys.argv) != 5 or sys.argv[1] not in ("show", "write"):
-        print("usage: oracle_replay.py show|write LOG FILE ROW", file=sys.stderr)
+    if len(sys.argv) != {"show": 5, "write": 7}.get(sys.argv[1] if len(sys.argv) > 1 else ""):
+        print("usage: oracle_replay.py show LOG FILE ROW | write LOG FILE ROW RESULT CAUSE", file=sys.stderr)
         return 2
-    verb, log, path, row = sys.argv[1:]
+    verb, log, path, row = sys.argv[1:5]
     try:
         text = Path(log).read_text(errors="replace")
-        rows, seen = read_file(path), read_log(text)
-        # A session may stop at a divergence past its cut, at the same record each time.
-        if not re.search(r"^openpete-exit: reason=psxtrace-(eof|divergence)", text, re.M):
-            raise Malformed("the run ended neither at the golden's end nor at a divergence")
-    except (OSError, Malformed) as e:
+        (rows, causes), seen = read_blocks(path), read_log(text)
+        # A run to the golden's end, or one ended at the VBLANK count its row is named by.
+        limit = re.fullmatch(r".* (?:stock|clock) ([1-9]\d*)", row)
+        if not re.search(r"^openpete-exit: reason=" + ("frame-limit" if limit else "psxtrace-eof") + r"\b", text, re.M):
+            raise Malformed("the run ended " + (f"otherwise than at VBLANK {limit[1]}" if limit else "before the golden did"))
+        if verb == "write":
+            held(log, path, row, sys.argv[5])
+            causes[row] = oracle_rows.sentence(sys.argv[6])
+    except (OSError, Malformed, oracle_rows.Refused) as e:
         print(f"oracle_replay: {e}", file=sys.stderr)
         return 2
     found = differences(rows.get(row, {}), seen)
     print("\n".join(found) or "the run says what is stored")
     if verb == "show":
         return 1 if found else 0
-    rows[row] = seen
-    write_file(path, rows)
+    if found:
+        rows[row] = seen
+        write_file(path, rows, causes)
     return 0
 
 

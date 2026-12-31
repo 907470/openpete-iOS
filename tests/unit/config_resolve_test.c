@@ -936,6 +936,10 @@ static void case_portable_layout(void) {
     CHECK(openpete_paths_portable() == 1, "portable = true must select portable");
     CHECK(openpete_paths_state_dir("cards", dir, sizeof dir, 1) == 0, "cards must resolve");
     CHECK(strstr(dir, exedir) == dir, "a portable install keeps cards next to the exe");
+    char prep[600], want[600];
+    snprintf(want, sizeof want, "%s/cache/prepared", exedir);
+    CHECK(openpete_paths_prepared_dir(prep, sizeof prep, 0) == 0 && openpete_paths_same_text(prep, want),
+          "a portable install keeps mods' prepared files in %s, got %s", want, prep);
     rmdir_quiet(dir);
 
     run("portable: false", "portable = false\n", NULL, 0);
@@ -1006,6 +1010,10 @@ static void case_sandbox_layout(void) {
     CHECK(openpete_paths_within(dir, p), "state must be <root>/state, got %s", dir);
     CHECK(openpete_paths_data_dir("bugreports", dir, sizeof dir, 0) == 0 &&
           openpete_paths_within(dir, root), "bugreports must resolve under the root, got %s", dir);
+    char prep[1024];
+    snprintf(p, sizeof p, "%s/state/openpete/cache/prepared", root);
+    CHECK(openpete_paths_prepared_dir(prep, sizeof prep, 0) == 0 && openpete_paths_same_text(prep, p),
+          "mods' prepared files must resolve to %s, got %s", p, prep);
     snprintf(p, sizeof p, "%s/data", root);
     CHECK(openpete_paths_within(dir, p), "data must be <root>/data, got %s", dir);
     CHECK(openpete_paths_user_config_dir(dir, sizeof dir, 0) == 0, "config must resolve");

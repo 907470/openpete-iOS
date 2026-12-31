@@ -209,6 +209,24 @@ target_include_directories(moby_patch_list_test PRIVATE
 set_target_properties(moby_patch_list_test PROPERTIES C_STANDARD 99)
 add_test(NAME moby_patch_list_test COMMAND moby_patch_list_test)
 
+# moby_pose_hold_test - moby.c included whole, the parts the test does not reach
+# dropped at the link (--gc-sections): the held-pose table across level loads.
+if(NOT WIN32)
+    add_executable(moby_pose_hold_test moby_pose_hold_test.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
+    target_include_directories(moby_pose_hold_test PRIVATE
+        $<TARGET_PROPERTY:openpete_game_common,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(moby_pose_hold_test PRIVATE
+        $<TARGET_PROPERTY:openpete_game_common,COMPILE_DEFINITIONS>)
+    target_compile_options(moby_pose_hold_test PRIVATE
+        -O0 -ffunction-sections -fdata-sections -Wno-unused-function -Wno-unused-variable)
+    target_link_options(moby_pose_hold_test PRIVATE -Wl,--gc-sections)
+    target_link_libraries(moby_pose_hold_test PRIVATE m)
+    # Off: under LTO the link resolves the dropped parts' symbols first.
+    set_target_properties(moby_pose_hold_test PROPERTIES C_STANDARD 99 INTERPROCEDURAL_OPTIMIZATION OFF)
+    add_test(NAME moby_pose_hold_test COMMAND moby_pose_hold_test)
+endif()
+
 # view_rect_test - header-only. The native view scissor equals the pixel set
 # the view's quads cover over a window-size grid; the separately rounded
 # origin-and-size arithmetic is the negative control.
@@ -220,6 +238,28 @@ if(NOT WIN32)
 endif()
 set_target_properties(view_rect_test PROPERTIES C_STANDARD 99)
 add_test(NAME view_rect_test COMMAND view_rect_test)
+
+# moby_occl_bounds_test - moby.c included whole, the parts the test does not
+# reach dropped at the link (--gc-sections): the occlusion bounds rebuilt around
+# a hidden moby, one program per cull kind (TR_FINAL).
+if(NOT WIN32)
+foreach(final 0 1)
+    set(test moby_occl_bounds_test_${final})
+    add_executable(${test} moby_occl_bounds_test.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/games/common/renderer/native_gte.c)
+    target_include_directories(${test} PRIVATE
+        $<TARGET_PROPERTY:openpete_game_common,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(${test} PRIVATE
+        $<TARGET_PROPERTY:openpete_game_common,COMPILE_DEFINITIONS> TR_FINAL=${final})
+    target_compile_options(${test} PRIVATE
+        -O0 -ffunction-sections -fdata-sections -Wno-unused-function -Wno-unused-variable)
+    target_link_options(${test} PRIVATE -Wl,--gc-sections)
+    target_link_libraries(${test} PRIVATE m)
+    set_target_properties(${test} PROPERTIES C_STANDARD 99 INTERPROCEDURAL_OPTIMIZATION OFF)
+    add_test(NAME ${test} COMMAND ${test})
+endforeach()
+endif()
 
 # line_quad_test - ngte_line_quad's quad, rasterized at 1x by pixel centres,
 # draws the pixels psx_gpu_line_pixels draws, ties excepted, over every line
@@ -243,7 +283,7 @@ add_test(NAME line_quad_test COMMAND line_quad_test)
 
 # gpu_line_table_test - psx_gpu_line_pixels against the measured table of the
 # pixels the PSX GPU draws for every line within 64 px of a start pixel,
-# data/gpu-line/line.pixels (tools/gpu_blackbox/measure_lines.py).
+# data/gpu-line/line.pixels.
 add_executable(gpu_line_table_test gpu_line_table_test.c psx_gpu_line.c)
 set_target_properties(gpu_line_table_test PROPERTIES C_STANDARD 99)
 add_test(NAME gpu_line_table_test COMMAND gpu_line_table_test
@@ -251,7 +291,7 @@ add_test(NAME gpu_line_table_test COMMAND gpu_line_table_test
 
 # gpu_uv_table_test - psx_uv_plane_setup against the measured table of the
 # texel the PSX GPU reads at each pixel of a textured triangle or sprite,
-# data/gpu-uv/uv.texels (tools/gpu_blackbox/measure_uv.py).
+# data/gpu-uv/uv.texels.
 add_executable(gpu_uv_table_test gpu_uv_table_test.c
     ${CMAKE_SOURCE_DIR}/games/common/renderer/psx_uv.c)
 target_include_directories(gpu_uv_table_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common)
@@ -991,8 +1031,7 @@ add_test(NAME vibration_test COMMAND vibration_test)
 
 # rumble_response_test - the motor intensity per actuator byte,
 # openpete_rumble_response (a fitted cubic), against the measured table
-# data/rumble-response/ (tools/rumble_response_measure.py), with two
-# known-wrong curves the comparator must reject. SDL-free.
+# data/rumble-response/, with two known-wrong curves the comparator must reject. SDL-free.
 add_executable(rumble_response_test
     rumble_response_test.c
     ${CMAKE_SOURCE_DIR}/core/input/rumble_response.c)
@@ -1052,8 +1091,7 @@ set_target_properties(pad_invert_test PROPERTIES CXX_STANDARD 20)
 add_test(NAME pad_invert_test COMMAND pad_invert_test)
 
 # stick_response_test - --stick-response's mappings over the whole SDL axis
-# range, console against the measured table data/stick-response/
-# (tools/stick_response_measure.py). SDL-free: stick_response.c alone.
+# range, console against the measured table data/stick-response/. SDL-free: stick_response.c alone.
 add_executable(stick_response_test
     stick_response_test.c
     ${CMAKE_SOURCE_DIR}/core/input/stick_response.c)
@@ -1885,8 +1923,10 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     # texture filter (core/rhi/shaders/psx_tap_form.glsl): every profile with
     # filters of each kind, under a material and without one, and every stage of
     # the engine that draws filtered faces (core/mods/mod_filter_stages.h), put
-    # together as the engine does and compiled against the staged SDK. POSIX
-    # only (mkdtemp).
+    # together as the engine does and compiled against the staged SDK. Pixels
+    # drawn on the host hold the filters that see no texel against the engine's
+    # bilinear and against the colours worked out from the rules. POSIX only
+    # (mkdtemp).
     if(NOT WIN32)
         add_executable(mod_filter_module_test
             mod_filter_module_test.c
@@ -1902,12 +1942,13 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         target_include_directories(mod_filter_module_test SYSTEM PRIVATE
             ${CMAKE_BINARY_DIR}/third_party/glslang/include)
         target_link_libraries(mod_filter_module_test PRIVATE
-            glslang glslang-default-resource-limits)
+            glslang glslang-default-resource-limits m)
         set_target_properties(mod_filter_module_test PROPERTIES C_STANDARD 99)
         add_dependencies(mod_filter_module_test spyro1_sdk_stage)
         add_test(NAME mod_filter_module
                  COMMAND mod_filter_module_test ${_shader_dir}/sdk
-                         ${CMAKE_BINARY_DIR}/core/rhi/shaders "${_spirv_val}")
+                         ${CMAKE_BINARY_DIR}/core/rhi/shaders
+                         ${CMAKE_SOURCE_DIR}/mods "${_spirv_val}")
         set_tests_properties(mod_filter_module PROPERTIES LABELS "mods")
     endif()
 
@@ -2220,20 +2261,37 @@ set_tests_properties(mod_vec_test PROPERTIES LABELS "mods")
 # (core/mods/mod_material_resolve.c) against stub loader hooks: per case,
 # materials for stub mods (enabled-list position, api pin), the extraction,
 # bake and draw-time outcome, and the resolve census counters.
-add_executable(mod_material_resolve_test
-    mod_material_resolve_test.c
-    ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
-    ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
-    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
-target_include_directories(mod_material_resolve_test PRIVATE
-    ${CMAKE_SOURCE_DIR}/core/include
-    ${CMAKE_SOURCE_DIR}/core/include/psxrt
-    ${CMAKE_SOURCE_DIR}/core/mods)
-target_compile_definitions(mod_material_resolve_test PRIVATE OPENPETE_ENGINE_BUILD)
-target_link_libraries(mod_material_resolve_test PRIVATE Threads::Threads)
-set_target_properties(mod_material_resolve_test PROPERTIES C_STANDARD 11)
+# mod_material_resolve_tsan is the epoch case alone, built -fsanitize=thread:
+# the two threads that move the draw-time inputs (a second).
+set(MOD_MATERIAL_RESOLVE_TARGETS mod_material_resolve_test)
+if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    list(APPEND MOD_MATERIAL_RESOLVE_TARGETS mod_material_resolve_test_tsan)
+endif()
+foreach(_target ${MOD_MATERIAL_RESOLVE_TARGETS})
+    add_executable(${_target}
+        mod_material_resolve_test.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(${_target} PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt
+        ${CMAKE_SOURCE_DIR}/core/mods)
+    target_compile_definitions(${_target} PRIVATE OPENPETE_ENGINE_BUILD)
+    target_link_libraries(${_target} PRIVATE Threads::Threads)
+    set_target_properties(${_target} PROPERTIES C_STANDARD 11)
+endforeach()
 add_test(NAME mod_material_resolve_test COMMAND mod_material_resolve_test)
 set_tests_properties(mod_material_resolve_test PROPERTIES LABELS "mods")
+if(TARGET mod_material_resolve_test_tsan)
+    target_compile_options(mod_material_resolve_test_tsan PRIVATE -fsanitize=thread -g -O1)
+    target_link_options(mod_material_resolve_test_tsan PRIVATE -fsanitize=thread)
+    set_target_properties(mod_material_resolve_test_tsan PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+    add_test(NAME mod_material_resolve_tsan
+             COMMAND setarch ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:mod_material_resolve_test_tsan> epoch)
+    set_tests_properties(mod_material_resolve_tsan PROPERTIES LABELS "mods;tsan"
+        ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1 exitcode=66")
+endif()
 
 # mod_copies_test - which of several copies of one mod loads
 # (core/mods/mod_copies.c): the version order and the choice.
@@ -2384,6 +2442,39 @@ set_target_properties(mod_prepare_store_test PROPERTIES C_STANDARD 11 CXX_STANDA
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_store_scratch)
 add_test(NAME mod_prepare_store_test COMMAND mod_prepare_store_test ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_store_scratch)
 set_tests_properties(mod_prepare_store_test PROPERTIES LABELS "mods" TIMEOUT 300)
+
+# mod_prepare_task_test - a prepare task from its lookup to its outcome
+# (core/mods/mod_prepare_task.c) over the real store and lanes: a run, a hit,
+# a rebuild, unwritten settings, a cancel in each phase, an abandoned step.
+add_executable(mod_prepare_task_test
+    mod_prepare_task_test.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare_task.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare_run.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare_store.cpp
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_prepare.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_config.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_config_edits.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_deps.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
+    ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
+    ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
+    ${CMAKE_SOURCE_DIR}/core/host/fs_path.cpp
+    ${CMAKE_SOURCE_DIR}/core/host/remove_tree.c
+    ${CMAKE_SOURCE_DIR}/core/host/sha256.c
+    ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+    ${CMAKE_SOURCE_DIR}/core/diag/log.c
+    ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
+target_include_directories(mod_prepare_task_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/mods)
+target_link_libraries(mod_prepare_task_test PRIVATE SDL3::SDL3-static)
+target_link_options(mod_prepare_task_test PRIVATE -static-libstdc++)
+set_target_properties(mod_prepare_task_test PROPERTIES C_STANDARD 11 CXX_STANDARD 20)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_task_scratch)
+add_test(NAME mod_prepare_task_test COMMAND mod_prepare_task_test ${CMAKE_CURRENT_BINARY_DIR}/mod_prepare_task_scratch)
+set_tests_properties(mod_prepare_task_test PROPERTIES LABELS "mods" TIMEOUT 120)
 
 # prepare_table - the compile-time checks that make every mod api entry declare
 # whether a prepare step may call it (core/mods/mod_prepare_table.c), broken
@@ -2834,8 +2925,7 @@ add_test(NAME spual_voice_start_test COMMAND spual_voice_start_test)
 # spu_envelope_test - the SPU level generators of PsyX_SPUEnvelope.cpp (a
 # voice's ADSR envelope, its ENVX, and the volume-register sweeps) against
 # the reference's measured levels, every 44.1 kHz boundary of every case of
-# tests/unit/data/spu-envelope/reference.env (tools/spu_envelope_measure.py),
-# with no case exempt. spu_envelope_test_wrong builds the test with every
+# tests/unit/data/spu-envelope/reference.env, with no case exempt. spu_envelope_test_wrong builds the test with every
 # attack tick off by one, which must report an attack case as mismatching.
 foreach(_spu_env_variant test test_wrong)
     add_executable(spu_envelope_${_spu_env_variant} spu_envelope_test.cpp
@@ -2982,6 +3072,36 @@ set_tests_properties(rhi_compile_stress PROPERTIES SKIP_RETURN_CODE 77 LABELS "v
 add_test(NAME rhi_compile_pool_boot COMMAND rhi_compile_stress 0 0 - boot)
 set_tests_properties(rhi_compile_pool_boot PROPERTIES SKIP_RETURN_CODE 77 LABELS "vulkan")
 
+# texel_corner_test - no pixel on a tile's edge reads the texel past the tile:
+# the corners' step of the ground (psx_texel_inset.glsl) and of the packed faces
+# (nr_uv_corners.h) through op_texel, on tiles of every size and turn, with six
+# planted faults (contract in the source). Exit 77 without a Vulkan 1.3 device.
+find_program(GLSLANG_VALIDATOR glslangValidator REQUIRED)
+set(_corner_spv)
+foreach(_stage vert frag)
+    set(_spv ${CMAKE_CURRENT_BINARY_DIR}/texel_corner.${_stage}.spv)
+    add_custom_command(OUTPUT ${_spv}
+        COMMAND ${GLSLANG_VALIDATOR} -V -I${CMAKE_SOURCE_DIR}/core/rhi/shaders
+                ${CMAKE_CURRENT_SOURCE_DIR}/texel_corner.${_stage} -o ${_spv}
+        DEPENDS texel_corner.${_stage}
+                ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_texel.glsl
+                ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_texel_inset.glsl
+        VERBATIM)
+    list(APPEND _corner_spv ${_spv})
+endforeach()
+add_custom_target(texel_corner_shaders DEPENDS ${_corner_spv})
+add_executable(texel_corner_test texel_corner_test.c)
+add_dependencies(texel_corner_test texel_corner_shaders)
+target_include_directories(texel_corner_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/third_party/vulkan-headers/include
+    ${CMAKE_SOURCE_DIR}/third_party/volk)
+target_compile_definitions(texel_corner_test PRIVATE VK_NO_PROTOTYPES)
+target_link_libraries(texel_corner_test PRIVATE openpete_rhi SDL3::SDL3-static ${CMAKE_DL_LIBS})
+set_target_properties(texel_corner_test PROPERTIES C_STANDARD 11)
+add_test(NAME texel_corner_test COMMAND texel_corner_test ${_corner_spv})
+set_tests_properties(texel_corner_test PROPERTIES SKIP_RETURN_CODE 77 LABELS "unit;vulkan")
+
 # rhi_filter_const_test - the filter constant of a filtered twin carries its
 # pipeline's blend class, over every blend mode and texel filter, in the job's
 # key and in the copy it compiles from, and a mod's stage is handed the ids of
@@ -2990,11 +3110,6 @@ set_tests_properties(rhi_compile_pool_boot PROPERTIES SKIP_RETURN_CODE 77 LABELS
 get_property(OPENPETE_RHI_SOURCES GLOBAL PROPERTY OPENPETE_RHI_SOURCES)
 set(RHI_FILTER_CONST_SOURCES ${OPENPETE_RHI_SOURCES})
 list(FILTER RHI_FILTER_CONST_SOURCES EXCLUDE REGEX "rhi_vulkan\\.c$")
-foreach(src IN LISTS RHI_FILTER_CONST_SOURCES)
-    if(src MATCHES "rhi_shaders_embedded\\.c$")
-        set_source_files_properties(${src} PROPERTIES GENERATED TRUE)
-    endif()
-endforeach()
 # rhi_rebuild_test - a change of texture filters over pipelines that draw with a
 # module for each filter: what is shown when, and with which object. The driver
 # is a table of functions of the test, and the pool's worker is the test.
@@ -3031,11 +3146,6 @@ target_include_directories(nr_filter_twins_test PRIVATE ${CMAKE_SOURCE_DIR}/core
 # kernel's mmap randomization exceeds the sanitizer's layout.
 if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     get_property(OPENPETE_RHI_SOURCES GLOBAL PROPERTY OPENPETE_RHI_SOURCES)
-    foreach(src IN LISTS OPENPETE_RHI_SOURCES)
-        if(src MATCHES "rhi_shaders_embedded\\.c$")
-            set_source_files_properties(${src} PROPERTIES GENERATED TRUE)
-        endif()
-    endforeach()
     add_executable(rhi_compile_stress_tsan EXCLUDE_FROM_ALL
         ${RHI_STRESS_SOURCES} ${OPENPETE_RHI_SOURCES})
     target_include_directories(rhi_compile_stress_tsan PRIVATE ${RHI_STRESS_INCLUDES})
@@ -3162,7 +3272,7 @@ endif()
 # These compile sources that carry role asserts and binds, whose definitions
 # live in the role runtime.
 foreach(t boot_memfill_test line_quad_test mod_arena_test mod_chain_test mod_material_link_test
-          mod_material_resolve_test mod_vec_test psx_span_test rhi_compile_stress
+          mod_material_resolve_test mod_material_resolve_test_tsan mod_vec_test psx_span_test rhi_compile_stress
           rhi_compile_stress_tsan sfx_smpl_walk_test text_moby_id_test
           write_census_test)
     if(TARGET ${t})
@@ -3256,21 +3366,76 @@ foreach(unit_target IN LISTS OPENPETE_UNIT_TARGETS)
     endif()
 endforeach()
 
-# shadow_ellipse_test - compiles shadow_ellipse.c and shadow_pose.c alone. The
-# player shadow's ellipse against rings of known shape, the ring's own turn, a
-# pair of ticks nearly half a turn apart and a turn past the byte's wrap.
-add_executable(shadow_ellipse_test shadow_ellipse_test.c
-    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_ellipse.c
+# ground_join_test - ground_join.c alone: the rule that joins two ground tiles
+# under a texel filter, the turn between their frames, and the tile past a corner.
+add_executable(ground_join_test ground_join_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_join.c)
+target_include_directories(ground_join_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common)
+if(NOT WIN32)
+    target_link_libraries(ground_join_test PRIVATE m)
+endif()
+set_target_properties(ground_join_test PROPERTIES C_STANDARD 11)
+add_test(NAME ground_join_test COMMAND ground_join_test)
+
+# ground_judge_test - ground_judge.c and ground_join.c alone: the slices a
+# scene's tiles are joined in, records that change, and the groups left over.
+add_executable(ground_judge_test ground_judge_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_judge.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_join.c)
+target_include_directories(ground_judge_test PRIVATE ${CMAKE_SOURCE_DIR}/games/common)
+if(NOT WIN32)
+    target_link_libraries(ground_judge_test PRIVATE m)
+endif()
+set_target_properties(ground_judge_test PROPERTIES C_STANDARD 11)
+add_test(NAME ground_judge_test COMMAND ground_judge_test)
+
+# ground_pub_test - ground_pub.c into nbr_copy.c: a neighbour table handed over
+# in parts and refused between, and the buffer the next one is written into.
+add_executable(ground_pub_test ground_pub_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_pub.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nbr_copy.c)
+target_include_directories(ground_pub_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt
+    ${CMAKE_SOURCE_DIR}/core/renderer
+    ${CMAKE_SOURCE_DIR}/core/rhi)
+set_target_properties(ground_pub_test PROPERTIES C_STANDARD 11)
+add_test(NAME ground_pub_test COMMAND ground_pub_test)
+
+# ground_texels_test - ground_texels.c and ground_src.c alone: the texels along a
+# record's edges, and the ones the taps past a tile's edges read, against places
+# worked out by hand.
+add_executable(ground_texels_test ground_texels_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_texels.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_src.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/ground_join.c)
+target_include_directories(ground_texels_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/games/common
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+if(NOT WIN32)
+    target_link_libraries(ground_texels_test PRIVATE m)
+endif()
+set_target_properties(ground_texels_test PROPERTIES C_STANDARD 11)
+add_test(NAME ground_texels_test COMMAND ground_texels_test)
+
+# shadow_outline_test - compiles shadow_outline.c and shadow_pose.c alone. The
+# player shadow's smooth outline against the ring it is read off, turned and wound
+# either way, its curve between neighbouring radii, its motion between two ticks
+# and a turn past the byte's wrap.
+add_executable(shadow_outline_test shadow_outline_test.c
+    ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_outline.c
     ${CMAKE_SOURCE_DIR}/games/common/renderer/shadow_pose.c)
-target_include_directories(shadow_ellipse_test PRIVATE
+target_include_directories(shadow_outline_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
     ${CMAKE_SOURCE_DIR}/games/common
     ${CMAKE_SOURCE_DIR}/core/include/psxrt)
 if(NOT WIN32)
-    target_link_libraries(shadow_ellipse_test PRIVATE m)
+    target_link_libraries(shadow_outline_test PRIVATE m)
 endif()
-set_target_properties(shadow_ellipse_test PROPERTIES C_STANDARD 11)
-add_test(NAME shadow_ellipse_test COMMAND shadow_ellipse_test)
+set_target_properties(shadow_outline_test PROPERTIES C_STANDARD 11)
+add_test(NAME shadow_outline_test COMMAND shadow_outline_test)
 
 # mod_files_test - where a mod's files are looked for (core/mods/mod_files.c):
 # its folder before the files its prepare step made, for a path, for the asset
