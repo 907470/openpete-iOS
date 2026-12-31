@@ -1376,8 +1376,11 @@ void scripted_input_poll() {
 void carry_window_state(openpete_options_t* opts) {
     const bool size_touched = s.max_now != s.max_open ||
                               (!s.max_now && (s.win_w != s.open_w || s.win_h != s.open_h));
-    if (!s.fs_touched && !size_touched) return;
-    if (s.fs_touched) opts->fullscreen = s.fs_now ? 1 : 0;
+    /* A toggle whose event is still due counts as made. */
+    const bool fs_touched = s.fs_touched || s.fs_pending;
+    const bool fs = s.fs_pending ? s.fs_want : s.fs_now;
+    if (!fs_touched && !size_touched) return;
+    if (fs_touched) opts->fullscreen = fs ? 1 : 0;
     if (size_touched) {
         opts->window_maximized = s.max_now ? 1 : 0;
         opts->window_w = s.max_now ? 0 : s.win_w;
@@ -1388,7 +1391,7 @@ void carry_window_state(openpete_options_t* opts) {
     else if (s.max_now) snprintf(size, sizeof size, "maximized");
     else snprintf(size, sizeof size, "%dx%d", s.win_w, s.win_h);
     OPL_INFO_F("launcher", "the launcher window's state carries to the game: fullscreen %s, window %s",
-               s.fs_touched ? (s.fs_now ? "on" : "off") : "untouched", size);
+               fs_touched ? (fs ? "on" : "off") : "untouched", size);
 }
 
 /* What one input event asks of a waiting screen. */
@@ -1520,7 +1523,8 @@ bool close_gesture(const SDL_Event& e) {
  * between commands and no press is lost behind a slow present. A quit
  * (Ask::Quit: a quit event, SIGTERM, the window closed) empties the queue
  * and is returned at once. The precompile is also stepped when the wait
- * ends.
+ * ends. Each pass first applies what was asked of the window while it was
+ * minimized (openpete_native_window_apply_kept).
  * @return The oldest queued command, the quit when a batch held one, or
  *         Ask::None. */
 Ask wait_input() {
@@ -1534,6 +1538,7 @@ Ask wait_input() {
     const bool paced = launcher_pace_visible();
     const Uint64 end = SDL_GetTicks() + (paced ? 0 : 100);
     for (;;) {
+        openpete_native_window_apply_kept();
         const Uint64 now = SDL_GetTicks();
         SDL_Event e;
         const bool got = now < end ? SDL_WaitEventTimeout(&e, (Sint32)(end - now)) : SDL_PollEvent(&e);
@@ -2010,7 +2015,9 @@ void log_boxless_entries(const char* const* labels, const char* const* games, in
  * one that moves the focus to or from the X or presses it (close_gesture),
  * whose press posts the quit event. The harness gesture (launcher_quit_script_poll) is posted first. The
  * launcher's precompile is stepped after the events, and its wake events
- * (openpete_native_launcher_precompile_event) are consumed. */
+ * (openpete_native_launcher_precompile_event) are consumed. What was asked
+ * of the window while it was minimized is applied last, also during a game's
+ * bring-up, which draws the shader compile's progress through this drain. */
 void drain_events() {
     const Uint32 wake = openpete_native_launcher_precompile_event();
     launcher_quit_script_poll(nullptr);
@@ -2021,6 +2028,7 @@ void drain_events() {
         openpete_devui_process_event(&e);
         (void)window_gesture(e);
     }
+    openpete_native_window_apply_kept();
     (void)openpete_native_launcher_precompile_step();
 }
 

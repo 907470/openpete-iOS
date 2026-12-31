@@ -563,6 +563,7 @@ void openpete_pump_events(void) {
             if (openpete_handle_event(&ev))
                 PsyX_Sys_HandleEvent(&ev);
         }
+    openpete_native_window_apply_kept();
     /* SDL text input is a window op of this thread; the overlay decides on
      * the present thread whether a field wants it. */
     openpete_devui_pump_text_input();

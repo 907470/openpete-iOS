@@ -2,25 +2,42 @@
 //
 // Win32 window facts SDL has no portable call for: lowering a window (the
 // background window; the HWND is taken from the SDL window's properties and
-// placed at the bottom of the z-order), and the decoration size of a window
-// before it is created.
+// placed at the bottom of the z-order), whether a restored window has its
+// rectangle back, and the decoration size of a window before it is created.
 #include "openpete_window_restack.h"
 
 #ifdef _WIN32
 #include <windows.h>
+
+/** @brief Return the window's HWND, or NULL when SDL has none for it. */
+static HWND window_hwnd(SDL_Window *win)
+{
+    return (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(win),
+                                        SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+}
 #endif
 
 void openpete_window_send_to_back(SDL_Window *win)
 {
 #ifdef _WIN32
-    HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(win),
-                                             SDL_PROP_WINDOW_WIN32_HWND_POINTER,
-                                             NULL);
+    HWND hwnd = window_hwnd(win);
     if (hwnd)
         SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0,
                      SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
 #else
     (void)win;
+#endif
+}
+
+bool openpete_window_minimized(SDL_Window *win)
+{
+    if (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) return true;
+#ifdef _WIN32
+    HWND hwnd = window_hwnd(win);
+    RECT r;
+    return hwnd && (IsIconic(hwnd) || !GetClientRect(hwnd, &r) || r.right <= 0 || r.bottom <= 0);
+#else
+    return false;
 #endif
 }
 

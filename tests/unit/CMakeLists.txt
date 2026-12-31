@@ -2996,6 +2996,17 @@ target_include_directories(nr_filter_plan_test PRIVATE
 set_target_properties(nr_filter_plan_test PROPERTIES C_STANDARD 11)
 add_test(NAME nr_filter_plan_test COMMAND nr_filter_plan_test)
 
+# nr_window_state_test - nr_window_state.c alone, over a stand-in for the window:
+# what is asked of a minimized window holds once it is restored.
+add_executable(nr_window_state_test nr_window_state_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_window_state.c)
+target_include_directories(nr_window_state_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/third_party/SDL/include)
+set_target_properties(nr_window_state_test PROPERTIES C_STANDARD 11)
+add_test(NAME nr_window_state_test COMMAND nr_window_state_test)
+
 # nr_filter_form_test - nr_filter_form.c alone: when the presents of a material
 # and a mod's filter begin to count.
 add_executable(nr_filter_form_test nr_filter_form_test.c

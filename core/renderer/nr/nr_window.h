@@ -1,5 +1,6 @@
 /* core/renderer/nr/nr_window.h - the game window: its creation, icon,
- * fullscreen state, size and end.
+ * fullscreen toggle, size and end. What a minimized window is owed
+ * is kept by nr_window_state.h.
  *
  * The calls outside the renderer make stand in openpete_native_render.h.
  * Window operations belong to the thread that created the window;
@@ -99,15 +100,33 @@ void nr_log_window_state(SDL_Window *win, const char *when);
  * @param game true for the game's window, false for the launcher's before a game is picked. */
 void nr_window_icon(SDL_Window *win, bool game);
 
-/** @brief Switch a window into or out of borderless-desktop fullscreen, first recording its windowed geometry when it enters from a window that is neither fullscreen nor maximized.
+/** @brief Switch the window into or out of borderless-desktop fullscreen, or keep the switch while it is minimized (nr_winstate_fullscreen).
  *
- * SDL keeps the geometry a fullscreen window returns to but does not report
- * it; the record (s_final_window.windowed) is what the window's teardown
- * hands to the relaunched launcher, which leaves fullscreen to that
- * geometry.
  * @param win The window.
- * @param on true to enter fullscreen, false to leave it. */
-void nr_set_fullscreen(SDL_Window *win, bool on);
+ * @param on true to enter fullscreen, false to leave it.
+ * @return false when the switch is kept until the window is restored. */
+bool nr_set_fullscreen(SDL_Window *win, bool on);
+
+/** @brief Return the fullscreen state last asked of the window: a kept switch's, else the window's own.
+ *
+ * @param win The window.
+ * @return true for fullscreen. */
+bool nr_window_fullscreen_asked(SDL_Window *win);
+
+/** @brief Maximize the window, or keep that while it is minimized.
+ *
+ * @param win The window. */
+void nr_window_maximize(SDL_Window *win);
+
+/** @brief Give the window a windowed size, or keep the size while it is minimized.
+ *
+ * @param win The window.
+ * @param w The width, window coordinates.
+ * @param h The height. */
+void nr_window_resize(SDL_Window *win, int w, int h);
+
+/** @brief Drop what is kept for the window; called before it is destroyed. */
+void nr_window_drop_kept(void);
 
 /** @brief Record the windowed geometry a window created fullscreen returns to.
  *

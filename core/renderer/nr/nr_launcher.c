@@ -220,13 +220,13 @@ int openpete_native_launcher_window_op(openpete_launcher_window_op_t op, int w, 
     if (!win) return -1;
     switch (op) {
     case OPENPETE_LAUNCHER_WINDOW_FULLSCREEN_TOGGLE: {
-        const bool fs = (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0;
+        const bool fs = nr_window_fullscreen_asked(win);
         nr_set_fullscreen(win, !fs);
         return fs ? 0 : 1;
     }
-    case OPENPETE_LAUNCHER_WINDOW_MAXIMIZE: SDL_MaximizeWindow(win); break;
+    case OPENPETE_LAUNCHER_WINDOW_MAXIMIZE: nr_window_maximize(win); break;
     case OPENPETE_LAUNCHER_WINDOW_RESTORE:  SDL_RestoreWindow(win); break;
-    case OPENPETE_LAUNCHER_WINDOW_RESIZE:   if (w > 0 && h > 0) SDL_SetWindowSize(win, w, h); break;
+    case OPENPETE_LAUNCHER_WINDOW_RESIZE:   if (w > 0 && h > 0) nr_window_resize(win, w, h); break;
     case OPENPETE_LAUNCHER_WINDOW_MINIMIZE: SDL_MinimizeWindow(win); break;
     case OPENPETE_LAUNCHER_WINDOW_HIDE:     SDL_HideWindow(win); break;
     case OPENPETE_LAUNCHER_WINDOW_SHOW:     SDL_ShowWindow(win); break;
@@ -330,6 +330,7 @@ void nr_launcher_host_destroy(rhi_device *dev, SDL_Window *win)
 {
     openpete_devui_shutdown();   /* imgui backend objects die before the device */
     rhi_destroy(dev);
+    nr_window_drop_kept();
     SDL_DestroyWindow(win);
 }
 
@@ -433,8 +434,8 @@ void nr_apply_game_window_placement(SDL_Window *win, rhi_device *dev,
         OPL_INFO_F("native", "%s", "--fullscreen: the window is already fullscreen");
     } else if (opts->fullscreen) {
         nr_present_black_shown(dev);
-        nr_set_fullscreen(win, true);
-        OPL_INFO_F("native", "%s", "--fullscreen: borderless desktop at launch");
+        if (nr_set_fullscreen(win, true))
+            OPL_INFO_F("native", "%s", "--fullscreen: borderless desktop at launch");
     }
     if (background)
         openpete_window_send_to_back(win);
@@ -490,8 +491,8 @@ static void nr_adopt_window_state(SDL_Window *win, rhi_device *dev,
          * size, or maximized) is set first, with no present at it (the black
          * frame above holds), then the switch. A size set while fullscreen
          * is dropped on X11, so the order is the windowed state first. */
-        if (want_max) SDL_MaximizeWindow(win);
-        else SDL_SetWindowSize(win, w, h);
+        if (want_max) nr_window_maximize(win);
+        else nr_window_resize(win, w, h);
         (void)SDL_SyncWindow(win);
         nr_set_fullscreen(win, true);
         nr_present_at_window_size(win, dev);
@@ -502,15 +503,15 @@ static void nr_adopt_window_state(SDL_Window *win, rhi_device *dev,
     if (fs) {
         /* Leaving fullscreen returns to the state before it, which may be
          * maximized: the state below is read after the window settles. */
-        SDL_SetWindowFullscreen(win, false);
+        nr_set_fullscreen(win, false);
         SDL_SyncWindow(win);
     }
     const bool max_now = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) != 0;
     if (want_max) {
-        if (!max_now) SDL_MaximizeWindow(win);
+        if (!max_now) nr_window_maximize(win);
     } else {
         if (max_now) SDL_RestoreWindow(win);
-        SDL_SetWindowSize(win, w, h);
+        nr_window_resize(win, w, h);
     }
     nr_present_at_window_size(win, dev);
     OPL_INFO_F("native", "adopted window: %s%s", fs ? "left fullscreen, " : "",

@@ -349,6 +349,7 @@ add_library(openpete_core STATIC
     renderer/nr/nr_launcher.c
     renderer/nr/nr_overlays.c
     renderer/nr/nr_window.c
+    renderer/nr/nr_window_state.c
     renderer/scene_bound.c
     renderer/render_res.c
     renderer/launcher_title_pass.c
