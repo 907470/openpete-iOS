@@ -2350,11 +2350,17 @@ void openpete_mods_registry_read_lock(void);
 /** @brief Release the registry read lock and clear the recorded reader thread. */
 void openpete_mods_registry_read_unlock(void);
 
-/* Draw-state variants a material can be built for. Index 5 is the DECAL
- * profile; see openpete_psx_decal.glsl for why that is a separate shading
- * contract rather than another blend class. */
-#define OPENPETE_MATERIAL_PIPE_VARIANTS 6
-#define OPENPETE_MATERIAL_PIPE_DECAL    5
+/* Draw-state variants a material can be built for, one cached pipeline each.
+ * The first OPENPETE_MATERIAL_PIPE_BLENDS are the scene's blend classes at
+ * their own numbers (openpete_scene_tri.blend): 0 opaque, then PSX ABR 0 to 3,
+ * average, additive, subtractive and quarter-additive. SKY is the portal sky:
+ * opaque, no depth write, stencil TEST against the aperture mask. DECAL is the
+ * moby-shadow profile; openpete_psx_decal.glsl says why it is a shading
+ * contract of its own and no blend class. */
+#define OPENPETE_MATERIAL_PIPE_BLENDS   5
+#define OPENPETE_MATERIAL_PIPE_SKY      5
+#define OPENPETE_MATERIAL_PIPE_DECAL    6
+#define OPENPETE_MATERIAL_PIPE_VARIANTS 7
 /* The shading contract a material's fragment stage is compiled against,
  * and the one a draw site's pipeline layout provides. SCENE is
  * openpete_psx_material.glsl (the walked scene, sky and portal sites);
@@ -2506,14 +2512,11 @@ void openpete_mods_forms_trim(const struct openpete_filter* const* use, int n);
 typedef struct {
     const uint32_t* vert_spv; size_t vert_words;
     const uint32_t* frag_spv; size_t frag_words;
-    /* One cached pipeline per BLEND CLASS (0 opaque, 1 average, 2 additive,
-     * 3 subtract): a material reshades within whatever group it lands in and
-     * inherits that group's compositing, so one shader needs one pipeline per
-     * blend it is drawn under. */
+    /* One cached pipeline per OPENPETE_MATERIAL_PIPE_* variant: a material
+     * reshades within whatever group it lands in and inherits that group's
+     * compositing, so one shader needs one pipeline per blend class it is
+     * drawn under. */
     void** pipeline_slot[OPENPETE_MATERIAL_PIPE_VARIANTS];
-        /* [0..3] PSX blend classes, [4] portal sky (opaque, no depth
-         * write, stencil TEST against the aperture mask), [5] the decal
-         * profile (openpete_psx_decal.glsl). */
     void** pipeline_mark_slot;  /* stencil-MARK twin (hole-fill groups) */
     /* The portal profile of the fragment stage (OP_PROFILE_PORTAL; NULL
      * when the material has none) and its pipelines, indexed as

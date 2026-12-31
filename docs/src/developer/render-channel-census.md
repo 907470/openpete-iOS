@@ -134,7 +134,7 @@ so a material cannot skip engine behaviour it never gets to run.
 
 | Path | Reshadeable | Via |
 |---|---|---|
-| opaque plus the alpha/additive/subtract-world groups | yes | `openpete_psx_material.glsl` - the engine half runs the key and rank contests from sets 2, 4, 5 and 6 (`openpete_psx_material.glsl:163-166`) |
+| opaque plus the alpha/additive/quarter-add/subtract-world groups | yes | `openpete_psx_material.glsl` - the engine half runs the key and rank contests from sets 2, 4, 5 and 6 (`openpete_psx_material.glsl:163-166`) |
 | portal sky previews | yes | same include; the override inherits the aperture stencil test |
 | retained terrain (the GPU sector-mesh cache) | yes | same include, compiled a second time under `OP_PROFILE_TERRAIN` - flat per-face varyings instead of a push block, the fold atlas instead of a per-draw pack image, and `core/rhi/shaders/terrain_shade.glsl` shared with the stock stage so the two cannot drift |
 | moby shadows (`scene_tex_sub_decal_pipe`) | yes | `core/include/openpete_psx_decal.glsl` - a different draw path (own vertex stage, push block, samplers) so its declarations differ, but the same `op_material()` and the same split; `main()` applies the occlusion verdict before `op_material()` runs (`openpete_psx_decal.glsl:194`) |

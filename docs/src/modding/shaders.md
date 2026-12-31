@@ -162,6 +162,11 @@ decides whether it applies.
 A material inherits its draw group's blend mode, depth policy, and draw
 order and changes colour math only. It cannot move, reorder, hide, or
 re-composite geometry. On an additive draw the output is still added.
+It reaches the faces of every blend mode: opaque, (B+F)/2, B+F, B-F and
+B+F/4, where B is the picture behind the face and F the face's colour. On a
+B+F/4 face, such as the glass of Spyro 3's butterfly bottles, a quarter of
+the output is added, so white brightens the picture by at most a quarter.
+Versions up to v0.5.1 draw a model's B+F/4 faces without the material.
 
 ### Declare a material in the manifest
 

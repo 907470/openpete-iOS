@@ -157,6 +157,10 @@ static const rhi_blend_mode k_blend_class_rhi[NR_BLEND_CLASSES] = {
     RHI_BLEND_NONE, RHI_BLEND_ALPHA, RHI_BLEND_ADD, RHI_BLEND_SUBTRACT,
     RHI_BLEND_ADD_QUARTER
 };
+_Static_assert(OPENPETE_MATERIAL_PIPE_BLENDS == NR_BLEND_CLASSES, "a material pipeline slot for every blend class");
+_Static_assert(OPENPETE_MATERIAL_PIPE_SKY >= NR_BLEND_CLASSES && OPENPETE_MATERIAL_PIPE_DECAL >= NR_BLEND_CLASSES,
+               "no other material pipeline variant on a blend class's slot");
+_Static_assert(OPENPETE_MATERIAL_PORTAL_RIM == NR_BLEND_CLASSES, "a portal-profile slot for every blend class");
 /* The blend classes a family builds per texel STP selection (bit b = class b).
  * Row 0 builds every class and keeps every texel. An ABR 1-3 textured 2D primitive draws its
  * STP-clear texels through the opaque STP-clear member and its STP-set texels
@@ -8477,7 +8481,7 @@ static inline int bw_snap_live(void)
 static int scene_tri_material(const scene_tri_t *st)
 {
     openpete_mod_material_gpu_t mg;
-    return st->textured && st->blend != 4 && tag_split_on() && st->tag &&
+    return st->textured && tag_split_on() && st->tag &&
            openpete_mods_material_resolve(st->tag, OPENPETE_MATERIAL_CONTRACT_SCENE, &mg) >= 0;
 }
 
@@ -12954,18 +12958,18 @@ static int ut_emit_deferred(const nr_clip_map *map, int gi, const scene_tri_t* s
 typedef enum {
     NR_MAT_SCENE = 0,   /* walked scene runs and untextured spans: pipeline_slot[blend], or MARK */
     NR_MAT_PORTAL,      /* the portal profile: pipeline_portal_slot[pslot]                       */
-    NR_MAT_SKY,         /* portal sky: pipeline_slot[4]                                          */
+    NR_MAT_SKY,         /* portal sky: pipeline_slot[OPENPETE_MATERIAL_PIPE_SKY]                 */
     NR_MAT_DECAL,       /* the moby-shadow decal profile: pipeline_slot[OPENPETE_MATERIAL_PIPE_DECAL] */
     NR_MAT_ACTOR        /* the opaque ACTOR group's actor profile: pipeline_actor_slot[mark]           */
 } nr_mat_kind;
 typedef struct {
     nr_mat_kind kind;
-    int blend_class;    /* the group's blend class, 0 opaque to 3 subtract (SCENE, PORTAL) */
+    int blend_class;    /* the group's blend class, NR_BLEND_* (SCENE, PORTAL)             */
     int pslot;          /* portal slot (PORTAL)                                            */
     int mark;           /* stencil-MARK variant (SCENE, ACTOR: the MARK slot; PORTAL: the stencil) */
 } nr_mat_req;
 /* The most requests nr_scene_reqs writes for one material. */
-#define NR_SCENE_REQS_MAX 13
+#define NR_SCENE_REQS_MAX 15
 
 static void nr_material_bind(const nr_draw *draw, const openpete_mod_material_gpu_t* mg, int portal, int actor);
 static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q);
@@ -12978,7 +12982,7 @@ static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q);
 static void** nr_material_slot(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q) {
     switch (q->kind) {
     case NR_MAT_PORTAL: return mg->pipeline_portal_slot[q->pslot];
-    case NR_MAT_SKY:    return mg->pipeline_slot[4];
+    case NR_MAT_SKY:    return mg->pipeline_slot[OPENPETE_MATERIAL_PIPE_SKY];
     case NR_MAT_DECAL:  return mg->pipeline_slot[OPENPETE_MATERIAL_PIPE_DECAL];
     case NR_MAT_ACTOR:  return mg->pipeline_actor_slot[q->mark & 1];
     default:            return q->mark ? mg->pipeline_mark_slot : mg->pipeline_slot[q->blend_class];
@@ -13428,7 +13432,7 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
     void** slot = nr_material_slot(mg, q);
     if (*slot && *slot != OPENPETE_POSTFX_PIPE_PENDING) return *slot;
     s_flip_plant.made += !*slot && s_flip_plant.step == 2;
-    const int b = (q->blend_class >= 0 && q->blend_class < 4) ? q->blend_class : 0;
+    const int b = (q->blend_class >= 0 && q->blend_class < NR_BLEND_CLASSES) ? q->blend_class : 0;
     rhi_pipeline_desc md = {
         .vert_spv = "psx_scene.vert.spv",
         .frag_spv = "psx_scene.frag.spv",
@@ -13509,8 +13513,7 @@ static int nr_material_actor(const openpete_mod_material_gpu_t* mg, rhi_pipeline
  * draws the spans. Group 1, the untextured SUBTRACT group, is Spyro's
  * depth-aware silhouette decal: its fragment stage owns per-pixel
  * occlusion, which a plain material would delete, and its vertex interface
- * is its own, so it takes no spans. Blend class 4 (quarter-additive) has no
- * material slot. SKY takes spans. Every other group takes spans when it is
+ * is its own, so it takes no spans. SKY takes spans. Every other group takes spans when it is
  * blended or its category is WORLD, ACTOR or PLAYER; blended spans reshade
  * only, since draw_ut_mat_spans inherits the group's blend and depth-write
  * policy. SKY's stock span and its material spans draw under the same
@@ -13521,7 +13524,7 @@ static int nr_material_actor(const openpete_mod_material_gpu_t* mg, rhi_pipeline
  * @param gc The group's category.
  * @return 1 when the bucket defers and draws material spans, else 0. */
 static int ut_mat_spans_ok(int gi, int gb, int gc) {
-    if (gi == 1 || gb == 4) return 0;
+    if (gi == 1) return 0;
     if (gi == UT_BUCKET_SKY) return 1;
     return gb != 0 || gc == OPENPETE_SCENE_WORLD ||
            gc == OPENPETE_SCENE_ACTOR || gc == OPENPETE_SCENE_PLAYER;
@@ -13536,8 +13539,7 @@ static int ut_mat_spans_ok(int gi, int gb, int gc) {
  * ACTOR groups so overridden coverage still masks the LP fill. A span whose
  * material fails to resolve or build, or whose compile is pending, draws with the stock pipe. The
  * pipeline inherits the group's blend class, so a material changes colour
- * math and never how the group composites; the quarter-add class has no
- * material slot, and a group drawn with it draws no spans here.
+ * math and never how the group composites.
  * @param draw The picture's draw state.
  * @param gi Untextured bucket index.
  * @param stock Pipe a span falls back to.
@@ -13550,10 +13552,7 @@ static void draw_ut_mat_spans(const nr_draw *draw, int gi, rhi_pipeline* stock, 
      * the group composites, so the pipeline it builds inherits this group's
      * blend. Anything else would let a mod silently reorder or re-composite
      * geometry the painter order depends on. */
-    if (blend_class < 0 || blend_class > 4) blend_class = 0;
-    /* The material ABI caches one pipeline per blend slot and has no slot for
-     * the quarter-add class, so a group drawn that way keeps the stock pipe. */
-    if (blend_class == 4) return;
+    if (blend_class < 0 || blend_class >= NR_BLEND_CLASSES) blend_class = 0;
     int bound = 0;
     for (int si = 0; si < s_utmat_n; si++) {
         if (s_utmat[si].gi != gi || s_utmat[si].count <= 0) continue;
@@ -14462,8 +14461,7 @@ static int draw_other_run(const nr_draw *draw, const tex_run* r, int allow_overr
  * blend_class is the caller group's PSX ABR+1 class (0 opaque, 1 average,
  * 2 additive, 3 subtract, 4 quarter-add; out of range reads as 0). An
  * override inherits it rather than choosing, so a material changes colour
- * math and never how the run composites; quarter-add has no material slot
- * and disables overrides. Blended groups are painter-ordered: the override
+ * math and never how the run composites. Blended groups are painter-ordered: the override
  * swaps the pipeline for a contiguous run in place and draws it in the same
  * slot, so submission order survives.
  *
@@ -14488,8 +14486,7 @@ static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, i
                           const scene_tri_t* scene, rhi_pipeline* const* pipes,
                           int npipes, rhi_pipeline* hd_pipe, int allow_override,
                           int blend_class) {
-    if (blend_class < 0 || blend_class > 4) blend_class = 0;
-    if (blend_class == 4) allow_override = 0;   /* no material slot for quarter-add */
+    if (blend_class < 0 || blend_class >= NR_BLEND_CLASSES) blend_class = 0;
     rhi_pipeline* const hd_stock = nr_shell_stock_of(hd_pipe);
     const int hd_defer_ok = hd_stock == s_pipes.hd_cutout_pipe ||
                             hd_stock == s_pipes.hd_cutout_mark_pipe;
@@ -17355,7 +17352,7 @@ static void cz_hud6_dbg(const compose_t* c, int hn)
  *
  * Groups 1 to 3 have no blended members; groups 4 to 6 pack only their
  * deferred spans (their other triangles draw from the blended-world block),
- * and groups 1 and 6 never defer. */
+ * and group 1 never defers. */
 static void cz_emit_groups(compose_t* c)
 {
     for (int gi = 0; gi < 7; gi++) {
@@ -21464,18 +21461,18 @@ static void capture_postfx_run(const nr_view *view, rhi_texture *rt, int w, int 
     native_postfx_run(view, 0 /* COMPOSITE */, rt, w, h);
 }
 
-/** @brief List the draw-site requests of a scene-contract material or combined module: the four blend classes, the MARK twin, the portal sky and, with a portal profile on a device binding 8 descriptor sets, the blended cover rule per class and the inner-rim rule with its MARK twin.
+/** @brief List the draw-site requests of a scene-contract material or combined module: the blend classes, the MARK twin, the portal sky and, with a portal profile on a device binding 8 descriptor sets, the blended cover rule per class and the inner-rim rule with its MARK twin.
  *
  * @param mg The material or module.
- * @param q Receives the requests, 13 at most.
+ * @param q Receives the requests, NR_SCENE_REQS_MAX at most.
  * @return The count. */
 static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q) {
     int nq = 0;
-    for (int b = 0; b < 4; b++) q[nq++] = (nr_mat_req){ NR_MAT_SCENE, b, 0, 0 };
+    for (int b = 0; b < NR_BLEND_CLASSES; b++) q[nq++] = (nr_mat_req){ NR_MAT_SCENE, b, 0, 0 };
     q[nq++] = (nr_mat_req){ NR_MAT_SCENE, 0, 0, 1 };
     q[nq++] = (nr_mat_req){ NR_MAT_SKY, 0, 0, 0 };
     if (mg->frag_portal_spv && rhi_device_max_descriptor_sets(s_nr.dev) >= 8u) {
-        for (int b = 1; b < 4; b++) q[nq++] = (nr_mat_req){ NR_MAT_PORTAL, b, b, 0 };
+        for (int b = 1; b < NR_BLEND_CLASSES; b++) q[nq++] = (nr_mat_req){ NR_MAT_PORTAL, b, b, 0 };
         q[nq++] = (nr_mat_req){ NR_MAT_PORTAL, 0, OPENPETE_MATERIAL_PORTAL_RIM, 0 };
         q[nq++] = (nr_mat_req){ NR_MAT_PORTAL, 0, OPENPETE_MATERIAL_PORTAL_RIM_MARK, 1 };
     }
@@ -21488,7 +21485,7 @@ static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q) {
 
 /** @brief Install the current variant of every mod material slot a scene or terrain draw site can request for one material, enabled or not.
  *
- * Scene contract: the four blend classes, the MARK twin, the portal sky,
+ * Scene contract: the blend classes, the MARK twin, the portal sky,
  * and, with a portal profile on a device binding 8 descriptor sets, the
  * blended cover rule per class and the inner-rim rule with its MARK twin;
  * terrain-drawable materials also take the 5 x 6 retained-terrain slots

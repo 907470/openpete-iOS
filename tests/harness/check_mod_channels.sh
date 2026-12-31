@@ -143,12 +143,22 @@ delay_rung() {
 # nothing.
 #
 # Table rows: row|scene|pin|min px (0 = known gap)|config line. Census:
-# scene|pin|listed class|absent class. Scene "attract" is the plain boot.
+# scene|pin|listed class|absent class. Scene "attract" is the plain boot,
+# "<level>@<freecam pose>" a held view, "<level>@" the level's arrival. Row 27's
+# minimum lies above what its class repaints outside its quarter-add faces
+# (Spyro 2: 82 px, Spyro 3: 824 px), so it fails when a material misses the
+# faces of that blend class. A row whose config line sets
+# gallery.strength = 0.0 is the identity material: it returns the stock
+# colour, so it must change no pixel, and the same row lit shows that the
+# selector reaches the view.
 gallery_leg() {  # gallery_leg <tag> <scene> <pin> <rows|-> <config line>
     local tag="$1" scene="$2" pin="$3" rows="$4" cfg="$5"
     local md="$WORK/gal-mods-$tag"
     local -a movie=() extra=()
-    if [ "$scene" != attract ]; then
+    if [[ "$scene" == *@* ]]; then
+        movie=(--skip-to-level "${scene%%@*}")
+        [ -n "${scene#*@}" ] && movie+=(--freecam-pose "${scene#*@}")
+    elif [ "$scene" != attract ]; then
         movie=(--bk2 "$PG_BK2_DIR/$scene.bk2")
         if [ -f "$PG_BK2_DIR/$scene.bk2.args" ]; then
             # shlex keeps a quoted value (--player-pose "pos=(x, y, z) ...") one word.
@@ -163,8 +173,8 @@ gallery_leg() {  # gallery_leg <tag> <scene> <pin> <rows|-> <config line>
     if [ "$rows" != - ]; then
         cp -r mods/channel-gallery "$md/"
         rm -rf "${md:?}/channel-gallery/.build"
-        printf 'gallery.rows = "%s"\ngallery.strength = 1.0\n%s\n' "$rows" "$cfg" \
-            > "$md/channel-gallery/config.toml"
+        [[ "$cfg" == *gallery.strength* ]] || cfg="gallery.strength = 1.0"$'\n'"$cfg"
+        printf 'gallery.rows = "%s"\n%s\n' "$rows" "$cfg" > "$md/channel-gallery/config.toml"
         echo channel-gallery > "$md/enabled.txt"
     fi
     local PG_CAPTURE_TIMEOUT=900
@@ -180,7 +190,7 @@ gallery_rows_rung() {  # gallery_rows_rung <table> <census>
     local -A based=()
     while IFS='|' read -r row scene pin minpx cfg; do
         [ -z "${row// }" ] && continue
-        key="$scene-$pin"
+        key="${scene//[^A-Za-z0-9_-]/_}-$pin"   # part of file names, which pg_capture takes comma-separated
         if [ -z "${based[$key]:-}" ]; then
             based[$key]=1
             gallery_leg "base-$key" "$scene" "$pin" "" "gallery.census_log = 1" &&
@@ -197,7 +207,8 @@ gallery_rows_rung() {  # gallery_rows_rung <table> <census>
         fi
         n=$(diffpx "$WORK/gal-base-$key-$pin-vk.png" "$WORK/gal-r$row-$key-$pin-vk.png")
         if [ "$minpx" -eq 0 ]; then
-            if [ "${n:-1}" -eq 0 ]; then ok "row $row paints nothing at $scene $pin${cfg:+ with $cfg}, as its label or the class census claims"
+            if [ "${n:-1}" -eq 0 ]; then ok "row $row changes nothing at $scene $pin${cfg:+ with $cfg}, as its label, the class census or strength 0 claims"
+            elif [[ "$cfg" == *gallery.strength* ]]; then bad "row $row at strength 0 changes ${n:-?} px at $scene $pin: a material that returns base is not the stock picture"
             else bad "row $row painted $n px at $scene $pin but is labelled a known gap on $PG_GAME: relabel it in k_text"; fi
         elif [ "${n:-0}" -ge "$minpx" ]; then
             ok "row $row repainted $n px at $scene $pin (>= $minpx)"
@@ -832,7 +843,9 @@ PY
 22|colossus-ice-skating|2500|600|
 24|attract|14575|60|
 25|attract|14575|60|
-26|attract|13875|3000|"
+26|attract|13875|3000|
+27|hurricos@|1500|120|
+27|hurricos@|1500|0|gallery.strength = 0.0"
             GALLERY_CENSUS="shady-oasis-flame|1421|583|0" ;;
         spyro-3) GALLERY_TABLE="
 0|crystal-islands-flame|1653|100000|
@@ -862,7 +875,9 @@ PY
 23|sunrise-spring-surface-swim|2500|250|
 24|attract|5074|1200|
 25|attract|14101|800|
-26|attract|13427|2000|"
+26|attract|13427|2000|
+27|sunrise_spring@pos=(49988, 33610, 17123) yaw=1083 pitch=213|1900|4000|
+27|sunrise_spring@pos=(49988, 33610, 17123) yaw=1083 pitch=213|1900|0|gallery.strength = 0.0"
             GALLERY_CENSUS="crystal-islands-flame|1653|743|0" ;;
     esac
     gallery_rows_rung "$GALLERY_TABLE" "$GALLERY_CENSUS"
@@ -1315,7 +1330,8 @@ gallery_rows_rung "
 23|flame|1800|0|
 24|gnasty_gnorc_attack|1800|500|
 25|gnasty_gnorc_attack|1800|0|
-26|gnasty_gnorc_attack|1800|0|" "flame|1800|348|1"
+26|gnasty_gnorc_attack|1800|0|
+27|flame|1800|0|" "flame|1800|348|1"
 
 echo
 if [ "$fail" -eq 0 ]; then
