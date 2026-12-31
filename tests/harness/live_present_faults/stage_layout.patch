@@ -3,7 +3,7 @@ Rows: spyro-1:validation-eager=FAIL:SYNC-HAZARD-READ-AFTER-WRITE spyro-1:validat
 
 --- a/core/rhi/rhi_vulkan.c
 +++ b/core/rhi/rhi_vulkan.c
-@@ -6083,9 +6083,6 @@
+@@ -6343,9 +6343,6 @@
      vkCmdBlitImage(cb, dev->off_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     st, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
      /* And back to transfer src, ready for the present step's blit. */
@@ -12,4 +12,4 @@ Rows: spyro-1:validation-eager=FAIL:SYNC-HAZARD-READ-AFTER-WRITE spyro-1:validat
 -                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
      dev->stage_layout[stage] = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
      record_pending_inits(dev);
-     vkEndCommandBuffer(cb);
+     rhi_loss_end(&dev->loss, cb);
