@@ -450,3 +450,10 @@ metropolis-ice-shadow@high|1479|2||1479|--skip-to-level metropolis --player-pose
 autumn-plains-water-shadow@high|1389|2||1389|--skip-to-level autumn_plains --player-pose 91712,80872,26400 --shadow-quality high
 # A boss's shadow as a circle, larger than any other.
 crushs-dungeon@high|1839|2||1839|--shadow-quality high
+# crushs-dungeon@highfps: a render rate above the tick rate, which turns the
+# interpolation ring on, leaves the canonical picture as it is without one. The
+# canonical moby walk took a phase from the wall clock and drew each animated
+# moby that had moved, here Sparx (class 0x078), up to 1.35 of its previous step
+# back, by another amount in each run. The pictures are those of the same movie
+# without --render-fps.
+crushs-dungeon@highfps|1839|2||1600,1640,1680,1720,1760,1800,1839|--render-fps 1000000 --vsync 0

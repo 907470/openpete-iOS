@@ -19460,14 +19460,19 @@ static void occl_cache_update(CPUState* cpu, uint32_t moby, const proj_xy* p, in
  * two states do not bracket one tick of motion. A record that held prev on
  * every capture up to the change is not stale however long it held it, so a
  * moby that rests and then moves sweeps its first move.
+ *
+ * The canonical walk gets no pair: it draws the tick's own state and has no
+ * present instant, so a phase taken there would read the wall clock and move
+ * the record along its previous step.
  * @param moby The Moby address.
  * @param t Receives the phase when a pair is returned.
  * @return The interp object, or NULL when no term built on the pair may be
- *         applied: no pair, a slot that changed class or allocation
- *         (moby_pair_reborn) between the two states, or a stale pair, where
- *         the gap is a discontinuity rather than motion and the record's own
- *         pose is what to keep. */
+ *         applied: no sub-tick view open, no pair, a slot that changed class
+ *         or allocation (moby_pair_reborn) between the two states, or a stale
+ *         pair, where the gap is a discontinuity rather than motion and the
+ *         record's own pose is what to keep. */
 static const openpete_interp_obj_t* moby_record_pair(uint32_t moby, double* t) {
+    if (!openpete_subtick_view_active()) return NULL;
     const openpete_interp_obj_t* o = moby_interp_find(moby);
     if (!o || !o->have_prev || o->prev_ns == 0 || o->curr_ns <= o->prev_ns) return NULL;
     uint16_t pcls, ccls;
