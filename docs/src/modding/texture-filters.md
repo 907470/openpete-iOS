@@ -83,6 +83,8 @@ Three examples come with the mod SDK, each a manifest and one short file:
   engine's own `bilinear`. Copy it to begin a filter of your own.
 - `n64-three-point`: three texels instead of four, as on the Nintendo 64.
 - `sharp-bilinear`: flat squares with edges one pixel wide, by `px`.
+- `filter-options`: three looks to choose from, ground and characters apart,
+  and a slider; see [Give your filter options](#give-your-filter-options).
 
 ## Which surfaces
 
@@ -325,7 +327,7 @@ the log. The rest of the mod loads.
 ## Give your filter options
 
 The player finds a mod's settings in the dev overlay's Mods tab. There are two
-kinds for a filter:
+kinds for a filter, and the example mod `filter-options` has both:
 
 | what the player sets | how | when it acts |
 |---|---|---|

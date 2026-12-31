@@ -18,6 +18,15 @@
 #           that a mod's material brings
 # Pass: mod = own and number = literal to the byte, in every row. literal differs
 # from own where the second filter is seen, which it has to be in one row at least.
+#
+# The row options is mods/filter-options, a leg for each thing that its player can
+# set, each against a picture that something else draws: the engine's filters given
+# to the surfaces by OPENPETE_FILTER_CHANNELS, mods/sharp-bilinear and
+# mods/n64-three-point; at strength 0, the text with a 0 in place of the number,
+# since any filter differs from no filter at a few edges of faces, past which it
+# does not read. Pass: equal to the byte. In the leg back the ground is
+# switched off and on again in the running game, which prepares nothing.
+# Engagement: the pictures compared with differ from one another.
 # Engagement: moved, and each stage's leg, differ from own. A stage without such
 # a pixel was not looked at, and the row is VACUOUS.
 #
@@ -75,7 +84,7 @@ case "$GAME" in
     ) ;;
     *) echo "[filter-mod] SKIP: no views for $GAME"; exit 64 ;;
 esac
-if [ "$LIST" = 1 ]; then printf '%s\n' "${ROWS[@]%%|*}"; exit 0; fi
+if [ "$LIST" = 1 ]; then printf '%s\n' "${ROWS[@]%%|*}" options; exit 0; fi
 [ -x "$PG_BIN" ] || { echo "[filter-mod] SKIP: no binary at $PG_BIN"; exit 64; }
 [ -f "$PG_DISC" ] || { echo "[filter-mod] SKIP: no disc at $PG_DISC"; exit 64; }
 python3 -c "import PIL, numpy" 2>/dev/null || { echo "[filter-mod] SKIP: PIL or numpy unavailable"; exit 64; }
@@ -86,7 +95,7 @@ rm -rf "${WORK:?}/mods"
 mkdir -p "$MODS"
 [ -n "$OUT" ] || trap 'rm -rf "${WORK:?}"; op_sandbox_cleanup' EXIT
 
-for m in filter-example mat-chain-a mat-chain-b mat-chain-ter-a mat-chain-ter-b; do
+for m in filter-example filter-options sharp-bilinear n64-three-point mat-chain-a mat-chain-b mat-chain-ter-a mat-chain-ter-b; do
     cp -r "mods/$m" "$MODS/$m"
     rm -rf "${MODS:?}/$m/.build"
 done
@@ -172,10 +181,10 @@ leg() {
     op_mem_release
     [ "$rc" = 0 ] ||
         { echo "[filter-mod] FAIL: $row: $tag: the run failed (log $WORK/$row.$tag.log)"; fail=1; return 1; }
-    if [ "$filter" != bilinear ] && ! grep -q 'texture-filter -> .*mod filter' "$WORK/$row.$tag.log"; then
+    if [[ "$filter" == mod:* && "$tag" != off ]] && ! grep -q 'texture-filter -> .*mod filter' "$WORK/$row.$tag.log"; then
         echo "[filter-mod] FAIL: $row: $tag: the mod's filter was never drawn (log $WORK/$row.$tag.log)"; fail=1; return 1
     fi
-    if [ "$filter" != bilinear ] && ! grep -q "texture filter table [0-9]*: $filter " "$WORK/$row.$tag.log"; then
+    if [[ "$filter" == mod:* ]] && ! grep -q "texture filter table [0-9]*: $filter " "$WORK/$row.$tag.log"; then
         echo "[filter-mod] FAIL: $row: $tag: the log is not of $filter (log $WORK/$row.$tag.log)"; fail=1; return 1
     fi
 }
@@ -220,8 +229,71 @@ for r in "${ROWS[@]}"; do
     if [ "$d" = 0 ]; then echo "[filter-mod]   ok   $name: 0 px; a texel moved changes $m$say"
     else echo "[filter-mod]   FAIL $name: $d px between the mod's bilinear and the engine's; a texel moved changes $m$say"; fail=1; fi
 done
+
+# set_options <look> <strength> <ground> <characters>: what the player of filter-options has set.
+set_options() { printf '[look]\nstyle = "%s"\nstrength = %s\n\n[where]\nground = %s\ncharacters = %s\n' "$@" > "$MODS/filter-options/config.toml"; }
+
+# options_row <VBL> <args> <off> <on>: the row of mods/filter-options, with the ticks of the leg back, ahead of the VBL.
+options_row() {
+    local vbl="$1" args="$2" a b n w say="" sets
+    local beside="filter-options filter-zero sharp-bilinear n64-three-point"
+    local mine=mod:filter-options on=OPENPETE_FILTER_CHANNELS
+    set_options soft 1.0 true true
+    # The look soft with its number written in, and without the settings and the code.
+    mkdir -p "$MODS/filter-zero/shaders"
+    sed 's/strength);/0.0);/' "$MODS/filter-options/shaders/soft.glsl" > "$MODS/filter-zero/shaders/smooth.glsl"
+    sed 's/^id .*/id = "filter-zero"/; s/^name    = .*/name = "filter-zero"/; s/^label = .*/label = "zero"/' "$MODS/filter-example/mod.toml" > "$MODS/filter-zero/mod.toml"
+    grep -q ', 0\.0);' "$MODS/filter-zero/shaders/smooth.glsl" || { echo "[filter-mod]   FAIL options: soft.glsl has another form"; return 1; }
+    leg options own bilinear "$beside" "$vbl" "" "$args" &&
+        leg options squares nearest "$beside" "$vbl" "" "$args" &&
+        leg options own-ground nearest "$beside" "$vbl" "$on=terrain:bilinear" "$args" &&
+        leg options own-rest nearest "$beside" "$vbl" "$on=any:bilinear,terrain:nearest" "$args" &&
+        leg options own-sharp mod:sharp-bilinear "$beside" "$vbl" "" "$args" &&
+        leg options own-n64 mod:n64-three-point "$beside" "$vbl" "" "$args" &&
+        leg options own-zero mod:filter-zero "$beside" "$vbl" "" "$args" &&
+        leg options soft "$mine" "$beside" "$vbl" "" "$args" || return 1
+    leg options back "$mine" "$beside" "$vbl" "OPENPETE_MODS_CFG_APPLY=$3:filter-options:where.ground=0:p,$4:filter-options:where.ground=1:p" "$args" || return 1
+    set_options soft 0.0 true true;    leg options zero "$mine" "$beside" "$vbl" "" "$args" || return 1
+    set_options soft 1.0 true false;   leg options ground "$mine" "$beside" "$vbl" "" "$args" || return 1
+    set_options soft 1.0 false true;   leg options rest "$mine" "$beside" "$vbl" "" "$args" || return 1
+    set_options soft 1.0 false false;  leg options off "$mine" "$beside" "$vbl" "" "$args" || return 1
+    set_options sharp 1.0 true true;   leg options sharp "$mine" "$beside" "$vbl" "" "$args" || return 1
+    set_options n64 1.0 true true;     leg options n64 "$mine" "$beside" "$vbl" "" "$args" || return 1
+
+    for w in "soft own" "back own" "zero own-zero" "ground own-ground" "rest own-rest" "off squares" "sharp own-sharp" "n64 own-n64"; do
+        read -r a b <<< "$w"
+        n="$(px options "$a" "$b")"
+        [ "$n" = 0 ] || { echo "[filter-mod]   FAIL options: $a: $n px from $b"; fail=1; }
+    done
+    for w in "own squares" "own-ground own" "own-ground squares" "own-rest own" "own-rest squares" "own-ground own-rest" "own-sharp own" "own-sharp squares" "own-n64 own" "own-sharp own-n64" "own-zero own" "own-zero own-ground"; do
+        read -r a b <<< "$w"
+        n="$(px options "$a" "$b")"
+        say+=", $a/$b $n"
+        [ "$n" -gt 0 ] || { say+=" (one picture)"; vacuous=1; }
+    done
+    # Off and on: three tables, and as many texts and module sets as before them.
+    sets="$(grep -c "texture filter table [0-9]*: $mine " "$WORK/options.back.log")"
+    [ "$sets" -ge 3 ] || { echo "[filter-mod]   FAIL options: back: $sets table(s), so the ground was not switched off and on"; fail=1; }
+    a="$(prepared soft)" b="$(prepared back)"
+    [ -n "$a" ] && [ "$a" = "$b" ] || { echo "[filter-mod]   FAIL options: back: prepared '$b', without the switches '$a'"; fail=1; }
+    ! grep -H "\[warn \] mod:filter-options" "$WORK"/options.*.log || { echo "[filter-mod]   FAIL options: the engine warns of the mod"; fail=1; }
+    echo "[filter-mod]        options: looked at$say"
+}
+
+# prepared <leg>: how many module sets a run of the row options had prepared at its end.
+prepared() { sed -n 's/.*texture-filter -> .*module sets prepared so far: \([0-9]*\).*/\1/p' "$WORK/options.$1.log" | tail -1; }
+
+if [ ${#ONLY[@]} -eq 0 ] || [[ " ${ONLY[*]} " == *" options "* ]]; then
+    rows=$((rows + 1)) before="$fail"
+    case "$GAME" in
+        spyro-1) options_row 1900 "--skip-to-level artisans" 700 800 ;;
+        spyro-2) options_row 2600 "--skip-to-level glimmer" 700 800 ;;
+        spyro-3) options_row 1900 "--skip-to-level sunrise_spring" 500 600 ;;
+    esac || fail=1
+    [ "$fail" != "$before" ] || echo "[filter-mod]   ok   options: every setting draws its own picture"
+fi
 [ "$rows" -gt 0 ] || { echo "[filter-mod] $GAME: VACUOUS: no row was run"; exit 3; }
 [ "$fail" = 0 ] || { echo "[filter-mod] $GAME: FAIL"; exit 1; }
-[ "$second" -gt 0 ] || { echo "[filter-mod] $GAME: VACUOUS: the second filter of one text was seen in no row"; exit 3; }
+[ "$second" -gt 0 ] || [ "${ONLY[*]}" = options ] || { echo "[filter-mod] $GAME: VACUOUS: the second filter of one text was seen in no row"; exit 3; }
 [ "$vacuous" = 0 ] || { echo "[filter-mod] $GAME: VACUOUS: a stage without a pixel of its own"; exit 3; }
 echo "[filter-mod] $GAME: PASS, $rows row(s)"

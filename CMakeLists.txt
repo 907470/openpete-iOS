@@ -2384,7 +2384,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # error-severity messages. API misuse the driver tolerates changes no
     # pixel and no gameplay byte, so neither the presentation golden nor the
     # oracle can see it. Skips when the binary or the disc is missing, and the
-    # cache and filter legs also when the layer predates pipeline libraries
+    # cache, filter and numbers legs also when the layer predates pipeline libraries
     # (scripts/setup_vk_validation.sh installs one that does not); fails as
     # vacuous when the layer did not load, the render path drew nothing, the
     # cache baked nothing or no filtered pipeline was created.
@@ -2406,10 +2406,14 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
             SKIP_RETURN_CODE 64
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
+    # A mod's filters with numbers from its settings: the same code for every game.
+    add_test(NAME vk_validation_numbers
+             COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
+                     --game spyro-1 --leg=numbers --build-dir=${CMAKE_BINARY_DIR})
     add_test(NAME vk_validation_bringup
              COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_vk_validation.sh
                      --game spyro-1 --leg=bringup --build-dir=${CMAKE_BINARY_DIR})
-    set_tests_properties(vk_validation_bringup PROPERTIES
+    set_tests_properties(vk_validation_bringup vk_validation_numbers PROPERTIES
         LABELS "presentation;validation"
         TIMEOUT 900
         SKIP_RETURN_CODE 64

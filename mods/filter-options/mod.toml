@@ -1,0 +1,81 @@
+# filter-options: a texture filter with settings. The player picks one of three
+# looks, says where it is drawn, and sets how strong it is.
+#
+# A slider acts while it is dragged: the shader reads its number. The choice and
+# the two boxes go through C, a dozen lines of it, and act on Apply.
+#
+# uses: `params` - a number of the settings in the shader, for a slider that acts at once
+# uses: `texture_filter_set` - another filter for a kind of surface, by a setting
+# uses: `[[config]]` - the settings and their widgets in the Mods tab
+
+[mod]
+id      = "filter-options"
+name    = "Filter Options"
+version = "0.1.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 14           # texture filters
+state    = "none"      # nothing derived from guest history
+runahead = "host-fx"   # its C code chooses filters, which the host draws with
+sim_mutative = false
+
+[[config]]
+key     = "look.style"
+type    = "string"
+default = "soft"
+items   = ["soft", "sharp", "n64"]   # each is the name of a filter below
+label   = "Look"
+help    = "soft: like the engine's bilinear. sharp: squares with clean edges. n64: three texels mixed, as on that console."
+
+[[config]]
+key     = "look.strength"
+type    = "float"
+default = 1.0
+min     = 0.0
+max     = 1.0
+label   = "Strength"
+help    = "0 leaves the hard squares."
+
+[[config]]
+key     = "where.ground"
+type    = "bool"
+default = true
+label   = "Ground and buildings"
+
+[[config]]
+key     = "where.characters"
+type    = "bool"
+default = true
+label   = "Spyro, characters, objects and effects"
+
+# Three filters that read one slider. A look of its own is a filter of its own:
+# n64 mixes three texels, the others four, which no number could change.
+
+[[filter]]
+name      = "soft"
+shader    = "shaders/soft.glsl"
+footprint = "2x2"
+picks     = 4
+sees      = "nothing"
+params    = { strength = "look.strength" }
+
+[[filter]]
+name      = "sharp"
+shader    = "shaders/sharp.glsl"
+footprint = "2x2"
+picks     = 4
+sees      = "nothing"
+params    = { strength = "look.strength" }
+
+[[filter]]
+name      = "n64"
+shader    = "shaders/n64.glsl"
+footprint = "2x2"
+picks     = 3
+sees      = "nothing"
+params    = { strength = "look.strength" }
+
+[texture_filter]
+label = "OPTIONS"
+
+[texture_filter.channels]
+any = "soft"           # until the C code has read the settings

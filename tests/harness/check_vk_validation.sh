@@ -27,6 +27,11 @@
 #   --leg=filter the cache leg with --texture-filter bilinear: the filtered
 #                specializations of the terrain stages and the _filt twins of
 #                the scene stages, programs no other leg creates.
+#   --leg=numbers the cache leg with a mod's texture filters that read numbers
+#                from its settings: the uniform block beside the image at set 0,
+#                at an offset of its own for each of two filters of one text,
+#                and new values from picture to picture. A headless run composes
+#                for its captures alone, so it takes eight.
 #   --leg=bringup OPENPETE_VK_FAULT=vram-image fails the last required object
 #                of the native renderer's bring-up, which then releases what it
 #                created; the run then exits 3, as without a Vulkan device.
@@ -68,7 +73,7 @@
 #
 # Layer: VK_LAYER_PATH when the caller set it, else the pinned layer
 # scripts/setup_vk_validation.sh installs, else the system's. The verdict line
-# carries its version and which of the three it is. The cache and filter legs need a
+# carries its version and which of the three it is. The cache, filter and numbers legs need a
 # layer that knows VK_EXT_graphics_pipeline_library, read off the extension
 # name in the layer's library: one that predates it reads state pointers a
 # library part legally leaves NULL and faults inside the pipeline create, so
@@ -96,12 +101,15 @@
 #             engaged in all of these.
 #   the `RHI setup failed` line (bringup leg), so the bring-up created its
 #             objects and took the failure branch.
-#   bakes>0   (cache and filter legs) the `tercache: bakes=` exit line, so the cache baked
+#   bakes>0   (cache, filter and numbers legs) the `tercache: bakes=` exit line, so the cache baked
 #             sectors for the level rather than leaving terrain to the walk.
 #   filt_terrain>0 and filt_scene>0
 #             (filter leg) the `pipe-create` lines whose fragment stage is a
 #             terrain or a psx_scene stage with a nonzero texel filter
 #             (specialization constant 31).
+#   filters=2 and sets>6
+#             (numbers leg) the filters that the device read numbers for, and
+#             the different sets of numbers it read.
 # libs= counts the pipeline-library parts created; it is reported, not
 # required, since a driver without the extension creates every pipeline whole.
 # msgs= counts the layer's messages of every severity, warnings included, and
@@ -138,7 +146,7 @@
 # other error, an unknown type outside that list included, still fails.
 #
 # Verdict line per game:
-#   [vk-validation] game=<g> leg=<boot|cache|filter|bringup> level=<l> vbl=<n> layer=on|off
+#   [vk-validation] game=<g> leg=<boot|cache|filter|numbers|bringup> level=<l> vbl=<n> layer=on|off
 #                   layer_version=<v> layer_from=pinned|system|env msgs=<n>
 #                   errors=<n> stale=<n> unconsumed=<n> paired=<n>
 #                   findings=<n> [bakes=<n> libs=<n>]
@@ -147,10 +155,10 @@
 #                   staged=<n> recorded=<n> backdrops=<n> levels=<n>] verdict=PASS|FAIL|VACUOUS
 #
 # Usage: tests/harness/check_vk_validation.sh [--game SLUG]
-#                        [--leg=boot|cache|filter|bringup|live|eager|record]
+#                        [--leg=boot|cache|filter|numbers|bringup|live|eager|record]
 #                        [--build-dir=DIR]
 # Exit 0 PASS, 1 FAIL, 3 VACUOUS, 64 SKIP (binary or disc missing, for the
-# cache and filter legs a layer that knows pipeline libraries, for the windowed
+# cache, filter and numbers legs a layer that knows pipeline libraries, for the windowed
 # legs xvfb-run, or a game without the live leg's movie).
 set -u
 cd "$(dirname "$0")/../.."
@@ -164,13 +172,13 @@ pg_only "--game: --game= --build-dir= --leg=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
-        --leg=boot|--leg=cache|--leg=filter|--leg=bringup|--leg=live|--leg=eager|--leg=record) LEG="${a#--leg=}";;
-        --leg*) echo "vk-validation: unknown leg '$a' (--leg=boot, cache, filter, bringup, live, eager or record)" >&2; exit 2;;
+        --leg=boot|--leg=cache|--leg=filter|--leg=numbers|--leg=bringup|--leg=live|--leg=eager|--leg=record) LEG="${a#--leg=}";;
+        --leg*) echo "vk-validation: unknown leg '$a' (--leg=boot, cache, filter, numbers, bringup, live, eager or record)" >&2; exit 2;;
     esac
 done
 
-# The filter leg is the cache leg with a filter chosen.
-[[ "$LEG" == cache || "$LEG" == filter ]] && CACHED=1
+# The filter and numbers legs are the cache leg with a filter chosen.
+[[ "$LEG" == cache || "$LEG" == filter || "$LEG" == numbers ]] && CACHED=1
 case "$LEG" in live|eager|record) LIVE=1;; esac
 
 GAME="$(pg_parse_game "$@")" || exit 2
@@ -264,8 +272,45 @@ PG_CAPTURE_TIMEOUT=600
 PG_CAPTURE_ENV=(OPENPETE_VK_VALIDATION=1 VK_LAYER_DUPLICATE_MESSAGE_LIMIT=2147483647)
 [[ -z "$LAYER_PATH" ]] || PG_CAPTURE_ENV+=("VK_LAYER_PATH=$LAYER_PATH")
 ((CACHED)) && PG_CAPTURE_ENV+=(OPENPETE_TERRAIN_CACHE_FORCE=1)
-FILTER=()
+FILTER=() SHOTS="$VBL"
 [[ "$LEG" == filter ]] && FILTER=(--texture-filter bilinear)
+if [[ "$LEG" == numbers ]]; then
+    # A float, an int and a bool of each filter; the first filter's change every
+    # 20 ticks up to a tick behind the last picture, whatever the level's load takes.
+    rm -rf "${OUT:?}/mods"
+    mkdir -p "$OUT/mods/vk-numbers"
+    echo vk-numbers > "$OUT/mods/enabled.txt"
+    {
+        printf '[mod]\nid = "vk-numbers"\nname = "vk-numbers"\nversion = "1"\ngame = ["spyro-1", "spyro-2", "spyro-3"]\napi = 14\nstate = "none"\nrunahead = "pure"\nsim_mutative = false\n'
+        for f in one two; do
+            printf '\n[[config]]\nkey = "%s.soft"\ntype = "float"\ndefault = 0.5\nmin = 0.0\nmax = 1.0\n' "$f"
+            printf '\n[[config]]\nkey = "%s.turns"\ntype = "int"\ndefault = 1\nmin = 1\nmax = 4\n' "$f"
+            printf '\n[[config]]\nkey = "%s.across"\ntype = "bool"\ndefault = true\n' "$f"
+            printf '\n[[filter]]\nname = "%s"\nshader = "numbers.glsl"\nfootprint = "2x2"\npicks = 4\nsees = "nothing"\n' "$f"
+            printf 'params = { soft = "%s.soft", turns = "%s.turns", across = "%s.across" }\n' "$f" "$f" "$f"
+        done
+        printf '\n[texture_filter]\nlabel = "numbers"\n\n[texture_filter.channels]\nany = "one"\nmoby = "two"\n'
+    } > "$OUT/mods/vk-numbers/mod.toml"
+    cat > "$OUT/mods/vk-numbers/numbers.glsl" <<'GLSL'
+void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])
+{
+    vec2 g = f;
+    for (int i = 0; i < turns; i++) g = mix(step(0.5, g), g, soft);
+    if (!across) g.x = step(0.5, f.x);
+    at[0] = ivec2(0, 0);  w[0] = (1.0 - g.x) * (1.0 - g.y);
+    at[1] = ivec2(1, 0);  w[1] = g.x * (1.0 - g.y);
+    at[2] = ivec2(0, 1);  w[2] = (1.0 - g.x) * g.y;
+    at[3] = ivec2(1, 1);  w[3] = g.x * g.y;
+}
+GLSL
+    steps="" SHOTS=""
+    for ((v = VBL - 280; v <= VBL; v += 40)); do SHOTS+="${SHOTS:+,}$v"; done
+    for ((t = 300; t < VBL; t += 60)); do
+        steps+="$t:vk-numbers:one.soft=0.$((t / 60 % 9 + 1)):l,$((t + 20)):vk-numbers:one.turns=$((t / 60 % 4 + 1)):l,$((t + 40)):vk-numbers:one.across=$((t / 60 % 2)):l,"
+    done
+    PG_CAPTURE_ENV+=("OPENPETE_MODS_CFG_APPLY=${steps%,}" OPENPETE_LOG=mods:debug)
+    FILTER=(--texture-filter mod:vk-numbers --mods-dir "$OUT/mods")
+fi
 rc=0
 if ((LIVE)); then
     # shellcheck source=scripts/lib/xvfb.sh
@@ -332,7 +377,7 @@ else
     pg_capture "$LOG" "$OWED" -- \
         --renderer vk --mute 1 --aspect 4:3 --lod original ${FILTER[@]+"${FILTER[@]}"} \
         ${SKIP_TO[@]+"${SKIP_TO[@]}"} --screenshot-native-only \
-        --screenshot-on-frame "$VBL" --screenshot-output "$OUT/boot__{n}.png" \
+        --screenshot-on-frame "$SHOTS" --screenshot-output "$OUT/boot__{n}.png" \
         --frame-limit $((VBL + 10)) </dev/null || rc=$?
 fi
 
@@ -361,6 +406,8 @@ errors=$(wc -l <"$ERR_LINES")
 # a *_cover / *_rim stage is its base fragment stage built with a portal
 # define. The readers of the outputs each pair leaves unread:
 #   psx_scene.vert   psx_scene_key.frag, hd_tex_cutout.frag
+#   psx_scene_filt.vert with (words), a scene stage with a mod's texture filter
+#   built in, which has no file: as with the engine's own two stages
 #   quad.vert        quad_key.frag, shadow_decal.frag
 #   moby_rank.vert   moby_rank_cutout.frag
 #   prepass.vert     prepass_cutout.frag (vUV, vQ)
@@ -389,6 +436,7 @@ psx_scene.vert.spv hd_tex.frag.spv
 psx_scene.vert.spv hd_tex_cover.frag.spv
 psx_scene_filt.vert.spv psx_scene_filt.frag.spv
 psx_scene_filt.vert.spv psx_scene_cover_filt.frag.spv
+psx_scene_filt.vert.spv (words)
 quad.vert.spv quad.frag.spv
 quad.vert.spv quad_cover.frag.spv
 quad.vert.spv quad_rim.frag.spv
@@ -470,6 +518,13 @@ if [[ "$LEG" == filter ]]; then
     filt_scene=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=psx_scene[^ ]* fs\.spec=([0-9:,]*,)?31:[1-9]')
     head+=" filt_terrain=$filt_terrain filt_scene=$filt_scene"
 fi
+# How many filters read numbers, and how many sets of them the picture had.
+own=0 sets=0
+if [[ "$LEG" == numbers ]]; then
+    own=$(grep -aoE 'texture filter [0-9a-f]{16} draws with the numbers' "$LOG" | sort -u | wc -l)
+    sets=$(grep -aoE 'texture filter [0-9a-f]{16} draws with the numbers .*' "$LOG" | sort -u | wc -l)
+    head+=" filters=$own sets=$sets"
+fi
 
 if ((LIVE)); then
     sync=off
@@ -524,6 +579,10 @@ if ((CACHED)) && ! ((${bakes:-0})); then
 fi
 if [[ "$LEG" == filter ]] && ! ((filt_terrain && filt_scene)); then
     echo "$head verdict=VACUOUS: no filtered terrain or no filtered scene pipeline was created; see $LOG"
+    exit 3
+fi
+if [[ "$LEG" == numbers ]] && ! ((own == 2 && sets > 6)); then
+    echo "$head verdict=VACUOUS: wanted are two filters that read numbers, and more than 6 sets of them; see $LOG"
     exit 3
 fi
 
