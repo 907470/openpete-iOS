@@ -238,6 +238,28 @@ endif()
 set_target_properties(view_rect_test PROPERTIES C_STANDARD 99)
 add_test(NAME view_rect_test COMMAND view_rect_test)
 
+# moby_occl_bounds_test - moby.c included whole, the parts the test does not
+# reach dropped at the link (--gc-sections): the occlusion bounds rebuilt around
+# a hidden moby, one program per cull kind (TR_FINAL).
+if(NOT WIN32)
+foreach(final 0 1)
+    set(test moby_occl_bounds_test_${final})
+    add_executable(${test} moby_occl_bounds_test.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c
+        ${CMAKE_SOURCE_DIR}/games/common/renderer/native_gte.c)
+    target_include_directories(${test} PRIVATE
+        $<TARGET_PROPERTY:openpete_game_common,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(${test} PRIVATE
+        $<TARGET_PROPERTY:openpete_game_common,COMPILE_DEFINITIONS> TR_FINAL=${final})
+    target_compile_options(${test} PRIVATE
+        -O0 -ffunction-sections -fdata-sections -Wno-unused-function -Wno-unused-variable)
+    target_link_options(${test} PRIVATE -Wl,--gc-sections)
+    target_link_libraries(${test} PRIVATE m)
+    set_target_properties(${test} PROPERTIES C_STANDARD 99)
+    add_test(NAME ${test} COMMAND ${test})
+endforeach()
+endif()
+
 # line_quad_test - ngte_line_quad's quad, rasterized at 1x by pixel centres,
 # draws the pixels psx_gpu_line_pixels draws, ties excepted, over every line
 # within 64 px of a start pixel; the perpendicular 1 px quad is the negative
