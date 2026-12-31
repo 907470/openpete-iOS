@@ -50,6 +50,7 @@ extern "C" {
 #include "openpete_mod_ui.h"
 #include "openpete_paths.h"
 #include "openpete_settings_save.h"
+#include "openpete_texture_filter.h"
 #include "openpete_rebind.h"
 
 #include <algorithm>
@@ -2515,12 +2516,27 @@ static mod_mark mod_reload_mark(const openpete_mods_menu_info_t &mi)
     return { "Reload pending", line, false, 0.0f };
 }
 
-/** @brief Choose what stands at the right end of a mod's title row: the step of its files, else a reload that waits, else nothing. */
+/** @brief Describe what the menus say of the texture filter of a mod that is on, for its title row.
+ *
+ * @param mi The mod's menu info.
+ * @return Its text is "" when there is nothing to say. */
+static mod_mark mod_filter_mark(const openpete_mods_menu_info_t &mi)
+{
+    char hint[KNOB_STR_MAX] = "";
+    openpete_texture_filter_hint_of(mi.id, hint, sizeof hint);
+    if (!hint[0]) return {};
+    mod_census(mi.id, std::string("texture filter: ") + hint);
+    if (strcmp(hint, "COMPILING") == 0)
+        return { "Compiling shaders", "Compiling the shaders of its texture filter", true, -1.0f };
+    return { hint, std::string("Texture filter: ") + hint, false, 0.0f };
+}
+
+/** @brief Choose what stands at the right end of a mod's title row: the step of its files, else a reload that waits, else what is to say of its texture filter. */
 static mod_mark mod_mark_of(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f)
 {
     if (f.step != OPENPETE_MODS_STEP_NONE) return mod_step_mark(mi, f);
     if (mi.reload_deferred) return mod_reload_mark(mi);
-    return {};
+    return mi.enabled ? mod_filter_mark(mi) : mod_mark{};
 }
 
 /** @brief Return the width of a mod's mark in its title row.

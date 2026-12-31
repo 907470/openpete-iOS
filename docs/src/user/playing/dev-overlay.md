@@ -272,7 +272,8 @@ each game. While it does, the right end of its row has a bar that reads
 game goes on. The mod is switched on, or its changed setting is saved, when the
 files are ready. When they cannot be made, a line below the row says why.
 
-The same place shows **Compiling shaders** while a mod's shaders are compiled.
+The same place shows **Compiling shaders**, and why the
+[texture filter](../graphics/quality.md) of a mod that is on is not drawn.
 
 Under the mod's name stand the size of its files and three buttons:
 

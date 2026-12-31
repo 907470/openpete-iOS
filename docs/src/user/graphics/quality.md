@@ -74,7 +74,9 @@ A mod can bring texture filters of its own. While it is on it is one more
 choice, listed by its label, or as `mod:` and its id for the flag and the
 config file. It alone then decides which surfaces are filtered and how; one
 choice is active at a time. The choice is kept in your settings when the mod
-cannot be used, the picture is drawn as with `nearest`, and the menu says why:
+cannot be used, the picture is drawn as with `nearest`, and the menu says why, as
+does the mod's row in the [Mods tab](../playing/dev-overlay.md#files-a-mod-makes)
+while the mod is on:
 
 | The menu shows | |
 | --- | --- |
