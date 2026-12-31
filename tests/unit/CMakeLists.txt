@@ -209,6 +209,23 @@ target_include_directories(moby_patch_list_test PRIVATE
 set_target_properties(moby_patch_list_test PROPERTIES C_STANDARD 99)
 add_test(NAME moby_patch_list_test COMMAND moby_patch_list_test)
 
+# moby_pose_hold_test - moby.c included whole, the parts the test does not reach
+# dropped at the link (--gc-sections): the held-pose table across level loads.
+if(NOT WIN32)
+    add_executable(moby_pose_hold_test moby_pose_hold_test.c
+        ${CMAKE_SOURCE_DIR}/core/runtime/thread_roles.c)
+    target_include_directories(moby_pose_hold_test PRIVATE
+        $<TARGET_PROPERTY:openpete_game_common,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(moby_pose_hold_test PRIVATE
+        $<TARGET_PROPERTY:openpete_game_common,COMPILE_DEFINITIONS>)
+    target_compile_options(moby_pose_hold_test PRIVATE
+        -O0 -ffunction-sections -fdata-sections -Wno-unused-function -Wno-unused-variable)
+    target_link_options(moby_pose_hold_test PRIVATE -Wl,--gc-sections)
+    target_link_libraries(moby_pose_hold_test PRIVATE m)
+    set_target_properties(moby_pose_hold_test PROPERTIES C_STANDARD 99)
+    add_test(NAME moby_pose_hold_test COMMAND moby_pose_hold_test)
+endif()
+
 # view_rect_test - header-only. The native view scissor equals the pixel set
 # the view's quads cover over a window-size grid; the separately rounded
 # origin-and-size arithmetic is the negative control.

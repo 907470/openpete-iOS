@@ -1554,13 +1554,16 @@ static void moby_prev_vertex(CPUState* cpu, const moby_pose_t* prev, vstream* A,
  * clip the moby has left. A pass that decodes the latest pose again (a
  * second scene build in one tick, a moby holding still) refreshes it in
  * place. The table is open-addressed on the moby address and holds at most
- * POSE_HOLD_SLOTS - 1 mobys; each pose owns 256 vertices (the vertex count is
+ * POSE_HOLD_SLOTS - 1 mobys; it empties when the moby array moves
+ * (pose_hold_array), since each level puts its array at an address of its
+ * own. Each pose owns 256 vertices (the vertex count is
  * a byte). OPENPETE_MOBY_POSE_HOLD=0 re-decodes from guest memory instead. */
 #define POSE_HOLD_SLOTS 2048
 typedef struct { moby_pose_t pose; int n; double (*v)[3]; } pose_hold_pose;
 typedef struct { uint32_t moby; pose_hold_pose p[2]; } pose_hold_slot;  /* p[0] latest */
 static pose_hold_slot s_ph[POSE_HOLD_SLOTS];
 static int s_ph_used;
+static uint32_t s_ph_array OP_GUARDED_BY(sim);   /* the array head the table's mobys stand in */
 static pose_hold_pose* s_ph_open;           /* the pose the running decode fills, or NULL */
 static _Thread_local double (*t_ph_dst)[3]; /* the running decode's capture target, or NULL */
 /** @brief Whether held poses are on (OPENPETE_MOBY_POSE_HOLD, default on), latched on first use.
@@ -1602,6 +1605,20 @@ static pose_hold_slot* pose_hold_slot_of(uint32_t moby, int add) {
         return t;
     }
     return NULL;
+}
+/** @brief Empty the held-pose table when the moby array stands at another address than on the last call.
+ *
+ * The slots keep their vertex blocks, so a level's poses reuse the blocks of
+ * the level before it.
+ * @param head The array head (moby_array_head). */
+static void pose_hold_array(uint32_t head) OP_REQUIRES(sim) {
+    if (head == s_ph_array) return;
+    s_ph_array = head;
+    for (int k = 0; k < POSE_HOLD_SLOTS; k++) {
+        s_ph[k].moby = 0u;
+        s_ph[k].p[0].n = s_ph[k].p[1].n = 0;
+    }
+    s_ph_used = 0;
 }
 /** @brief Point the next decode's model-space vertex capture at a moby's latest pose.
  *
@@ -15390,6 +15407,7 @@ static int on_draw_regular(CPUState* cpu, uint32_t addr) {
     static int s_in = 0; if (s_in) return 0; s_in = 1;
     msc_reset(0);
     terrain_heavy_fog_refresh(cpu);                /* the level fog class moby_lift_tier reads */
+    pose_hold_array(moby_array_head(cpu));
     fade_snap_clear();                             /* refresh per-moby ZSF4 fade snapshot this canonical frame */
     moby_prop_scene_latch(cpu);
     s_pass_overlay = moby_overlay_pass_now(cpu);
