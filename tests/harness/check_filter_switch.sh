@@ -30,7 +30,7 @@
 # Of leg back: every step was drawn, and both filters had sets prepared.
 #
 # Usage: tests/harness/check_filter_switch.sh [--game SLUG] [--leg fast|together|back]... [--out DIR]
-# Exit: 0 pass, 1 failures, 3 vacuous, 64 skip (no binary, disc or Xvfb).
+# Exit: 0 pass, 1 failures, 2 a wrong call, 3 vacuous, 64 skip (no binary, disc or Xvfb).
 set -uo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -39,17 +39,18 @@ source scripts/lib/game.sh
 # shellcheck source=scripts/lib/xvfb.sh
 source scripts/lib/xvfb.sh
 
+pg_only "--game: --game= --leg: --out:" "$@" || exit 2
 OUT="" LEGS="" ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --leg)
-            case "$2" in fast|together|back) LEGS="$LEGS $2" ;; *) echo "[filter-switch] no leg $2" >&2; exit 64 ;; esac
+            case "$2" in fast|together|back) LEGS="$LEGS $2" ;; *) echo "[filter-switch] no leg $2" >&2; exit 2 ;; esac
             shift 2 ;;
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 pg_resolve "$GAME"
 case "$GAME" in
     spyro-1) LEVEL=artisans V=1900 ;;

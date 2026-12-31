@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COPIED = ("scripts", "tools", "tests/harness", "tests/unit/*.sh", "games/*.toml", "games/*/corpus", "games/*/*.conf")
 SKIP = 64
 # Scripts that still end with 64 over a wrong call. One that no longer does is red too, so that its line goes.
-KNOWN = {"tests/harness/check_filter_switch.sh"}
+KNOWN = set()
 
 # pg_only (scripts/presentation-game.sh): the list a script gives, its arguments, and whether they pass.
 LISTS = (("--game: --game= --all", [], True), ("--game: --game= --all", ["--all", "--game", "x", "--game=x"], True), ("--game:", ["--game", "--all"], True),
