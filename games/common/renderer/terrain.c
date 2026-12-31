@@ -3134,6 +3134,16 @@ static int tface_tri4_ok(int hq_idx) {
     return tface_cells_ok(hq_idx);
 }
 
+/** @brief Tests whether a near corner may route any face of the game to a tier-4 form under the texture mapping drawn.
+ *
+ * The 4x4 cells always count; the triangle split in the sub-offset form
+ * only under affine texturing (tface_tri4_ok, whose verdict there reads no
+ * record).
+ * @return Nonzero when tier 4 may draw. */
+static int tface_tier4_drawn(void) {
+    return game_layout.terrain.hq_cells4 || (game_layout.terrain.hq_tri4_sub && tface_tri4_ok(0));
+}
+
 static int face_drain_tier4(double z0, double z1, double z2, double z3, uint32_t word3);
 /** @brief Decides whether a near face takes the tier-4 cells (the drain's +0x1E00 route).
  *
@@ -12662,10 +12672,10 @@ static int tgpu_canim_band(const tscache_t* SC, const int M[3][3], double camx,
  *
  * True for every sector whose bounding sphere, refined by its vertex AABB,
  * may bring a vertex inside the 16.0 view-Z the near claim guards
- * (poly-anim sectors on the sphere alone). On a game with the 4x4 near-cell
- * path, also every non-anim sector that may bring a vertex inside the
- * tier-4 corner bound (near_corner / hqscale view-Z): only a near-variant
- * sector carries the records of a face the pin does not send to the cells
+ * (poly-anim sectors on the sphere alone). Where a face may take tier 4
+ * (tface_tier4_drawn), also every non-anim sector that may bring a vertex
+ * inside the tier-4 corner bound (near_corner / hqscale view-Z): only a
+ * near-variant sector carries the records of a face the pin does not send to the cells
  * (tgpu_bake_cells4), so a sector drawn from its plain chunks never holds
  * such a face the classifier can route to tier 4. An env-anim colour sector
  * answers tgpu_canim_band instead.
@@ -12683,7 +12693,7 @@ static int tgpu_near_reach(const tscache_t* SC, const int M[3][3], double camx,
     if (oc3 - nearBound < 16.0 &&
         (SC->polyanim || !tgpu_near_box_clear(SC, M, camx, camy, camz, 16.0)))
         return 1;
-    if (SC->polyanim || !game_layout.terrain.hq_cells4) return 0;
+    if (SC->polyanim || !tface_tier4_drawn()) return 0;
     const double zt = (double)game_layout.terrain.near_corner / tface_hqscale();
     return oc3 - nearBound < zt && !tgpu_near_box_clear(SC, M, camx, camy, camz, zt);
 }
