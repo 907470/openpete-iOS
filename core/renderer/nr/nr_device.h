@@ -36,7 +36,7 @@ typedef struct {
     rhi_device   *dev;
     rhi_texture  *vram_tex;           /* the PSX VRAM mirror (R16_UINT), read through the ported PSX sampler */
     rhi_buffer   *fs_quad_vb;         /* full-target (-1..1) quad, UV 0..1 (RT copies) */
-    int           win_w, win_h; /* last-known pixel size, for resize detection */
+    _Atomic(int)  win_w, win_h; /* last-known pixel size: written by the display's owner, read by the sim's text layout too */
     bool          enabled;
     bool          headless;     /* surfaceless capture (no window/present); screenshots only */
     /* Native scene extraction and interpolation are running: the feature
