@@ -56,8 +56,15 @@ static int s_mat_has_instance;   /* cached: any live selector has a callback */
 static int s_part_sel_reserved;
 
 /* Advanced by every compose-side change a draw-time outcome depends on: a
- * view install, a hold change, a member set publish, a pending module. */
-static unsigned s_dt_epoch = 1;
+ * view install, a hold change, a member set publish, a pending module. The
+ * display owner advances it with no lock held while the sim thread does under
+ * the registry's write lock, so only dt_epoch_advance writes it. */
+static _Atomic(unsigned) s_dt_epoch = 1;
+/** @brief Advance the draw-time epoch, after the change it announces is stored.
+ *
+ * One atomic step, so that no advance is lost to another thread's. Release:
+ * dt_sync's acquire load of this or a later value sees the change. */
+static void dt_epoch_advance(void) { atomic_fetch_add_explicit(&s_dt_epoch, 1u, memory_order_release); }
 /* Set while a combined module is built and not installed: the member set it
  * replaces lacks its new members. */
 static int s_chain_module_pending;
@@ -69,7 +76,7 @@ static void overlap_reset(void);
 static void ter_class_reset(void);
 void mod_mat_reset(void) {
     s_chain_module_pending = 0;
-    s_dt_epoch++;
+    dt_epoch_advance();
     memset(s_mats, 0, sizeof s_mats);
     s_mat_count = 0;
     s_mat_sel_dirty = 0;
@@ -405,9 +412,9 @@ static const char* s_hold_ids[MOD_HOLD_MAX];
 static int s_hold_n;
 
 void openpete_mods_hold_owners(const char* const* ids, int n) {
-    s_dt_epoch++;
     s_hold_n = 0;
     for (int i = 0; ids && i < n && s_hold_n < MOD_HOLD_MAX; i++) s_hold_ids[s_hold_n++] = ids[i];
+    dt_epoch_advance();
 }
 
 int mod_owner_held(const char* owner) {
@@ -1329,7 +1336,7 @@ void openpete_mods_material_view_capture(openpete_mods_material_view_t* out) {
 }
 void openpete_mods_material_view_set(const openpete_mods_material_view_t* v) {
     s_mat_view = v;
-    s_dt_epoch++;
+    dt_epoch_advance();
 }
 const openpete_mods_material_view_t* openpete_mods_material_view_get(void) { return s_mat_view; }
 
@@ -1463,11 +1470,12 @@ static void refine_observe(mod_material_t* m, int declined) {
 
 void openpete_mods_material_chain_set_publish(const openpete_mods_material_chain_set_t* set) {
     atomic_store_explicit(&s_chain_set, set, memory_order_release);
-    s_dt_epoch++;
+    dt_epoch_advance();
 }
 void mod_mat_chain_pending_set(int on) {
-    if (s_chain_module_pending != !!on) s_dt_epoch++;
+    if (s_chain_module_pending == !!on) return;
     s_chain_module_pending = !!on;
+    dt_epoch_advance();
 }
 const openpete_mods_material_chain_set_t* openpete_mods_material_chain_set_current(void) {
     return atomic_load_explicit(&s_chain_set, memory_order_acquire);
@@ -2367,12 +2375,15 @@ static unsigned s_dt_in_epoch, s_dt_in_table, s_dt_in_toggle, s_dt_in_present;
  * The inputs: the compose-side epoch (view install, hold change, member set
  * publish, pending module), the material table generation (every table and
  * level change), the mod toggle epoch and, with no view installed, the
- * present counter, which the live tables' static slots follow. */
+ * present counter, which the live tables' static slots follow. The epoch is
+ * loaded once and ahead of the walk: an advance after the load voids the
+ * outcomes at the next call. */
 static void dt_sync(void) {
+    const unsigned epoch = atomic_load_explicit(&s_dt_epoch, memory_order_acquire);
     const unsigned t = mod_mat_table_gen(), g = openpete_mods_toggle_epoch();
     const unsigned p = s_mat_view ? 0u : s_mat_present;
-    if (s_dt_in_epoch == s_dt_epoch && s_dt_in_table == t && s_dt_in_toggle == g && s_dt_in_present == p) return;
-    s_dt_in_epoch = s_dt_epoch;
+    if (s_dt_in_epoch == epoch && s_dt_in_table == t && s_dt_in_toggle == g && s_dt_in_present == p) return;
+    s_dt_in_epoch = epoch;
     s_dt_in_table = t;
     s_dt_in_toggle = g;
     s_dt_in_present = p;

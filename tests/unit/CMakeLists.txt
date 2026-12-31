@@ -2221,20 +2221,37 @@ set_tests_properties(mod_vec_test PROPERTIES LABELS "mods")
 # (core/mods/mod_material_resolve.c) against stub loader hooks: per case,
 # materials for stub mods (enabled-list position, api pin), the extraction,
 # bake and draw-time outcome, and the resolve census counters.
-add_executable(mod_material_resolve_test
-    mod_material_resolve_test.c
-    ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
-    ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
-    ${CMAKE_SOURCE_DIR}/core/diag/log.c)
-target_include_directories(mod_material_resolve_test PRIVATE
-    ${CMAKE_SOURCE_DIR}/core/include
-    ${CMAKE_SOURCE_DIR}/core/include/psxrt
-    ${CMAKE_SOURCE_DIR}/core/mods)
-target_compile_definitions(mod_material_resolve_test PRIVATE OPENPETE_ENGINE_BUILD)
-target_link_libraries(mod_material_resolve_test PRIVATE Threads::Threads)
-set_target_properties(mod_material_resolve_test PROPERTIES C_STANDARD 11)
+# mod_material_resolve_tsan is the epoch case alone, built -fsanitize=thread:
+# the two threads that move the draw-time inputs (a second).
+set(MOD_MATERIAL_RESOLVE_TARGETS mod_material_resolve_test)
+if(NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    list(APPEND MOD_MATERIAL_RESOLVE_TARGETS mod_material_resolve_test_tsan)
+endif()
+foreach(_target ${MOD_MATERIAL_RESOLVE_TARGETS})
+    add_executable(${_target}
+        mod_material_resolve_test.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_material_resolve.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_vec.c
+        ${CMAKE_SOURCE_DIR}/core/diag/log.c)
+    target_include_directories(${_target} PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt
+        ${CMAKE_SOURCE_DIR}/core/mods)
+    target_compile_definitions(${_target} PRIVATE OPENPETE_ENGINE_BUILD)
+    target_link_libraries(${_target} PRIVATE Threads::Threads)
+    set_target_properties(${_target} PROPERTIES C_STANDARD 11)
+endforeach()
 add_test(NAME mod_material_resolve_test COMMAND mod_material_resolve_test)
 set_tests_properties(mod_material_resolve_test PROPERTIES LABELS "mods")
+if(TARGET mod_material_resolve_test_tsan)
+    target_compile_options(mod_material_resolve_test_tsan PRIVATE -fsanitize=thread -g -O1)
+    target_link_options(mod_material_resolve_test_tsan PRIVATE -fsanitize=thread)
+    set_target_properties(mod_material_resolve_test_tsan PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+    add_test(NAME mod_material_resolve_tsan
+             COMMAND setarch ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:mod_material_resolve_test_tsan> epoch)
+    set_tests_properties(mod_material_resolve_tsan PROPERTIES LABELS "mods;tsan"
+        ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1 exitcode=66")
+endif()
 
 # mod_copies_test - which of several copies of one mod loads
 # (core/mods/mod_copies.c): the version order and the choice.
@@ -3215,7 +3232,7 @@ endif()
 # These compile sources that carry role asserts and binds, whose definitions
 # live in the role runtime.
 foreach(t boot_memfill_test line_quad_test mod_arena_test mod_chain_test mod_material_link_test
-          mod_material_resolve_test mod_vec_test psx_span_test rhi_compile_stress
+          mod_material_resolve_test mod_material_resolve_test_tsan mod_vec_test psx_span_test rhi_compile_stress
           rhi_compile_stress_tsan sfx_smpl_walk_test text_moby_id_test
           write_census_test)
     if(TARGET ${t})

@@ -36,6 +36,10 @@
  * no link verdict, so it is unlinkable and draws alone as before
  * composition.
  *
+ * With the argument "epoch" the epoch case runs alone, with more rounds: the
+ * sim thread's changes of the pending module against the display owner's view
+ * installs, for the build under the thread sanitizer.
+ *
  * Exit 0 when every check holds, 1 otherwise. */
 #include "mod_material_resolve.h"
 #include "openpete_native_render.h"
@@ -2435,7 +2439,63 @@ static void case_params_whole(void) {
     CHECK(mixed == 0, "%d of %d scenes hold parts of two blocks", mixed, filled);
 }
 
-int main(void) {
+static pthread_rwlock_t s_reg = PTHREAD_RWLOCK_INITIALIZER;   /* the registry lock of mod_shader.c */
+static int s_epoch_pending;   /* the pending flag last set, under s_reg */
+static atomic_int s_epoch_stop;
+
+/** @brief Turn the pending module on and off under the registry's write side until told to stop: the tick boundary on the sim thread. */
+static void* epoch_sim(void* unused) {
+    (void)unused;
+    while (!atomic_load(&s_epoch_stop)) {
+        pthread_rwlock_wrlock(&s_reg);
+        s_epoch_pending = !s_epoch_pending;
+        mod_mat_chain_pending_set(s_epoch_pending);
+        pthread_rwlock_unlock(&s_reg);
+    }
+    return NULL;
+}
+
+/** @brief Views installed with no lock while another thread moves the pending module: each compose resolves by the flag as it stands.
+ *
+ * @param rounds Composes to run. */
+static void case_dt_epoch_threads(int rounds) {
+    begin("Draw-time epoch: view installs against a moving pending module");
+    static openpete_mods_material_view_t v;
+    const int sh[1] = {10};
+    const int ma = regf(mod("fx-a", 0, 13), sel_ch(OP_CHAN_FLAME), 10, 1, 0, NULL);
+    const int mb = regf(mod("fx-b", 1, 13), sel_ch(OP_CHAN_FLAME), 11, 1, 0, NULL);
+    set_publish(&s_set_a, 1, 1, sh);
+    openpete_mods_material_view_capture(&v);
+    s_epoch_pending = 0;
+    atomic_store(&s_epoch_stop, 0);
+    pthread_t t;
+    if (pthread_create(&t, NULL, epoch_sim, NULL) != 0) { CHECK(0, "no thread"); return; }
+    int stale = 0, seen[2] = {0, 0};
+    for (int k = 0; k < rounds || ((!seen[0] || !seen[1]) && k < 100 * rounds); k++) {
+        openpete_mods_material_view_set(&v);
+        pthread_rwlock_rdlock(&s_reg);
+        mod_mat_chain_res_t r;
+        int m = -1;
+        (void)dt_of(chan_tag(OP_CHAN_FLAME, 1), SCENE, &r, &m);
+        stale += m != (s_epoch_pending ? ma : mb);
+        seen[s_epoch_pending]++;
+        pthread_rwlock_unlock(&s_reg);
+        openpete_mods_material_view_set(NULL);
+    }
+    atomic_store(&s_epoch_stop, 1);
+    pthread_join(t, NULL);
+    mod_mat_chain_pending_set(0);
+    openpete_mods_material_chain_set_publish(NULL);
+    CHECK(seen[0] && seen[1], "one state of the flag was never composed (%d, %d)", seen[0], seen[1]);
+    CHECK(stale == 0, "%d composes resolved by the flag's other state", stale);
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && strcmp(argv[1], "epoch") == 0) {
+        case_dt_epoch_threads(20000);
+        printf("%s: %d checks\n", s_fail ? "FAIL" : "PASS", s_checks);
+        return s_fail;
+    }
     case_f1();
     case_f1a_level();
     case_f1a_decal();
@@ -2505,6 +2565,7 @@ int main(void) {
     case_row_order();
     case_row_age();
     case_params_whole();
+    case_dt_epoch_threads(2000);
     case_class_any_channel();
     CHECK(s_split == 1, "tag split armed while materials are live");
     printf("%s: %d checks\n", s_fail ? "FAIL" : "PASS", s_checks);
