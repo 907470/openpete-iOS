@@ -283,3 +283,8 @@ sunrise_spring@bilinear | pos=(45559, 29220, 16378) yaw=1474 pitch=379 | | --tex
 # The ground drawn by the CPU walk, which filters each tile inside its own edges, past a portal whose inner rim is
 # terrain.
 sunrise_spring@bilinear-walk | pos=(25844, 47069, 20665) yaw=729 pitch=123 | | --texture-filter bilinear --terrain-cache 0
+# Affine texture mapping (--texture-mapping affine), the retained terrain cache
+# forced on: a roof below the camera, its sector's nearest vertex between
+# view-Z 16 and 80, where the game splits a triangle into 16. A sector baked
+# without those splits left the triangle out, and the room showed through.
+sunny_villa@affine-near | pos=(50688, 50176, 25808) yaw=0 pitch=1020 | | --texture-mapping affine OPENPETE_TERRAIN_CACHE_FORCE=1
