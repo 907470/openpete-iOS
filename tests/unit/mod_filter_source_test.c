@@ -401,6 +401,10 @@ static const case_t k_cases[] = {
     { &N4, "\xEF\xBB\xBF" "// g\xC3\xBCltig\r\n" NF "\r\n{ w[0] = 1.0; }\r\n", 0, NULL },
 };
 
+/* The numbers that the texts under check read. */
+static const openpete_mod_filter_param_t* s_param;
+static int s_params;
+
 /** @brief Check a text as its manifest row declares it.
  * @param row The row.
  * @param text The text's bytes.
@@ -408,7 +412,7 @@ static const case_t k_cases[] = {
  * @param o Receives the result; the caller frees o->text.
  * @return As openpete_mod_filter_source_check. */
 static int check(const row_t* row, const char* text, size_t len, openpete_mod_filter_source_t* o) {
-    return openpete_mod_filter_source_check(text, len, row->footprint, row->picks, row->sees, o);
+    return openpete_mod_filter_source_check(text, len, row->footprint, row->picks, row->sees, s_param, s_params, o);
 }
 
 /** @brief Check a text and compare the refusal.
@@ -435,6 +439,46 @@ static void test_cases(void) {
         snprintf(what, sizeof what, "text %zu", i);
         want(what, k_cases[i].row, k_cases[i].text, k_cases[i].line, k_cases[i].why);
     }
+}
+
+/* Texts that read the numbers softness, a float, and steps, an int. */
+static const case_t k_numbers[] = {
+    /* the manual's */
+    { &N4, N("    vec2 g = mix(step(0.5, f), f, softness);\n    at[0] = ivec2(0, 0);  w[0] = (1.0 - g.x) * (1.0 - g.y);\n    at[1] = ivec2(1, 0);  w[1] = g.x * (1.0 - g.y);\n"
+             "    at[2] = ivec2(0, 1);  w[2] = (1.0 - g.x) * g.y;\n    at[3] = ivec2(1, 1);  w[3] = g.x * g.y;"), 0, NULL },
+    { &N4, N("w[0] = softness;\nw[1] = float(steps);"), 0, NULL },
+    { &N4, "float f2(float x) { return x * softness; }\n" N("const float k = softness * 2.0;\nw[0] = f2(k);"), 0, NULL },
+    { &N4, N("float softness = 1.0;\nw[0] = softness;"), 0, NULL },
+    { &N4, "float f2(float softness) { return softness; }\n" N("w[0] = f2(1.0);"), 0, NULL },
+    { &N4, N("for (int i = 0; i < steps; i++) w[0] += 1.0;"), 0, COUNTED },
+    { &N4, N("w[0] = 1.0;\nsoftness = 2.0;"), 4, "the global variable softness is written: a filter keeps nothing between two calls" },
+    { &N4, "\nfloat softness;\n" N("w[0] = 1.0;"), 2, "the file declares \"softness\" itself, which params in mod.toml gives it" },
+    { &N4, "\n#if softness > 0\n#endif\n" N("w[0] = 1.0;"), 2, "softness has no value yet where the lines with # are read" },
+    { &N4, "#define softness 0.5\n" N("w[0] = softness;"), 1, "softness has no value yet where the lines with # are read" },
+    { &N4, "\nconst float k = softness;\n" N("w[0] = k;"), 2, "softness is not known when the shader is compiled, and a constant has to stand here" },
+    { &N4, N("float a[steps];\na[0] = 1.0;\nw[0] = a[0];"), 3, "steps is not known when the shader is compiled, and a constant has to stand here" },
+    { &N4, N("w[0] = op_num_f_(1);"), 3, "the names that begin like op_at, OP_PICKS and OpTexel are the engine's, and it has no \"op_num_f_\" for a filter" },
+};
+static const openpete_mod_filter_param_t k_two[2] = { { .name = "softness", .type = 'd', .max = 1.0 }, { .name = "steps", .type = 'i', .max = 8.0 } };
+
+/** @brief A filter reads its numbers by name, GLSL's own rules hold for them, and one that nothing reads is told. */
+static void test_numbers(void) {
+    openpete_mod_filter_source_t o;
+    s_param = k_two;
+    s_params = 2;
+    for (size_t i = 0; i < sizeof k_numbers / sizeof *k_numbers; i++) {
+        char what[32];
+        snprintf(what, sizeof what, "numbers %zu", i);
+        want(what, k_numbers[i].row, k_numbers[i].text, k_numbers[i].line, k_numbers[i].why);
+    }
+    const char* const one = N("w[0] = softness;");
+    if (check(&N4, one, strlen(one), &o) != 0 || o.notes.idle != 2) { printf("FAIL steps is read by nothing, and %d is told\n", o.notes.idle); s_fail++; }
+    free(o.text);
+    const openpete_mod_filter_param_t word = { .name = "mix", .type = 'd', .max = 1.0 };
+    s_param = &word;
+    s_params = 1;
+    want("numbers mix", &N4, N("w[0] = 1.0;"), 0, "params: \"mix\" is a word of GLSL's or the engine's: take another name");
+    s_params = 0;
 }
 
 /* The manual's printed filters and those that authors wrote from it. */
@@ -1053,6 +1097,7 @@ static void test_damaged(void) {
 int main(int argc, char** argv) {
     if (argc != 3) { printf("usage: mod_filter_source_test <staged sdk> <data/mod-filter>\n"); return 2; }
     test_cases();
+    test_numbers();
     test_files(argv[2]);
     test_prefix(argv[2]);
     test_every_phase();

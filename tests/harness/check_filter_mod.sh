@@ -8,10 +8,16 @@
 #   own     the engine's bilinear
 #   mod     mods/filter-example
 #   moved   the same mod with one of its four texels taken from the place beside
+#   number  the same text with an int, a float and a bool of the mod's settings
+#           in it: it is the engine's bilinear for the values in config.toml, and
+#           neither for the defaults nor for zeros. The mobys have a second
+#           filter of the same file with the defaults
+#   literal two files in its place, with those values written in
 #   <stage> the example's text everywhere but in that stage, which gets the
 #           moved one (OPENPETE_FILTER_STAGE_PLANT); `material` is every stage
 #           that a mod's material brings
-# Pass: mod = own to the byte, in every row.
+# Pass: mod = own and number = literal to the byte, in every row. literal differs
+# from own where the second filter is seen, which it has to be in one row at least.
 # Engagement: moved, and each stage's leg, differ from own. A stage without such
 # a pixel was not looked at, and the row is VACUOUS.
 #
@@ -111,19 +117,49 @@ EOF
 cmp -s "$MODS/filter-moved/shaders/smooth.glsl" "$MODS/filter-example/shaders/smooth.glsl" &&
     { echo "[filter-mod] FAIL: the moved text is the example's"; exit 1; }
 
+# The example's text with numbers. At the defaults a texel is taken from the
+# place beside, a weight is halved and another one left out.
+cp -r "$MODS/filter-example" "$MODS/filter-number"
+sed -i 's/^id .*/id = "filter-number"/; s/^name    = .*/name = "filter-number"/; s/^label = .*/label = "filter-num"/' "$MODS/filter-number/mod.toml"
+sed 's/at\[1\] = ivec2(1, 0)/at[1] = ivec2(beside, 0)/; s/w\[3\] = f\.x \* f\.y/w[3] = f.x * f.y * whole/; s/w\[2\] = (1\.0 - f\.x) \* f\.y/w[2] = third ? (1.0 - f.x) * f.y : 0.0/' \
+    "$MODS/filter-example/shaders/smooth.glsl" > "$MODS/filter-number/shaders/smooth.glsl"
+[ "$(grep -cE 'beside|whole|third' "$MODS/filter-number/shaders/smooth.glsl")" = 3 ] || { echo "[filter-mod] FAIL: the example's text has another form"; exit 1; }
+python3 - "$MODS/filter-number/mod.toml" <<'PY' || { echo "[filter-mod] FAIL: the example's manifest has another form"; exit 1; }
+import re
+import sys
+path = sys.argv[1]
+text = open(path).read()
+block = re.search(r'^\[\[filter\]\]\n(?:(?!\[).*\n)*', text, re.M)[0].rstrip("\n") + "\n"
+name = re.search(r'^name\s*=\s*"(\w+)"', block, re.M)[1]
+def rows(group):
+    return "".join('[[config]]\nkey = "%s.%s"\ntype = "%s"\n%s\n\n' % (group, *r) for r in (
+        ("beside", "int", "default = 0\nmin = 0\nmax = 1"), ("whole", "float", "default = 0.5\nmin = 0.0\nmax = 1.0"), ("third", "bool", "default = false")))
+def reads(group):
+    return "params = { " + ", ".join('%s = "%s.%s"' % (n, group, n) for n in ("whole", "beside", "third")) + " }\n\n"
+other = re.sub(r'^name\s*=.*$', 'name = "other"', block, flags=re.M)
+text = text.replace(block, rows("a") + rows("b") + block + reads("a") + other + reads("b"), 1).rstrip("\n") + '\nmoby = "other"\n'
+assert name != "other" and re.search(r"^\[texture_filter\.channels\][^\[]*\Z", text, re.M)
+open(path, "w").write(text)
+PY
+printf '[a]\nbeside = 1\nwhole = 1.0\nthird = true\n' > "$MODS/filter-number/config.toml"
+cp -r "$MODS/filter-both" "$MODS/filter-literal"
+sed -i 's/^label = .*/label = "literal"/; s/"filter-both"/"filter-literal"/; s/^tracer = "moved"/moby = "moved"/' "$MODS/filter-literal/mod.toml"
+sed 's/ivec2(beside, 0)/ivec2(0, 0)/; s/ \* whole/ * 0.5/; s/third ? (1\.0 - f\.x) \* f\.y : 0\.0/0.0/' "$MODS/filter-number/shaders/smooth.glsl" > "$MODS/filter-literal/shaders/moved.glsl"
+! grep -E 'beside|whole|third' "$MODS/filter-literal/shaders/moved.glsl" && grep -q '^moby = "moved"' "$MODS/filter-literal/mod.toml" || { echo "[filter-mod] FAIL: a number is left in the text without numbers"; exit 1; }
+
 # What a run is claimed at (scripts/lib/mem_claim.sh), above its class: the
 # driver compiles inside the game, and the software device keeps what it built
 # for each filter.
 MIB=1500 MIB_GROUND=5100 MIB_MATERIAL=8700      # the others on the retained ground
 
-fail=0 rows=0 vacuous=0
+fail=0 rows=0 vacuous=0 second=0
 
 # leg <row> <tag> <filter> <mods> <VBL> <env> <args>: the picture at $WORK/<row>.<tag>-vk.png, the log beside it.
 leg() {
     local row="$1" tag="$2" filter="$3" mods="$4" vbl="$5" env="$6" args="$7"
     local -a argv=()
     eval "argv=($args)"
-    { echo filter-example; echo filter-moved; echo filter-both; [ -z "$mods" ] || tr ' ' '\n' <<< "$mods"; } > "$MODS/enabled.txt"
+    { echo filter-example; echo filter-moved; echo filter-both; echo filter-number; echo filter-literal; [ -z "$mods" ] || tr ' ' '\n' <<< "$mods"; } > "$MODS/enabled.txt"
     # shellcheck disable=SC2206  # words of a table of this file
     local -a PG_CAPTURE_ENV=($env)
     local PG_CAPTURE_TIMEOUT=1800 mib="$MIB" rc=0
@@ -161,8 +197,12 @@ for r in "${ROWS[@]}"; do
     rows=$((rows + 1))
     leg "$name" own bilinear "$mods" "$vbl" "$env" "$args" &&
         leg "$name" mod mod:filter-example "$mods" "$vbl" "$env" "$args" &&
-        leg "$name" moved mod:filter-moved "$mods" "$vbl" "$env" "$args" || { fail=1; continue; }
-    d="$(px "$name" own mod)" m="$(px "$name" own moved)"
+        leg "$name" moved mod:filter-moved "$mods" "$vbl" "$env" "$args" &&
+        leg "$name" number mod:filter-number "$mods" "$vbl" "$env" "$args" &&
+        leg "$name" literal mod:filter-literal "$mods" "$vbl" "$env" "$args" || { fail=1; continue; }
+    d="$(px "$name" own mod)" m="$(px "$name" own moved)" u="$(px "$name" literal number)"
+    second=$((second + $(px "$name" own literal)))
+    [ "$u" = 0 ] || { echo "[filter-mod]   FAIL $name: $u px between the filters with their numbers written in and those that read them"; fail=1; }
     say="" before=""
     for s in $stages; do
         plant="$s.frag.spv"
@@ -182,5 +222,6 @@ for r in "${ROWS[@]}"; do
 done
 [ "$rows" -gt 0 ] || { echo "[filter-mod] $GAME: VACUOUS: no row was run"; exit 3; }
 [ "$fail" = 0 ] || { echo "[filter-mod] $GAME: FAIL"; exit 1; }
+[ "$second" -gt 0 ] || { echo "[filter-mod] $GAME: VACUOUS: the second filter of one text was seen in no row"; exit 3; }
 [ "$vacuous" = 0 ] || { echo "[filter-mod] $GAME: VACUOUS: a stage without a pixel of its own"; exit 3; }
 echo "[filter-mod] $GAME: PASS, $rows row(s)"

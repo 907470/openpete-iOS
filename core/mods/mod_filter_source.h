@@ -18,6 +18,8 @@
 #ifndef OPENPETE_MOD_FILTER_SOURCE_H
 #define OPENPETE_MOD_FILTER_SOURCE_H
 
+#include "mod_filter_params.h"
+
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -45,14 +47,16 @@ typedef struct {
     /* The end of a function that may be reached without a return, whose value
      * then is any. */
     int bare_line;
+    /* A number of the filter's that the file never reads: its place in params, from 1. */
+    int idle;
 } openpete_mod_filter_notes_t;
 
 typedef struct {
     /* The filter for a module, malloc'd: no comment, directive or macro,
      * every name of its own with the prefix, op_filter and the names of the
      * header as they are, OP_PICKS and OP_TEXELS as numbers, every line
-     * where it stands in the file. It needs OpTexel, op_at and op_key_rgb
-     * declared ahead of it, and has to stand ahead of a material's own text,
+     * where it stands in the file. It needs OpTexel, op_at and op_key_rgb,
+     * and with numbers op_num_f_, op_num_i_ and op_num_b_, declared ahead of it, and has to stand ahead of a material's own text,
      * whose macros would otherwise reach into it. NULL when refused. */
     char* text;
     /* A GLSL expression, a constant string: whether this call of op_filter used
@@ -74,9 +78,12 @@ typedef struct {
  * @param footprint OPENPETE_MOD_FILTER_2X2, _4X4 or _5X5.
  * @param picks 1 to OPENPETE_MOD_FILTER_PICKS_MAX.
  * @param sees OPENPETE_MOD_FILTER_NOTHING or _TEXELS.
+ * @param param The numbers it reads by name, or NULL.
+ * @param params Their count.
  * @param out Receives the text or the refusal; free out->text.
  * @return 0, or -1 when the text is refused. */
 int openpete_mod_filter_source_check(const char* src, size_t len, int footprint, int picks, int sees,
+                                     const openpete_mod_filter_param_t* param, int params,
                                      openpete_mod_filter_source_t* out);
 
 /** @brief Return the declarations a filter's text is compiled against, with bodies that say nothing about the engine's; it has no line break.

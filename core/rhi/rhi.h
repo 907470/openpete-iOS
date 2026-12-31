@@ -2859,6 +2859,23 @@ rhi_pipeline *rhi_create_pipeline_spv(rhi_device *dev,
  * subsystem with uniforms of its own has to put them somewhere a mod
  * never looks. That is what this is for. */
 typedef struct rhi_ubo rhi_ubo;
+/* The most numbers a mod's texture filter reads, 32 bits each: its block
+ * stands at binding 1 of set 0, beside the image. */
+enum { RHI_FILTER_NUMBERS = 8, RHI_FILTER_BLOCKS = 64 };
+/* The bit of a filter's id (rhi_tex_forms.own) that says that it reads numbers. */
+#define RHI_OWN_NUMBERS 1ull
+/* Copies the numbers of the filter with an id, each the 32 bits of a float, an
+ * int or a bool; returns whether it has any. Called while a frame is recorded. */
+typedef int (*rhi_filter_numbers_fn)(uint64_t own, uint32_t word[RHI_FILTER_NUMBERS]);
+/** @brief Tell the device where the numbers of the mods' texture filters are; display owner only.
+ *
+ * It asks once in a frame for each filter that a pipeline of the frame was
+ * made with, at the first bind, so one picture has one value of each, and each
+ * pipeline that of its own filter, also while those of two mods draw side by
+ * side.
+ * @param dev Device; NULL is ignored.
+ * @param of Returns them. */
+void rhi_filter_numbers(rhi_device *dev, rhi_filter_numbers_fn of);
 /** @brief Create a uniform block set: `blocks` blocks per frame slot and generation, with its two descriptor sets.
  *
  * @param dev Device.

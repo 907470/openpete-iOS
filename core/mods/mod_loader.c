@@ -2690,7 +2690,60 @@ int openpete_mods_cfg_row(int mod_index, int row,
         out->sval = sbuf;
         break;
     }
+    double live = 0.0;
+    out->live = openpete_mod_filter_numbers_get(m->id, r->key, &live);
+    if (out->live && r->type == 'd') out->fval = live;
+    else if (out->live) out->ival = (int64_t)live;
     return 1;
+}
+
+int openpete_mods_cfg_live(int mod_index, const char* key, double value, int save) {
+    if (mod_index < 0 || mod_index >= mod_count() || !key) return 0;
+    const char* const id = mod_at(mod_index)->id;
+    const int read = openpete_mod_filter_numbers_set(id, key, value);
+    if (save) openpete_mod_filter_numbers_let_go(id, key);   /* also where the mod is just being loaded: its new filters take the value over */
+    return read > 0;
+}
+
+void openpete_mods_cfg_live_end(void) { openpete_mod_filter_numbers_let_go_all(); }
+
+/** @brief Write the settings of a mod's texture filters that were let go in the menu into its config.toml.
+ *
+ * The filter has the values already, so the file they make is one the watch
+ * for changed files knows, unless it had not seen the one that is replaced:
+ * then an edit by hand is in there too, which the watch has to find. A mod
+ * without running C code reads the file again, since no reload does that for it;
+ * one with it goes on with the settings it was loaded with.
+ * @param mod The mod.
+ * @param all Also what is still held, as at the end of the game. */
+static void numbers_save_mod(struct openpete_mod* mod, int all) {
+    openpete_mod_edits_t edits = { 0 };
+    char was[65];
+    for (int r = 0; r < mod_cfg_count(mod); r++) {
+        const mod_cfg_row_t* const row = mod_cfg_at(mod, r);
+        double v = 0.0;
+        if (!openpete_mod_filter_numbers_take(mod->id, row->key, all, &v)) continue;
+        const openpete_mods_cfg_edit_t e = { row->key, row->type, (int64_t)v, v, "" };
+        (void)openpete_mod_edits_set(&edits, &e);
+    }
+    if (edits.n) {
+        (void)config_compute_key(mod->dir, was);
+        const int rc = openpete_mods_config_write(mod->dir, mod->log_tag, edits.n, edits.rows);
+        if (rc != 0) openpete_osd_notify("host", "mods.config", 0, "%s: SAVE FAILED", mod->id);
+        for (int i = 0; rc != 0 && i < edits.n; i++) openpete_mod_filter_numbers_unsaved(mod->id, edits.rows[i].key);
+        if (rc == 0 && strcmp(was, mod->cfg_key) == 0) (void)config_compute_key(mod->dir, mod->cfg_key);
+        if (rc == 0 && !(mod->dl && mod->entered)) mod->cfg_reload_pending = 1;
+        if (rc == 0) openpete_bugrec_taint(BUGREC_TAINT_MOD_CONFIG);
+    }
+    openpete_mod_edits_clear(&edits);
+}
+
+/** @brief Save what was let go since the last boundary; ahead of every reload, which reads the file.
+ *
+ * @param all As numbers_save_mod has it. */
+static void numbers_save(int all) {
+    if (!openpete_mod_filter_numbers_any_let_go() && !all) return;
+    for (int i = 0; i < mod_count(); i++) numbers_save_mod(mod_at(i), all);
 }
 
 int openpete_mods_cfg_apply(int mod_index, int n,
@@ -2926,28 +2979,46 @@ static int toggle_sched_row(const char* tok) {
  * "tick:id:key=int[,...]" commits an integer config edit through the
  * same path the Mods panel's Apply uses - config.toml rewritten, reload
  * queued, entry re-run at the next tick boundary - so a headless run can
- * exercise re-entry deterministically. */
+ * exercise re-entry deterministically. "key=number:l" is a step of a drag of
+ * a setting that a texture filter reads, "key=number:s" its end, which saves
+ * it; led by "p<n>" in place of the tick it falls on the n-th repaint of a
+ * paused run. */
 typedef struct {
-    unsigned tick;
+    unsigned tick;     /* or, of CFG_PAUSED, the count of paused repaints */
     char     id[MOD_ID_MAX];
     char     key[64];
     int64_t  val;
-    int      as_tab;   /* the Mods tab's Apply: every row is sent, and the files are made in the background */
+    double   number;   /* the value of a drag */
+    char     drag;     /* 'l' a step, 's' the end, else 0 */
+    int      when;     /* CFG_* */
 } cfg_apply_sched_t;
+enum {
+    CFG_TICK,     /* at the start of its tick */
+    CFG_TAB,      /* late in it, as the Mods tab's Apply: every row is sent, and the files are made in the background */
+    CFG_PAUSED,   /* at a repaint of a paused run */
+};
 #define CFG_SCHED_INIT 8
 static mod_fvec s_cfg_sched;   /* cfg_apply_sched_t, parsed once at boot */
 
-/** @brief Store one tick:id:key=int[:p] token of OPENPETE_MODS_CFG_APPLY.
+/** @brief Store one tick:id:key=int[:p] or [p]tick:id:key=number:l|s token of OPENPETE_MODS_CFG_APPLY.
  * @param tok The token.
  * @return 1 when it was stored. */
 static int cfg_sched_row(const char* tok) {
-    cfg_apply_sched_t t;
-    long long v;
-    int end = 0;
-    if (sscanf(tok, "%u:%63[^:]:%63[^=]=%lld%n", &t.tick, t.id, t.key, &v, &end) != 4) return 0;
-    if (tok[end] && strcmp(tok + end, ":p") != 0) return 0;
-    t.val = (int64_t)v;
-    t.as_tab = tok[end] != 0;
+    cfg_apply_sched_t t = { 0 };
+    int at = 0;
+    char* end = NULL;
+    const int paused = *tok == 'p';
+    tok += paused;
+    if (sscanf(tok, "%u:%63[^:]:%63[^=]=%n", &t.tick, t.id, t.key, &at) != 3 || !at) return 0;
+    t.number = strtod(tok + at, &end);
+    if (end != tok + at && (strcmp(end, ":l") == 0 || strcmp(end, ":s") == 0)) {
+        t.drag = end[1];
+        t.when = paused ? CFG_PAUSED : CFG_TICK;
+    } else {
+        t.val = (int64_t)strtoll(tok + at, &end, 10);
+        if (paused || end == tok + at || (*end && strcmp(end, ":p") != 0)) return 0;
+        t.when = *end ? CFG_TAB : CFG_TICK;
+    }
     if (!s_cfg_sched.elem_size)
         mod_fvec_init(&s_cfg_sched, sizeof(cfg_apply_sched_t), CFG_SCHED_INIT, "cfg_sched", CFG_SCHED_INIT);
     cfg_apply_sched_t* slot = (cfg_apply_sched_t*)mod_fvec_push(&s_cfg_sched);
@@ -2972,22 +3043,28 @@ static void cfg_apply_as_tab(int idx, const openpete_mods_cfg_edit_t* e) {
     openpete_mod_edits_clear(&all);
 }
 
-/** @brief Commit every scheduled integer config edit due at a tick.
+/** @brief Commit every scheduled integer config edit due at a tick, and make every step of a scheduled drag.
  *
  * Each due entry names a mod by id and goes through openpete_mods_cfg_apply
  * as a one-edit integer set, the path the Mods panel's Apply takes; an
  * unknown id is logged and skipped.
- * @param canonical_tick The tick now starting.
- * @param as_tab Commit those of the Mods tab's form, or the others. */
-static void cfg_apply_schedule_run(unsigned canonical_tick, int as_tab) {
+ * @param canonical_tick The tick now starting, or the count of paused repaints.
+ * @param when Which of them: CFG_*. */
+static void cfg_apply_schedule_run(unsigned canonical_tick, int when) {
     for (size_t i = 0; i < mod_fvec_count(&s_cfg_sched); i++) {
         cfg_apply_sched_t* t = (cfg_apply_sched_t*)mod_fvec_at(&s_cfg_sched, i);
-        if (t->tick != canonical_tick || t->as_tab != as_tab) continue;
+        if (t->tick != canonical_tick || t->when != when) continue;
         int idx = -1;
         for (int m = 0; m < mod_count(); m++)
             if (strcmp(mod_at(m)->id, t->id) == 0) { idx = m; break; }
         if (idx < 0) {
             OPL_ERROR_F("mods", "config-apply schedule: no mod \"%s\"", t->id);
+            continue;
+        }
+        if (t->drag) {
+            const int read = openpete_mods_cfg_live(idx, t->key, t->number, t->drag == 's');
+            OPL_INFO_F("mods", "config-apply schedule: %s %s=%g %s at %s %u%s", t->id, t->key, t->number,
+                       t->drag == 's' ? "let go" : "dragged", when == CFG_PAUSED ? "paused repaint" : "tick", canonical_tick, read ? "" : ", which no texture filter reads");
             continue;
         }
         openpete_mods_cfg_edit_t e;
@@ -2996,11 +3073,13 @@ static void cfg_apply_schedule_run(unsigned canonical_tick, int as_tab) {
         OPL_INFO_F("mods", "config-apply schedule: %s %s=%lld at tick %u",
                    t->id, t->key, (long long)t->val, canonical_tick);
         struct openpete_mod* mod = mod_at(idx);
-        if (t->as_tab) cfg_apply_as_tab(idx, &e);
+        if (when == CFG_TAB) cfg_apply_as_tab(idx, &e);
         else if (mod->entered && mod->prep_declared) change_apply(mod, 1, &e, 1);
         else (void)openpete_mods_cfg_apply(idx, 1, &e);
     }
 }
+
+static double filter_value(void* ud, const openpete_mod_filter_param_t* p);
 
 /** @brief Serve the Apply-committed config changes at a tick boundary.
  *
@@ -3018,6 +3097,7 @@ static void cfg_reload_drain(void) {
             mod->cfg_reload_pending = 0;
             const int pt_was = openpete_present_thread_borrow();   /* as mod_hot_reload's swap */
             openpete_mods_config_load(mod, mod->dir, mod->log_tag);
+            openpete_mods_filters_numbers(&mod->filters, filter_value, mod);
             openpete_present_thread_return(pt_was);
         } else if (!reload_must_defer(mod)) {
             mod->cfg_reload_pending = 0;
@@ -3580,11 +3660,14 @@ void openpete_mods_filters_boundary(void) {
     openpete_mods_filters_sync(&loader);
 }
 
-void openpete_mods_toggle_drain_paused(CPUState* cpu) {
+void openpete_mods_toggle_drain_paused(CPUState* cpu) OP_REQUIRES(sim) {
+    static unsigned s_repaints OP_GUARDED_BY(sim);
+    numbers_save(0);
     prep_pump();
     toggle_queue_drain(cpu, s_current_tick);
     files_publish();
     openpete_mods_filters_boundary();
+    cfg_apply_schedule_run(++s_repaints, CFG_PAUSED);   /* the menu is drawn after this, so its slider moves between two drains */
 }
 
 void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {
@@ -3598,7 +3681,8 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {
         if (t->tick == canonical_tick)
             (void)request_ask(t->id, t->act, t->on, t->sync);
     }
-    cfg_apply_schedule_run(canonical_tick, 0);
+    cfg_apply_schedule_run(canonical_tick, CFG_TICK);
+    numbers_save(0);
     hot_reload_poll();
     prep_pump();
 
@@ -3613,7 +3697,7 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {
     cfg_reload_drain();
     toggle_queue_drain(cpu, canonical_tick);
     cfg_reload_drain();   /* a toggle whose files are there by now swaps on its own tick */
-    cfg_apply_schedule_run(canonical_tick, 1);   /* a click comes between two boundaries */
+    cfg_apply_schedule_run(canonical_tick, CFG_TAB);   /* a click comes between two boundaries */
     files_publish();
     /* A registration, toggle or hot reload above can change the member
      * set of the combined material modules; unchanged, this returns at once. */
@@ -6669,6 +6753,14 @@ static void mod_register_materials(struct openpete_mod* mod) {
     }
 }
 
+/** @brief Return the value that a mod's config.toml has for a number of its texture filter (an openpete_mod_filter_value_fn), the row's default without one. */
+static double filter_value(void* ud, const openpete_mod_filter_param_t* p) {
+    openpete_mod_t* const mod = (openpete_mod_t*)ud;
+    if (p->type == 'b') return openpete_mods_config_bool(mod, p->key, p->def != 0.0);
+    if (p->type == 'i') return (double)openpete_mods_config_int(mod, p->key, (int64_t)p->def);
+    return openpete_mods_config_float(mod, p->key, p->def);
+}
+
 /** @brief Arm the rows of a mod's manifest that need no C: its materials and its texture filters.
  *
  * Every way in passes here once a load: boot, first enable and reload, of a
@@ -6677,7 +6769,7 @@ static void mod_register_rows(struct openpete_mod* mod) {
     mod_register_materials(mod);
     openpete_mod_files_t at;
     openpete_mods_files_of(mod, &at);
-    openpete_mods_filters_arm(&mod->filters, mod->id, &at);
+    openpete_mods_filters_arm(&mod->filters, mod->id, &at, filter_value, mod);
 }
 
 /** @brief Register the asset directories mod_select_assets found as overlay roots.
@@ -6901,6 +6993,10 @@ static int load_mod(struct openpete_mod* mod, const char* sdk_dir,
     if (found == 0) {
         /* A manifest and its files are a whole mod. */
         if (mod_check_prepare(mod->id, NULL, mod->prep_declared) != 0) return -1;
+        if (mod_cfg_count(mod) > 0) {   /* its texture filters read settings */
+            openpete_mods_config_load(mod, mod->dir, mod->log_tag);
+            (void)config_compute_key(mod->dir, mod->cfg_key);
+        }
         if (!run_entry) {
             OPL_INFO_F("mods", "loaded %s v%s (declarative; disabled)",
                        mod->id, mod->version);
@@ -8840,6 +8936,7 @@ static void prep_settings_now(struct openpete_mod* mod) {
     if (config_compute_key(mod->dir, key) == 0 && strcmp(key, mod->cfg_key) == 0) return;
     const int pt_was = openpete_present_thread_borrow();   /* the Mods tab reads them */
     openpete_mods_config_load(mod, mod->dir, mod->log_tag);
+    openpete_mods_filters_numbers(&mod->filters, filter_value, mod);
     snprintf(mod->cfg_key, sizeof mod->cfg_key, "%s", key);
     openpete_present_thread_return(pt_was);
 }
@@ -9609,6 +9706,7 @@ static void prep_tasks_end(void) {
         openpete_prep_found_free(&f);
     }
     prep_watch();   /* nothing is left to watch for */
+    numbers_save(1);
     for (size_t q = 0; q < toggle_take_requests(); q++) {
         toggle_req_t* req = (toggle_req_t*)mod_fvec_at(&s_toggle_q, q);
         if (req->act == REQ_APPLY) OPL_WARN_F("mods", "%s: %d setting(s) not saved: %s", req->id, req->edits.n, k_ends);
@@ -9915,7 +10013,7 @@ int openpete_mods_init(const openpete_options_t* opts) {
                    "the O-menu", loaded - enabled,
                    loaded - enabled == 1 ? "" : "s");
     schedule_parse("OPENPETE_MODS_TOGGLE", "tick:id:0|1|p|r|c", "toggle", toggle_sched_row);
-    schedule_parse("OPENPETE_MODS_CFG_APPLY", "tick:id:key=int[:p]", "config-apply", cfg_sched_row);
+    schedule_parse("OPENPETE_MODS_CFG_APPLY", "[p]tick:id:key=value[:p|l|s]", "config-apply", cfg_sched_row);
     prep_queue_late(opts && opts->headless);
 
     /* The working lists die with the boot; the live table owns the rows

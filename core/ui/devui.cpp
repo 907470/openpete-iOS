@@ -2003,7 +2003,9 @@ static void mod_row_tooltip(const openpete_mods_menu_info_t *mi)
  * buffer here (per mod id) and commit through openpete_mods_cfg_apply,
  * which writes config.toml and queues a reload so the mod's entry
  * re-reads the values. Nothing applies until the user hits Apply - a
- * half-dragged slider never half-configures a mod. */
+ * half-dragged slider never half-configures a mod. A row that a texture
+ * filter of the mod reads is the exception: it acts while it is dragged and
+ * is saved when it is let go (openpete_mods_cfg_live). */
 
 struct mod_cfg_edit_value {
     int64_t i;
@@ -2016,6 +2018,7 @@ struct mod_cfg_edit_state {
     /* One entry per [[config]] row. */
     std::vector<mod_cfg_edit_value> v;     /* what the widgets show */
     std::vector<mod_cfg_edit_value> base;  /* what the mod has, or gets once its files are there */
+    std::vector<bool> held;                /* a live row that is not saved yet */
 };
 
 /* Deque, not vector: a slot pointer handed to the draw below must stay
@@ -2126,13 +2129,35 @@ static void cfg_widget(const openpete_mods_cfg_row_t &row, mod_cfg_edit_value &v
     }
 }
 
-/** @brief Hand every row of a mod's edit buffer to openpete_mods_cfg_apply. */
+/** @brief Draw a row that a texture filter reads: a change is in the next picture, and is saved once nothing holds the widget any more, neither the mouse nor a key that steps it.
+ *
+ * @param mod_index The mod.
+ * @param mod_id Its id.
+ * @param row The row, whose value is the filter's.
+ * @param v The value, up to date; receives the change.
+ * @param held Whether a change is not saved yet.
+ * @return Whether one is not saved now. */
+static bool cfg_live_widget(int mod_index, const char *mod_id, const openpete_mods_cfg_row_t &row, mod_cfg_edit_value &v, bool held)
+{
+    const mod_cfg_edit_value was = v;
+    cfg_widget(row, v);
+    mod_census(mod_id, std::string("setting ") + row.key + " is live");
+    const bool moved = !cfg_same(row.type, was, v);
+    const bool holds = ImGui::IsItemActive() ||
+        (ImGui::IsItemFocused() && (ImGui::IsKeyDown(ImGuiKey_LeftArrow) || ImGui::IsKeyDown(ImGuiKey_RightArrow)));
+    if (!moved && (!held || holds)) return held;
+    (void)openpete_mods_cfg_live(mod_index, row.key, row.type == 'd' ? v.d : (double)v.i, !holds);
+    if (!holds) OPL_INFO_F("devui", "mod %s: %s let go at %g", mod_id, row.key, row.type == 'd' ? v.d : (double)v.i);
+    return holds;
+}
+
+/** @brief Hand every row of a mod's edit buffer to openpete_mods_cfg_apply, but those that act without it. */
 static void cfg_apply(int mod_index, const char *mod_id, const mod_cfg_edit_state &st)
 {
     std::vector<openpete_mods_cfg_edit_t> edits;
     for (int r = 0; r < (int)st.v.size(); r++) {
         openpete_mods_cfg_row_t row;
-        if (!openpete_mods_cfg_row(mod_index, r, &row)) continue;
+        if (!openpete_mods_cfg_row(mod_index, r, &row) || row.live) continue;
         openpete_mods_cfg_edit_t e = {};
         e.key = row.key;
         e.type = row.type;
@@ -2153,7 +2178,8 @@ static void cfg_apply(int mod_index, const char *mod_id, const mod_cfg_edit_stat
  * the value that waits for the mod's files, marked so, else the running one;
  * one that nobody edited follows when that changes. Apply hands every row to
  * openpete_mods_cfg_apply; Revert goes back to those values. Nothing reaches
- * the mod before Apply. */
+ * the mod before Apply, but for the rows a texture filter reads
+ * (cfg_live_widget). */
 // host-control: exempt: a mod's config values, applied by the mod
 static void draw_mod_config_rows(int mod_index,
                                  const openpete_mods_menu_info_t *mi)
@@ -2164,6 +2190,7 @@ static void draw_mod_config_rows(int mod_index,
     if ((int)st->v.size() != rows) {
         st->v.assign((size_t)rows, mod_cfg_edit_value{});
         st->base.assign((size_t)rows, mod_cfg_edit_value{});
+        st->held.assign((size_t)rows, false);
     }
 
     bool dirty = false;
@@ -2173,13 +2200,15 @@ static void draw_mod_config_rows(int mod_index,
         if (!openpete_mods_cfg_row(mod_index, r, &row)) continue;
         mod_cfg_edit_value now;
         const bool waits = cfg_base_of(mod_index, row, &now);
+        if (row.live) st->v[r] = now;
         cfg_follow(st, r, row.type, now);
         if (row.group[0] && strcmp(row.group, open_group) != 0) {
             ImGui::SeparatorText(row.group);
             open_group = row.group;
         }
         ImGui::PushID(row.key);
-        cfg_widget(row, st->v[r]);
+        if (row.live) st->held[r] = cfg_live_widget(mod_index, mi->id, row, st->v[r], st->held[r]);
+        else cfg_widget(row, st->v[r]);
         if (row.help[0] &&
             ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
             ImGui::SetTooltip("%s", row.help);
@@ -2189,7 +2218,7 @@ static void draw_mod_config_rows(int mod_index,
             mod_census(mi->id, std::string("setting ") + row.key + " waits for its files");
         }
         ImGui::PopID();
-        dirty |= !cfg_same(row.type, st->v[r], st->base[r]);
+        dirty |= !row.live && !cfg_same(row.type, st->v[r], st->base[r]);
     }
 
     if (dirty) {
@@ -4444,6 +4473,7 @@ void openpete_devui_present_begin(void)
                        openpete_mods_ui_always_count() > 0;
     SDL_SetAtomicInt(&s_present_frame, frame ? 1 : 0);
     if (open && !s_frame_prev_open) devui_reset_on_open();
+    if (!open && s_frame_prev_open) openpete_mods_cfg_live_end();   /* nothing draws the widget that would let go */
     s_frame_prev_open = open;
     /* The prompt's first frame starts from no key held, as the overlay's
      * open does, so the key that pressed the report types nothing. */

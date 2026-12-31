@@ -40,6 +40,22 @@
 #           it. One scene a tick (--render-fps 0), so only the tick's own commit
 #           can settle the joins; the ticks slow down first, since the movie
 #           leaves the filter's pipelines a second to build.
+#   drag    a slider of a mod's texture filter, dragged from 1 to 0 in the pause
+#           (OPENPETE_MODS_CFG_APPLY=p<n>:...), then the switch to a filter
+#           without numbers. The player's screenshot is taken at 1, at 0 and after
+#           the switch: the second differs from the first by MIN_MOVED pixels at
+#           least, and the third is the first again, since at 1 the filter with the
+#           number is the one without. Within the drag no pipeline is built and no
+#           text compiled, and config.toml has the 0 once. The filter has a loop
+#           that runs up to the number, so its line in the mark, gone before the
+#           pause, is back ahead of the first numbers that the device reads in it.
+#   dragkept  Spyro 1 and 3: the same behind the kept leg's screen, whose backdrop
+#           was drawn once and has to be drawn anew. The mark is not judged: a
+#           movie may open the screen before the filter is proven.
+#   menu    no pause: the slider itself in the Mods tab, by a scripted mouse
+#           (OPENPETE_MOUSE_INJECT). It is dragged and let go, then dragged again
+#           while a key closes the menu: each time config.toml is written once,
+#           within the game and not by its end.
 # With interpolation off the held scene is the game render's own, which stays as
 # it is until the next tick; no leg covers that.
 # Pass, per leg: while the filter is shown no face and no terrain triangle lacks
@@ -72,7 +88,8 @@
 # re-extract has to keep sectors in the cache, in place of the walked triangles,
 # and at least one build after the resume has to be compared.
 #
-# Usage: tests/harness/check_filter_pause.sh [--game SLUG] [--out DIR]
+# Usage: tests/harness/check_filter_pause.sh [--game SLUG] [--drag] [--out DIR]
+#        --drag: the legs drag, dragkept and menu alone
 # Exit: 0 pass, 1 failures, 64 skip (no xvfb-run, binary or disc).
 set -uo pipefail
 
@@ -86,11 +103,12 @@ source scripts/lib/xvfb.sh
 # (scripts/fences/rumble_guard.py enforces this.)
 export OPENPETE_VIBRATION=0
 
-OUT="" ARGS=()
-pg_only "--game: --game= --out:" "$@" || exit 2
+pg_only "--game: --game= --out: --drag" "$@" || exit 2
+OUT="" ONLY_DRAG=0 ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
+        --drag) ONLY_DRAG=1; shift ;;
         *) ARGS+=("$1"); shift ;;
     esac
 done
@@ -264,10 +282,132 @@ print(f"[filter-pause] {game} {name}: composes {', '.join(shown)}; faces {rows[0
 sys.exit(1 if why else 0)
 PY
 }
+MIN_MOVED=2000
+MENU_KEY=M   # opens the dev overlay, and closes it when it is let go
+
+# drag_mod <dir>: the example's bilinear, drawn back towards the nearest texel by a slider, and the example.
+drag_mod() {
+    mkdir -p "$1"
+    cp -r mods/filter-example "$1/filter-example"
+    rm -rf "${1:?}/filter-example/.build"
+    cp -r "$1/filter-example" "$1/filter-slider"
+    sed -i 's/^id .*/id = "filter-slider"/; s/^name    = .*/name = "filter-slider"/; s/^label = .*/label = "slider"/; s/^picks .*/&\nparams = { softness = "look.softness" }/' "$1/filter-slider/mod.toml"
+    printf '\n[[config]]\nkey = "look.softness"\ntype = "float"\ndefault = 1.0\nmin = 0.0\nmax = 1.0\n' >> "$1/filter-slider/mod.toml"
+    sed -i 's/^{$/{\n    f = mix(step(0.5, f), f, softness);\n    for (float i = 1.0; i < softness; i *= 2.0) f *= 1.0;/' "$1/filter-slider/shaders/smooth.glsl"
+    printf 'filter-example\nfilter-slider\n' > "$1/enabled.txt"
+}
+
+# drag_leg <name>: the slider under a pause.
+drag_leg() {
+    local name="$1" dir="$WORK/$GAME-$1" log="$WORK/$GAME-$1.log" at=$((VBL + 600)) root rc i steps="" eager=1   # past the level's start: a new filter is proven by then
+    local -a scene=("${PG_RUN_ARGS[@]}" --skip-to-level "$LEVEL")
+    [ "$name" = drag ] || { at="$KEPT_VBL" eager=0; scene=("${PG_RUN_ARGS[@]}" --bk2 "$KEPT_MOVIE"); }
+    rm -rf "${dir:?}"
+    drag_mod "$dir/mods"
+    for i in 1 2 3 4 5 6 7 8 9; do steps+="p$((60 + i)):filter-slider:look.softness=0.$((10 - i)):l,"; done
+    root="$(op_sandbox_run_root)" || exit 1
+    op_sandbox_xdg "$root" || exit 1
+    op_own_run env "OPENPETE_SANDBOX=$root" "OPENPETE_CARD_DIR=$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
+        OPENPETE_VIBRATION=0 OPENPETE_LOG=mods:debug "OPENPETE_PAUSE_AT_VBL=$at,900,0" "OPENPETE_EAGER=$eager" \
+        "OPENPETE_MODS_CFG_APPLY=${steps}p70:filter-slider:look.softness=0:s" \
+        "OPENPETE_LIVE_SWITCH=p40:screenshot=1,p120:screenshot=1,p160:texture_filter=mod:filter-example,p800:screenshot=1" \
+        "${OP_XVFB[@]}" timeout -k 10 1260 "$PG_BIN" \
+        --no-config --disc "$PG_DISC" --disc-cache 0 --no-card --mute 1 \
+        --vibration 0 --input-lock --background 1 --renderer vk --window 640x448 --mods-dir "$dir/mods" \
+        "${scene[@]}" --texture-filter mod:filter-slider \
+        --frame-limit $((at + 30)) --max-runtime-seconds 1200 </dev/null >"$log" 2>&1
+    rc=$?
+    find "$root" -name 'openpete-*.png' -exec cp -p -t "$dir" {} +
+    rm -rf "${root:?}"
+    python3 - "$log" "$rc" "$dir" "$MIN_MOVED" "$GAME" "$name" <<'PY' || fail=1
+import re
+import sys
+from pathlib import Path
+import numpy as np
+from PIL import Image
+log, rc, at, least, game, name = sys.argv[1:7]
+text = open(log, errors="replace").read()
+held = re.search(r"frame-step: paused at.*?(?=frame-step: resumed at)", text, re.S)
+pause = held[0] if held else ""
+first, last = pause.find("look.softness=0.9 dragged at paused repaint"), pause.find("texture_filter -> mod:filter-example")
+drag = pause[first:last] if 0 <= first < last else ""
+files = sorted(Path(at).glob("openpete-*.png"), key=lambda p: p.stat().st_mtime_ns)
+why = []
+if rc != "0": why.append(f"the run ended with rc {rc}")
+if len(re.findall(r"look\.softness=\S+ (?:dragged|let go) at paused repaint", drag)) != 10: why.append("VACUOUS: not ten steps in the pause")
+if re.search(r"rebuilt [1-9]\d* pipelines|texture filter table|pipelines re-baked", drag): why.append("the drag built pipelines or a table")
+if len(re.findall(r"filter-slider: config\.toml: 1 key\(s\) written", text)) != 1: why.append("config.toml not written once")
+saved = Path(at, "mods/filter-slider/config.toml")
+if not saved.exists() or not re.search(r"^softness = 0(\.0)?$", saved.read_text(), re.M): why.append("the last value is not in config.toml")
+lines = [int(n) for n in re.findall(r"texture filter mark: (\d+) line", text[:held.start() if held else 0])]
+if name == "drag" and (not lines or lines[-1] or max(lines) < 1): why.append(f"VACUOUS: the mark ahead of the pause: {lines or 'no line of the log'}")
+events = re.findall(r"(texture filter mark: 1 line|draws with the numbers )", drag)
+if events.count("draws with the numbers ") < 2: why.append("VACUOUS: the device read no new numbers")
+if name == "drag" and events[:1] != ["texture filter mark: 1 line"]: why.append("a new value of a number that a loop runs up to was read before its mark stood")
+if re.search(r"given to glslang", drag) or not re.search(r"glslang runs after the first tick: 0 on the sim thread, 0 on the prepare worker", text): why.append("a text was compiled in the game")
+moved = back = -1
+if len(files) != 3: why.append(f"{len(files)} pictures, 3 wanted")
+else:
+    one, none, other = (np.asarray(Image.open(p).convert("RGB")).astype(int) for p in files)
+    moved, back = (int((np.abs(one - x).max(2) > 0).sum()) for x in (none, other))
+    if moved < int(least): why.append(f"the picture moved by {moved} px, {least} wanted")
+    if back: why.append(f"{back} px between the filter without numbers and the one whose number makes it the same")
+print(f"[filter-pause] {game} {name}: the slider moves {moved} px, the filter without numbers after it differs in {back}{'; FAIL: ' + ', '.join(why) + f' (log {log})' if why else ''}")
+sys.exit(1 if why else 0)
+PY
+}
+
+# menu_leg: the slider under the mouse. The panel stands where it does without an openpete.toml, the slider's row is the only one of the only mod.
+menu_leg() {
+    local dir="$WORK/$GAME-menu" log="$WORK/$GAME-menu.log" root rc
+    rm -rf "${dir:?}"
+    drag_mod "$dir/mods"
+    echo filter-slider > "$dir/mods/enabled.txt"
+    printf '%s\n' "20000ms move 390 158" "20600ms down left" "21200ms move 300 158" "21800ms move 100 158" "22600ms up left" \
+        "24000ms move 100 158" "24600ms down left" "25200ms move 200 158" "25800ms move 300 158" "26600ms keydown $MENU_KEY" "27200ms keyup $MENU_KEY" \
+        "29000ms up left" "36000ms close" > "$dir/mouse"
+    root="$(op_sandbox_run_root)" || exit 1
+    op_sandbox_xdg "$root" || exit 1
+    op_own_run env "OPENPETE_SANDBOX=$root" "OPENPETE_CARD_DIR=$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" \
+        OPENPETE_VIBRATION=0 OPENPETE_LOG=mods:debug "OPENPETE_MOUSE_INJECT=$dir/mouse" \
+        "${OP_XVFB[@]}" timeout -k 10 300 "$PG_BIN" \
+        --no-config --disc "$PG_DISC" --disc-cache 0 --no-card --mute 1 \
+        --vibration 0 --input-lock --background 1 --renderer vk --window 1280x896 --mods-dir "$dir/mods" \
+        "${PG_RUN_ARGS[@]}" --skip-to-level "$LEVEL" --texture-filter mod:filter-slider --devui-open 1 \
+        --max-runtime-seconds 240 </dev/null >"$log" 2>&1
+    rc=$?
+    rm -rf "${root:?}"
+    python3 - "$log" "$rc" "$dir" "$GAME" <<'PY' || fail=1
+import re
+import sys
+from pathlib import Path
+log, rc, at, game = sys.argv[1:5]
+text = open(log, errors="replace").read()
+when = lambda what: [float(m) for m in re.findall(r"^\s*([\d.]+) \[\w+ *\] " + what, text, re.M)]
+saved, end = when(r"mod:filter-slider: config\.toml: 1 key\(s\) written"), when(r"mods: glslang runs after the first tick")
+drawn = re.findall(r"draws with the numbers (\w+)", text)
+file = Path(at, "mods/filter-slider/config.toml")
+value = re.search(r"^softness = ([\d.]+)$", file.read_text(), re.M) if file.exists() else None
+why = []
+if rc != "0": why.append(f"the run ended with rc {rc}")
+if len(set(drawn)) < 3: why.append(f"VACUOUS: the picture had {len(set(drawn))} values of the slider, the start's among them")
+if len(saved) != 2: why.append(f"config.toml written {len(saved)} times, once for each drag wanted")
+if not end or len(saved) == 2 and end[0] - saved[1] < 3: why.append("the second value was saved by the end of the game")
+if not value or not .6 < float(value[1]) < .85: why.append(f"config.toml has {value[1] if value else 'no value'}, the place of the second drag wanted")
+print(f"[filter-pause] {game} menu: {len(set(drawn))} values drawn, saved {len(saved)} times, at last {value[1] if value else '-'}{'; FAIL: ' + ', '.join(why) + f' (log {log})' if why else ''}")
+sys.exit(1 if why else 0)
+PY
+}
+
+[ "$ONLY_DRAG" = 1 ] || {
 leg eager
 leg inline
 leg cache
 leg mix
 [ -z "$KEPT_MOVIE" ] || { leg kept; leg own; }
+}
+drag_leg drag
+[ -z "$KEPT_MOVIE" ] || drag_leg dragkept
+menu_leg
 [ "$fail" = 0 ] && echo "[filter-pause] $GAME PASS" || echo "[filter-pause] $GAME FAIL"
 exit "$fail"

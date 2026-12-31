@@ -2007,6 +2007,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     # loops, and the picks of every accepted file against the author's text.
     set(MOD_FILTER_SOURCE_SOURCES
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_params.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
@@ -2095,6 +2096,8 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/config/paths.c
         ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_params.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_numbers.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
@@ -2339,6 +2342,7 @@ set_tests_properties(mod_mat_keys_test PROPERTIES LABELS "mods")
 add_executable(mod_filter_test
     mod_filter_test.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_params.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
     ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
 target_include_directories(mod_filter_test PRIVATE

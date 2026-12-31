@@ -501,6 +501,8 @@ enum { OP_ROLE_LIST(OP_ROLE_ENUM_) };
     ACCESSOR("c:nr_filter.c@F@plans_unlock") /* thread-roles: releases s_plan_lock by clearing s_plan_busy */ \
     ACCESSOR("c:mod_filter_mark.c@F@mark_lock") /* thread-roles: acquires s_mark_lock by locking s_mark_mx */ \
     ACCESSOR("c:mod_filter_mark.c@F@mark_unlock") /* thread-roles: releases s_mark_lock by unlocking s_mark_mx */ \
+    ACCESSOR("c:mod_filter_numbers.c@F@numbers_lock") /* thread-roles: acquires s_numbers_lock by spinning on s_numbers_busy */ \
+    ACCESSOR("c:mod_filter_numbers.c@F@numbers_unlock") /* thread-roles: releases s_numbers_lock by clearing s_numbers_busy */ \
     ACCESSOR("c:mod_filter_mark.c@F@file_lock") /* thread-roles: acquires s_file_lock by locking s_file_mx */ \
     ACCESSOR("c:mod_filter_mark.c@F@file_unlock") /* thread-roles: releases s_file_lock by unlocking s_file_mx */ \
     ACCESSOR("c:@F@openpete_mod_filter_mark_tick") /* thread-roles: holds s_file_lock over update() when SDL_TryLockMutex gives it s_file_mx, and returns without it */ \

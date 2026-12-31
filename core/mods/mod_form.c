@@ -29,10 +29,10 @@ int mod_form_defines(const openpete_filter_t* f, int stock, int kept, int loops,
     const unsigned nano = (unsigned)((double)f->hold * 1e9 + 0.5);
     if (f->hold > 0.0f) snprintf(hold, sizeof hold, "#define OP_FILTER_HOLD %u.%09u\n", nano / 1000000000u, nano % 1000000000u);
     return snprintf(out, cap, OPENPETE_MOD_FORM_PREAMBLE "#define OP_FILTER_FOOTPRINT %d\n#define OP_FILTER_SEES %d\n"
-                    "#define OP_PICKS %d\n#define OP_FILTER_LIGHT %d\n#define OP_FILTER_TURNED %d\n%s%s%s%s"
+                    "#define OP_PICKS %d\n#define OP_FILTER_LIGHT %d\n#define OP_FILTER_TURNED %d\n%s%s%s%s%s"
                     "#define OP_FORM_STOCK %d\n#define OP_FORM_ALPHA_KEPT %d\n#define OP_FORM_LOOPS %d\n",
                     f->footprint, f->sees, f->picks, f->light != 0, f->turned != 0, hold, f->spent ? "#define OP_FILTER_SPENT (" : "",
-                    f->spent ? f->spent : "", f->spent ? ")\n" : "", stock, kept, loops);
+                    f->spent ? f->spent : "", f->spent ? ")\n" : "", f->params ? "#define OP_FILTER_NUMBERS 1\n" : "", stock, kept, loops);
 }
 
 /** @brief Write the whole preamble of a module: the profile's own, what a walked profile needs under any filter, and the filter's.

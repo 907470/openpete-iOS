@@ -500,6 +500,27 @@ int openpete_mod_filter_mark_pair(const char* filter, const char* pair) {
     return harmless || e;
 }
 
+int openpete_mod_filter_mark_again(const char* filter) {
+    if (atomic_load(&s_lost)) return 1;
+    file_lock();
+    mark_lock();
+    int change = take_presents();
+    const unsigned in = tables_with(filter);
+    const int never = !in && !find(&s_new, filter) && !find(&s_drawn, filter);
+    entry_t* const e = in && lines_room(&s_new, 1) ? put(&s_new, filter) : NULL;
+    if (e) {
+        e->in = in;
+        e->had = (drawn_t){ 0 };
+        drop(&s_drawn, find(&s_drawn, filter));
+    }
+    change |= sort_lines();
+    const size_t bytes = change ? text_make() : 0;
+    mark_unlock();
+    if (change) file_write(bytes);
+    file_unlock();
+    return e || never;
+}
+
 void openpete_mod_filter_mark_pair_shown(const char* pair) {
     mark_lock();
     entry_t* const e = find(&s_new, pair);

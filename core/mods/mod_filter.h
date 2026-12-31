@@ -9,6 +9,8 @@
 #ifndef OPENPETE_MOD_FILTER_H
 #define OPENPETE_MOD_FILTER_H
 
+#include "mod_filter_params.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -33,6 +35,9 @@ typedef struct {
     int   light;       /* the colours are mixed as light          */
     int   turned;
     float hold;        /* 0 to 1                                  */
+    openpete_mod_filter_param_t param[OPENPETE_MOD_FILTER_PARAMS_MAX];   /* params of them: what it reads from the mod's settings */
+    int   params;
+    char  owner[64];   /* with params: the mod's id, whose settings they are */
 } openpete_mod_filter_t;
 
 /* What a channel is given, besides the index of a filter. */

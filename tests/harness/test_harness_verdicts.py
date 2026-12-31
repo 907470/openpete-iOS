@@ -189,7 +189,7 @@ if end == "gone" and which == "mod:filter-example": sys.exit(64)
 if which != "bilinear": print(f"texture filter table 1: {which} terrain=smooth\\ntexture-filter -> mod filter 0")
 print("bound-words: presents=1 models_filter=1")
 image = Image.new("RGB", (8, 4))
-rows = {"mod:filter-moved": (0, 1, 2), "mod:filter-both": {"terrain.frag.spv": (0,), "terrain_nofold.frag.spv": (1,)}.get(plant, ())}
+rows = {"mod:filter-moved": (0, 1, 2), "mod:filter-number": (3,), "mod:filter-literal": (3,), "mod:filter-both": {"terrain.frag.spv": (0,), "terrain_nofold.frag.spv": (1,)}.get(plant, ())}
 for y in rows.get(which, ()):
     for x in range(8): image.putpixel((x, y), (255, 255, 255))
 image.save(arg["--screenshot-output"].replace(".png", "-vk.png"))

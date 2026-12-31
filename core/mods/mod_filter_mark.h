@@ -75,6 +75,18 @@ void openpete_mod_filter_mark_ticked(void);
  * @return 1, or 0 when there is no memory for the mark: the two must then not be drawn together. */
 int openpete_mod_filter_mark_pair(const char* filter, const char* pair);
 
+/** @brief Take a filter as new again, because a number of its settings changes how long its loops run; the sim thread, ahead of the first picture with the number, and it may wait for the disk.
+ *
+ * What it was drawn for before proves nothing for the new number, so its
+ * presents and ticks are counted from here on. A filter that has left the
+ * tables gets no line, and a material whose next pipelines are not built yet
+ * may still be drawn with it: its number has to wait until a table has it again.
+ * @param filter The filter's key.
+ * @return 1 when it has its line, or was in no table of this run and gets one
+ *         with its first; 0 when the number must not be drawn now, which is to
+ *         be asked again: it has left the tables, or there is no memory. */
+int openpete_mod_filter_mark_again(const char* filter);
+
 /** @brief Tell that the driver has answered every pipeline of a pair that was out, made or refused; never waits for the disk.
  *
  * Its presents and ticks are counted from there, whenever that is: a filter that has long had its own is no longer looked at for them.

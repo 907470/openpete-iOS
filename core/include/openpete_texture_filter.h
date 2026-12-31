@@ -45,6 +45,7 @@ typedef struct openpete_filter {
     int         light;     /* the colours are mixed as light                                             */
     int         turned;    /* the texels come turned towards the pixel's corner                          */
     float       hold;      /* 0 to 1                                                                     */
+    int         params;    /* the numbers it reads from its mod's settings (RHI_FILTER_NUMBERS at the most) */
     char        key[65];   /* SHA-256 of all of the above, in hex                                        */
 } openpete_filter_t;
 
@@ -58,12 +59,15 @@ static inline int openpete_filter_texels(int footprint) {
 
 /** @brief Return the number that stands for a filter wherever its modules and pipelines are kept: the first 16 digits of its key, never 0, which is the engine's own.
  *
+ * The lowest bit says that the filter reads numbers (RHI_OWN_NUMBERS).
  * @param f The filter, or NULL for the engine's.
  * @return The number. */
 static inline uint64_t openpete_filter_own(const openpete_filter_t* f) {
     uint64_t own = 0;
     for (int i = 0; f && i < 16; i++) own = own << 4 | (uint64_t)(f->key[i] <= '9' ? f->key[i] - '0' : f->key[i] - 'a' + 10);
-    return f && !own ? 1u : own;
+    own &= ~(uint64_t)1;
+    if (f && !own) own = 2u;
+    return f && f->params ? own | 1u : own;
 }
 
 /* Places by OP_CHAN_*, one more than the largest. */
@@ -91,6 +95,21 @@ typedef struct openpete_texture_filter_table {
     int      tried;        /* the player let what the mark holds of this mod draw: materials that
                             * were held from its filters are asked for again                         */
 } openpete_texture_filter_table_t;
+
+/* The most numbers one filter reads. */
+#define OPENPETE_TEXTURE_FILTER_NUMBERS 8
+
+/** @brief Return a count that rises with every change of a number that a filter reads (core/mods/mod_filter_numbers.h); any thread.
+ *
+ * @return The count. */
+uint32_t openpete_texture_filter_numbers_changes(void);
+
+/** @brief Copy the numbers in force of one filter; any thread.
+ *
+ * @param own The filter's id (openpete_filter_own).
+ * @param word Receives them as the shader reads them, 0 behind the last.
+ * @return 1, or 0 for a filter that has none. */
+int openpete_texture_filter_numbers(uint64_t own, uint32_t word[OPENPETE_TEXTURE_FILTER_NUMBERS]);
 
 /** @brief Copy the table in force; any thread.
  *

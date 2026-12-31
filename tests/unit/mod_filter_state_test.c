@@ -163,7 +163,7 @@ static void read_manifest(int m, const char* manifest) {
 static void arm(int m) {
     char dir[1200];
     snprintf(dir, sizeof dir, "%s/%s", s_dir, s_mod[m].id);
-    openpete_mods_filters_arm(&s_mod[m].own, s_mod[m].id, &(openpete_mod_files_t){ dir, NULL, 0 });
+    openpete_mods_filters_arm(&s_mod[m].own, s_mod[m].id, &(openpete_mod_files_t){ dir, NULL, 0 }, NULL, NULL);
 }
 
 /** @brief Load a mod that is switched on, or reload it. */
@@ -314,6 +314,83 @@ static void by_content(void) {
     TICK("0.4 - - - - - -");
     CHECK(t.filter[0] != plain && t.filter[0]->light == 1, "another sum is another filter");
     files(A);
+}
+
+#define SOFT_READS FILTER("soft", "reads.glsl", "2x2", "4", "nothing")
+#define SLIDER "[[config]]\nkey = 'look.s'\ntype = 'float'\ndefault = 0.25\nmin = 0.0\nmax = 1.0\n"
+#define READS_TEXT(a) "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n{\n    w[0] = " a ";\n}\n"
+
+/** @brief Return a float's bits. */
+static uint32_t bits(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+/** @brief The settings of a made-up config.toml: out of the range. */
+static double too_much(void* ud, const openpete_mod_filter_param_t* p) {
+    (void)ud;
+    (void)p;
+    return 7.0;
+}
+
+/** @brief A filter's numbers: a slider reaches the filter that draws without another table, a load answers for its own settings alone, and two mods keep theirs apart. */
+static void numbers(void) {
+    static const char k_reads[] = SLIDER SOFT_READS "params = { s = 'look.s' }\n" TABLE "terrain = 'soft'\n";
+    openpete_texture_filter_table_t t;
+    uint32_t w[OPENPETE_TEXTURE_FILTER_NUMBERS];
+    double v = 0.0;
+    put(A, "reads.glsl", READS_TEXT("s"));
+    put(B, "reads.glsl", READS_TEXT("s"));
+    load(A, k_reads);
+    load(B, k_reads);
+    (void)openpete_texture_filter_choose("mod:one");
+    TICK("0.4 - - - - - -");
+    const uint32_t serial = t.serial, changes = openpete_texture_filter_numbers_changes();
+    const uint64_t one = openpete_filter_own(t.filter[0]);
+    CHECK(t.filter[0]->params == 1 && (one & 1u), "a filter with a number has it in its id");
+    CHECK(openpete_texture_filter_numbers(one, w) && w[0] == bits(0.25f) && w[1] == 0, "the default, it is %08x", w[0]);
+    CHECK(openpete_mod_filter_numbers_set("one", "look.s", 0.75) == 1 && openpete_texture_filter_numbers_changes() == changes + 1, "a slider is moved");
+    CHECK(openpete_texture_filter_numbers(one, w) && w[0] == bits(0.75f), "and the filter has it, it is %08x", w[0]);
+    TICK("0.4 - - - - - -");
+    CHECK(t.serial == serial, "a number makes no other table");
+    (void)openpete_mod_filter_numbers_set("one", "look.s", 0.75);
+    CHECK(openpete_texture_filter_numbers_changes() == changes + 1, "the same value is no change");
+    CHECK(!openpete_mod_filter_numbers_any_let_go() && !openpete_mod_filter_numbers_take("one", "look.s", 0, &v), "nothing is saved within a drag");
+    openpete_mod_filter_numbers_let_go("one", "look.s");
+    CHECK(openpete_mod_filter_numbers_any_let_go() && openpete_mod_filter_numbers_take("one", "look.s", 0, &v) && v == 0.75, "let go, it is saved: %g", v);
+    CHECK(!openpete_mod_filter_numbers_take("one", "look.s", 1, &v), "once");
+    (void)openpete_mod_filter_numbers_set("one", "look.s", 0.625);
+    CHECK(openpete_mod_filter_numbers_take("one", "look.s", 1, &v) && v == 0.625, "a drag that the end of the game cuts short is saved too: %g", v);
+    CHECK(openpete_mod_filter_numbers_get("two", "look.s", &v) && v == 0.25, "two's own, it is %g", v);
+    CHECK(openpete_mod_filter_numbers_set("one", "look.other", 1.0) == 0 && !openpete_mod_filter_numbers_get("three", "look.s", &v), "a setting that no filter reads");
+    load(A, k_reads);
+    CHECK(openpete_mod_filter_numbers_get("one", "look.s", &v) && v == 0.25 && !openpete_mod_filter_numbers_take("one", "look.s", 1, &v), "a load after the save reads the file: %g", v);
+    (void)openpete_mod_filter_numbers_set("one", "look.s", 0.875);
+    load(A, k_reads);
+    CHECK(openpete_mod_filter_numbers_get("one", "look.s", &v) && v == 0.875, "a load within a drag leaves the value: %g", v);
+    CHECK(openpete_texture_filter_numbers(one, w) && w[0] == bits(0.875f), "and the picture: %08x", w[0]);
+    openpete_mod_filter_numbers_let_go("one", "look.s");
+    put(A, "reads.glsl", READS_TEXT("s * 0.5"));
+    load(A, k_reads);
+    TICK("0.4 - - - - - -");
+    CHECK(openpete_texture_filter_numbers(openpete_filter_own(t.filter[0]), w) && w[0] == bits(0.875f), "another text has it too: %08x", w[0]);
+    CHECK(openpete_mod_filter_numbers_any_let_go() && openpete_mod_filter_numbers_take("one", "look.s", 0, &v) && v == 0.875, "what was let go ahead of the load is saved after it: %g", v);
+    put(A, "reads.glsl", READS_TEXT("1.0 - s"));
+    load(A, k_reads);
+    TICK("0.4 - - - - - -");
+    const uint64_t next = openpete_filter_own(t.filter[0]);
+    CHECK(next != one && openpete_mod_filter_numbers_get("one", "look.s", &v) && v == 0.25, "the load's own value, not that of the filter before: %g", v);
+    CHECK(openpete_mod_filter_numbers_set("one", "look.s", 0.5) == 1 && openpete_texture_filter_numbers(one, w) && w[0] == bits(0.5f), "the filter before follows while it draws");
+    CHECK(openpete_mod_filter_numbers_take("one", "look.s", 1, &v) && v == 0.5, "saved: %g", v);
+    load(A, k_reads);
+    CHECK(openpete_mod_filter_numbers_get("one", "look.s", &v) && v == 0.25, "the filter before does not bring a saved value back over the file's: %g", v);
+    openpete_mods_filters_numbers(&s_mod[A].own, too_much, NULL);
+    CHECK(openpete_mod_filter_numbers_get("one", "look.s", &v) && v == 1.0, "a value out of the range is brought into it: %g", v);
+    load(A, SLIDER SOFT TABLE "terrain = 'soft'\n");
+    TICK("0.4 - - - - - -");
+    CHECK(!(openpete_filter_own(t.filter[0]) & 1u) && !openpete_texture_filter_numbers(openpete_filter_own(t.filter[0]), w), "a filter without numbers");
+    CHECK(openpete_mod_filter_numbers_set("one", "look.s", 0.1) == 0 && !openpete_mod_filter_numbers_get("one", "look.s", &v), "its mod's setting is none of a filter's any more");
 }
 
 /** @brief The choice outlives its mod: switched off, gone, of another game, with a mistake in a file or the manifest, and back. */
@@ -508,6 +585,8 @@ static int SDLCALL race_draw(void* arg) {
         shown(t[last].serial, OPENPETE_MOD_FILTER_MARK_PRESENTS);
         for (int k = 0; k < 2; k++)
             for (int i = 0; i < t[k].filters; i++) read += strlen(t[k].filter[i]->text) == t[k].filter[i]->len;
+        uint32_t w[OPENPETE_TEXTURE_FILTER_NUMBERS];
+        for (int i = 0; i < t[last].filters; i++) read += (unsigned)openpete_texture_filter_numbers(openpete_filter_own(t[last].filter[i]), w);
     }
     (void)arg;
     return read != 0;
@@ -531,10 +610,12 @@ static int SDLCALL race_check(void* arg) {
 static int SDLCALL race_menu(void* arg) {
     char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
     openpete_texture_filter_offer_t o;
+    unsigned k = 0;
     while (!SDL_GetAtomicInt(&s_stop)) {
         for (int i = 0; openpete_texture_filter_offer(i, &o); i++) { }
         (void)openpete_texture_filter_standing(label, sizeof label);
         (void)openpete_texture_filter_try(1);
+        (void)openpete_mod_filter_numbers_set("one", "look.s", (double)(k++ % 9u) / 8.0);
     }
     (void)arg;
     return 0;
@@ -590,16 +671,17 @@ static const char* mark_path(void) {
 
 /** @brief The loader changes mods and the choice while the other threads run, one filter is held at first, and the mark is written; what it proves it proves under ThreadSanitizer. */
 static void racing(void) {
+    static const char k_two[] = SLIDER SOFT "params = { s = 'look.s' }\n" WIDE TABLE "terrain = 'soft'\n";
     openpete_texture_filter_table_t t;
     SDL_SetAtomicInt(&s_stop, 0);
-    load(A, SOFT WIDE TABLE "terrain = 'soft'\n");
+    load(A, k_two);
     (void)openpete_texture_filter_choose("mod:one");
     (void)tick(&t);
     FILE* m = t.filters ? fopen(mark_path(), "w") : NULL;
     if (m) fprintf(m, "new %s\n", t.filter[0]->key);
     CHECK(m && fclose(m) == 0, "a held filter");
     openpete_mod_filter_mark_boot(mark_path());
-    load(A, SOFT WIDE TABLE "terrain = 'soft'\n");
+    load(A, k_two);
     load(B, WIDE TABLE "terrain = 'wide'\n");
     SDL_Thread* run[4] = { SDL_CreateThread(race_draw, "draw", NULL), SDL_CreateThread(race_check, "check", NULL), SDL_CreateThread(race_code, "code", NULL),
                            SDL_CreateThread(race_menu, "menu", NULL) };
@@ -607,7 +689,7 @@ static void racing(void) {
         char text[300];
         snprintf(text, sizeof text, SOFT_TEXT("%d"), k);
         if (k % 7 == 3) put(A, "soft.glsl", text);
-        if (k % 3 == 0) load(A, SOFT WIDE TABLE "terrain = 'soft'\n");
+        if (k % 3 == 0) load(A, k_two);
         if (k % 5 == 0) enable(B, k & 1);
         (void)openpete_texture_filter_choose(k % 4 == 0 ? "mod:two" : k % 11 == 0 ? "bilinear" : "mod:one");
         (void)tick(&t);
@@ -1311,6 +1393,123 @@ static void renderer_says(void) {
     STANDS("");
     files(A);
 #undef STANDS
+}
+
+/** @brief A number of a filter with a loop is drawn only after the filter has its mark again, also where the loop is known to end and the number ends it early, and the mark goes when the last number was drawn for long enough; without a loop a number sets none. */
+static void number_marked(void) {
+    enum { ALL = OPENPETE_MOD_FILTER_MARK_PRESENTS };
+    static const char k_loops[] = SLIDER SOFT_READS "params = { s = 'look.s' }\n" TABLE "terrain = 'soft'\n";
+    openpete_texture_filter_table_t t;
+    uint32_t w[OPENPETE_TEXTURE_FILTER_NUMBERS];
+    static const char* const k_text[] = {
+        READS_TEXT("s"),
+        "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n{\n    for (int i = 0; i < 64; i++) {\n        if (float(i) > s * 64.0) break;\n        w[0] += 1.0;\n    }\n}\n",
+        "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n{\n    for (float x = 0.0; x < s; x += 0.1) w[0] += 1.0;\n}\n",
+    };
+    for (int k = 0; k < 3; k++) {
+        const int loops = k > 0;
+        remove(mark_path());
+        put(A, "reads.glsl", k_text[k]);
+        load(A, k_loops);
+        (void)start("mod:one", &t);
+        CHECK(t.filters == 1 && (t.filter[0]->spent != NULL) == (k == 2), "the filter of text %d, its loop cut short or not", k);
+        const uint64_t own = openpete_filter_own(t.filter[0]);
+        CHECK(openpete_texture_filter_drawing(&t) && access(mark_path(), F_OK) == 0, "new, it has a mark");
+        present(&t, ALL);
+        CHECK(access(mark_path(), F_OK) != 0, "drawn, it has none");
+        CHECK(openpete_mod_filter_numbers_set("one", "look.s", 0.5) == 1, "the first step of a drag");
+        (void)openpete_texture_filter_numbers(own, w);
+        CHECK(w[0] == bits(loops ? 0.25f : 0.5f), "a number waits for the mark, or does not have to: %08x", w[0]);
+        (void)tick(&t);
+        (void)openpete_texture_filter_numbers(own, w);
+        CHECK(w[0] == bits(0.5f) && (access(mark_path(), F_OK) == 0) == loops, "the mark stands where a loop may run longer, and the number is drawn: %08x", w[0]);
+        present(&t, ALL - 1);
+        (void)openpete_mod_filter_numbers_set("one", "look.s", 0.75);
+        (void)tick(&t);
+        present(&t, ALL - 1);
+        CHECK((access(mark_path(), F_OK) == 0) == loops, "each number begins its count anew");
+        present(&t, ALL);
+        CHECK(access(mark_path(), F_OK) != 0, "the last one was drawn for long enough");
+        (void)openpete_mod_filter_numbers_set("one", "look.s", 1.0);
+        (void)tick(&t);
+        openpete_texture_filter_device_lost();
+        openpete_texture_filter_end();
+        load(A, k_loops);
+        (void)start("mod:one", &t);
+        CHECK(is_held(&t) == loops, "a game that ends within a drag holds the filter at the next start: %d", is_held(&t));
+        double v = 0.0;
+        CHECK(openpete_mod_filter_numbers_take("one", "look.s", 1, &v) && v == 1.0, "and the next text begins with the value of the file: %g", v);
+        openpete_texture_filter_end();
+        openpete_mod_filter_mark_boot(NULL);
+    }
+    remove(mark_path());
+}
+
+/** @brief Where a number of a filter with a loop must not be drawn yet: the filter has left the picture, which a material may still be drawn with it in, or a load gave the number another range. */
+static void number_waits(void) {
+    enum { ALL = OPENPETE_MOD_FILTER_MARK_PRESENTS };
+    static const char k_loop[] = "void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])\n{\n    for (float x = 0.0; x < s; x += 0.1) w[0] += 1.0;\n}\n";
+    static const char k_from[] = SOFT_READS "params = { s = 'look.s' }\n" TABLE "terrain = 'soft'\n";
+    char higher[700];
+    openpete_texture_filter_table_t t;
+    uint32_t w[OPENPETE_TEXTURE_FILTER_NUMBERS];
+    double v = 0.0;
+    remove(mark_path());
+    put(A, "reads.glsl", k_loop);
+    snprintf(higher, sizeof higher, "%s%s", SLIDER, k_from);
+    load(A, higher);
+    load(B, WIDE TABLE "terrain = 'wide'\n");
+    CHECK(openpete_mod_filter_numbers_set("one", "look.s", 0.375) == 1, "a filter that was not drawn in this run");
+    (void)start("mod:one", &t);
+    const openpete_filter_t* const a = t.filter[0];
+    const uint64_t own = openpete_filter_own(a);
+    CHECK(openpete_texture_filter_drawing(&t) && lines_in(mark_path(), a) == 1, "new, it has its line");
+    (void)tick(&t);
+    CHECK(openpete_texture_filter_numbers(own, w) && w[0] == bits(0.375f), "and its number: %08x", w[0]);
+    present(&t, ALL);
+    (void)openpete_texture_filter_choose("mod:two");
+    (void)tick(&t);
+    CHECK(openpete_texture_filter_drawing(&t), "another mod's filter");
+    present(&t, ALL);
+    (void)openpete_mod_filter_numbers_set("one", "look.s", 1.0);
+    for (int i = 0; i < 3; i++) (void)tick(&t);
+    (void)openpete_texture_filter_numbers(own, w);
+    CHECK(w[0] == bits(0.375f) && lines_in(mark_path(), a) == 0, "it has left the picture: a number waits, for it has no line: %08x", w[0]);
+    CHECK(openpete_mod_filter_numbers_get("one", "look.s", &v) && v == 1.0, "the slider stands where the player left it: %g", v);
+    (void)openpete_texture_filter_choose("mod:one");
+    (void)tick(&t);
+    CHECK(openpete_texture_filter_drawing(&t) && t.filter[0] == a, "it comes back");
+    (void)openpete_texture_filter_numbers(own, w);
+    CHECK(w[0] == bits(0.375f), "with the number it was proven with: %08x", w[0]);
+    (void)tick(&t);
+    (void)openpete_texture_filter_numbers(own, w);
+    CHECK(w[0] == bits(1.0f) && lines_in(mark_path(), a) == 1, "then its line, and the new one: %08x", w[0]);
+    present(&t, ALL);
+    CHECK(openpete_mod_filter_numbers_take("one", "look.s", 1, &v) && lines_in(mark_path(), a) == 0, "drawn for long enough, and saved");
+
+    snprintf(higher, sizeof higher, "%s%s", "[[config]]\nkey = 'look.s'\ntype = 'float'\ndefault = 5.0\nmin = 4.0\nmax = 8.0\n", k_from);
+    load(A, higher);
+    CHECK(openpete_texture_filter_numbers(own, w) && w[0] == bits(1.0f) && lines_in(mark_path(), a) == 0, "a load with a higher range: the number of before until the line stands: %08x", w[0]);
+    (void)tick(&t);
+    CHECK(openpete_texture_filter_numbers(own, w) && w[0] == bits(5.0f) && lines_in(mark_path(), a) == 1, "then the load's: %08x", w[0]);
+    openpete_texture_filter_end();
+    openpete_mod_filter_mark_boot(NULL);
+    remove(mark_path());
+}
+
+/** @brief A value that could not be written is still to be saved, and the menu that closes on a drag lets go. */
+static void number_kept(void) {
+    double v = 0.0;
+    put(A, "reads.glsl", READS_TEXT("s"));
+    load(A, SLIDER SOFT_READS "params = { s = 'look.s' }\n" TABLE "terrain = 'soft'\n");
+    (void)openpete_mod_filter_numbers_set("one", "look.s", 0.5);
+    openpete_mod_filter_numbers_let_go_all();
+    CHECK(openpete_mod_filter_numbers_any_let_go() && openpete_mod_filter_numbers_take("one", "look.s", 0, &v) && v == 0.5, "the menu closed: %g", v);
+    openpete_mod_filter_numbers_let_go_all();
+    CHECK(!openpete_mod_filter_numbers_any_let_go(), "nothing was held");
+    openpete_mod_filter_numbers_unsaved("one", "look.s");
+    CHECK(!openpete_mod_filter_numbers_take("one", "look.s", 0, &v), "not at every boundary");
+    CHECK(openpete_mod_filter_numbers_take("one", "look.s", 1, &v) && v == 0.5, "but at the end of the game: %g", v);
 }
 
 /** @brief A filter that the game stopped with is not drawn at the next start, and one that was drawn, or that the player ended the game with, is. */
@@ -2037,6 +2236,7 @@ int main(int argc, char** argv) {
     channels();
     once_a_tick();
     by_content();
+    numbers();
     kept();
     differs();
     keys();
@@ -2061,6 +2261,9 @@ int main(int argc, char** argv) {
     full_list();
     late_pairs();
     marked();
+    number_marked();
+    number_waits();
+    number_kept();
     two_marked();
     changing();
     left();

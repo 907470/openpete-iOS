@@ -927,6 +927,7 @@ typedef struct {
     double      fval;   /* float */
     const char* sval;   /* string */
     int         secret; /* `secret = true`: a bug report lists the key, never its value */
+    int         live;   /* a texture filter of the mod reads it: openpete_mods_cfg_live sets it, and the value is the one the filter has */
 } openpete_mods_cfg_row_t;
 
 typedef struct openpete_mods_cfg_edit {
@@ -973,6 +974,24 @@ int openpete_mods_cfg_row(int mod_index, int row,
  *         the edits being saved, -1 for an index out of range, n <= 0, NULL edits, or a failed write. */
 int openpete_mods_cfg_apply(int mod_index, int n,
                             const openpete_mods_cfg_edit_t* edits);
+
+/** @brief Set a setting that a texture filter of the mod reads: the next picture has it, and nothing is loaded anew.
+ *
+ * The mod's C code reads the value it was loaded with until its next load.
+ * With @p save the value the filter has by then goes to config.toml at the
+ * next tick boundary, on the sim thread; one that is never let go does at the
+ * end of the game. Any thread may call it.
+ * @param mod_index Index into the loaded mod table.
+ * @param key The dotted key.
+ * @param value The value, brought into the row's range; a bool is 0 or not 0.
+ * @param save Whether to write it, as when a slider is let go.
+ * @return 1, or 0 when no filter of the mod reads the setting. */
+int openpete_mods_cfg_live(int mod_index, const char* key, double value, int save);
+
+/** @brief Save every setting set by openpete_mods_cfg_live that is still held, as when the Mods tab closes while a slider is dragged.
+ *
+ * The next tick boundary writes it. Any thread may call it. */
+void openpete_mods_cfg_live_end(void);
 
 /** @brief Copy the value a mod's setting gets once its files are there.
  *
@@ -1073,7 +1092,7 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick);
  * after each flip): no game-state sample, config schedule, hot reload or
  * canonical tick count. The paused game fiber is parked between ticks.
  * @param cpu Live game CPU, for the toggle hook. */
-void openpete_mods_toggle_drain_paused(CPUState* cpu);
+void openpete_mods_toggle_drain_paused(CPUState* cpu) OP_REQUIRES(sim);
 
 struct knob_desc;
 /** @brief Report whether a mod's host-control write is in force on a STRING row, and whose; any thread.

@@ -154,7 +154,9 @@ grouped and tooltipped. Apply writes the edit into `config.toml` with
 comments preserved and reloads the mod at the next tick boundary, so the
 entry point re-reads the values through `api->config_*`. An edit to a key that
 [`[prepare]`](#prepare) lists waits until the files for it are made
-([Settings that take part](prepare.md#settings-that-take-part)). A mod shipped as
+([Settings that take part](prepare.md#settings-that-take-part)). A row that a
+texture filter reads acts while it is dragged and is saved when it is let go,
+without Apply and without a reload ([A slider](texture-filters.md#a-slider)). A mod shipped as
 a prebuilt object without `src/` is reloaded the same way.
 
 ``` toml

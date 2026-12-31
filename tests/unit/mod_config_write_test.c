@@ -73,6 +73,22 @@ static void case_spellings(const char* dir)
     }
 }
 
+/** @brief A float is written with as few digits as bring the same float back, so that a slider lets go of the value it had. */
+static void case_floats(const char* dir)
+{
+    static const struct { float v; const char* text; } rows[] = {
+        { 0.5f, "0.5" }, { 0.1f, "0.1" }, { 1.0f, "1.0" }, { 0.12345679f, "0.12345679" }, { 1.0f / 3.0f, "0.33333334" }, { 16777215.0f, "16777215.0" }, { 1e-7f, "1e-07" },
+    };
+    for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) {
+        const openpete_mods_cfg_edit_t e = { .key = "look.soft", .type = 'd', .fval = (double)rows[i].v };
+        char want[64];
+        snprintf(want, sizeof want, "[look]\nsoft = %s\n", rows[i].text);
+        put("[look]\nsoft = 0.0\n");
+        if (openpete_mods_config_write(dir, "test", 1, &e) != 0) { fprintf(stderr, "FAIL %s is not written\n", rows[i].text); s_fail++; }
+        expect(rows[i].text, want);
+    }
+}
+
 /** @brief Runs the cases.
  * @param argc Two: the program and the directory.
  * @param argv The arguments.
@@ -100,6 +116,7 @@ int main(int argc, char** argv)
     apply("readable", dir, 0);
     expect("readable", after);
     case_spellings(dir);
+    case_floats(dir);
     (void)remove(s_path);
     if (s_fail) return 1;
     printf("mod_config_write_test: OK\n");

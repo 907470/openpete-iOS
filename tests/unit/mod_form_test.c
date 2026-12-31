@@ -153,7 +153,7 @@ static openpete_filter_t* filter_file(const char* path, int footprint, int picks
     size_t len = 0;
     char* const src = openpete_mod_glsl_read_file(path, &len);
     openpete_mod_filter_source_t o;
-    if (!src || openpete_mod_filter_source_check(src, len, footprint, picks, sees, &o) != 0) {
+    if (!src || openpete_mod_filter_source_check(src, len, footprint, picks, sees, NULL, 0, &o) != 0) {
         printf("FAIL: %s: %s\n", path, src ? o.why : "does not read");
         exit(1);
     }

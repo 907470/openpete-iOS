@@ -73,6 +73,16 @@ static int engine_name(text_t* x, int i) {
     return text_refuse(x, t->line, "the names that begin like op_at, OP_PICKS and OpTexel are the engine's, and it has no \"%.*s\" for a filter", shown(t), t->s);
 }
 
+/** @brief Refuse a name that a number of the filter's has already and that the file declares outside a function; inside one it hides the number, as GLSL has it.
+ *
+ * @return 0, or -1 when the text is refused. */
+static int number_judge(text_t* x, int i) {
+    const openpete_mod_filter_param_t* p = x->x->param;
+    for (int k = 0; x->declared[i] && x->depth[i] == 0 && k < x->x->params; k++)
+        if (is(x, i, p[k].name)) return text_refuse(x, x->v[i].line, "the file declares \"%s\" itself, which params in mod.toml gives it", p[k].name);
+    return 0;
+}
+
 /** @brief Judge the name or keyword at an index.
  *
  * @return 0, or -1 when the text is refused. */
@@ -80,6 +90,7 @@ static int name_judge(text_t* x, int i) {
     const xtok_t* t = &x->v[i];
     if (openpete_mod_filter_engine_name(t->s, t->len)) return engine_name(x, i);
     if (is(x, i - 1, ".")) return 0;
+    if (number_judge(x, i) != 0) return -1;
     if (begins(t, "gl_")) return text_refuse(x, t->line, "a filter cannot use \"%.*s\", nor any other name with gl_", shown(t), t->s);
     if (is(x, i, "main")) return text_refuse(x, t->line, "a filter has no main, the engine calls op_filter");
     if (x->depth[i] == 0 && (is(x, i, "in") || is(x, i, "out") || is(x, i, "inout"))) return refuse_word(x, t);

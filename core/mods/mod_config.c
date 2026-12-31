@@ -27,6 +27,8 @@
 #include "openpete_log.h"
 #include "openpete_text_bom.h"
 
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -327,7 +329,11 @@ static void cfgw_format_value(char* out, size_t cap,
     case 'b': snprintf(out, cap, "%s", e->ival ? "true" : "false"); break;
     case 'i': snprintf(out, cap, "%lld", (long long)e->ival); break;
     case 'd':
-        snprintf(out, cap, "%g", e->fval);
+        /* As few digits as bring the same float back: 9 always do. */
+        for (int digits = 6; digits <= 9; digits++) {
+            snprintf(out, cap, "%.*g", digits, e->fval);
+            if ((float)strtod(out, NULL) == (float)e->fval) break;
+        }
         /* TOML requires a float to carry '.' or an exponent - "%g" of
          * 2.0 prints "2", which would silently retype the key. */
         if (!strpbrk(out, ".eE") && strlen(out) + 2 < cap)
@@ -601,7 +607,13 @@ static int cfgw_compose(const char* path, const char* log_tag, int n, const open
     return 0;
 }
 
-int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
+/* Held from the read of a file to its replacement: the Mods tab's Apply writes on
+ * the display's thread, a slider's save on the sim thread, and neither may put
+ * back what the other has just written. */
+static atomic_int s_writing;   /* thread-roles: taken by any thread that writes */
+
+/** @brief Apply edits to a mod's config.toml; one writer at a time (openpete_mods_config_write). */
+static int config_write(const char* mod_dir, const char* log_tag,
                                int n, const openpete_mods_cfg_edit_t* e) {
     char path[1200];
     snprintf(path, sizeof path, "%s/config.toml", mod_dir);
@@ -619,6 +631,13 @@ int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
     }
     OPL_INFO_F(log_tag, "config.toml: %d key(s) written", n);
     return 0;
+}
+
+int openpete_mods_config_write(const char* mod_dir, const char* log_tag, int n, const openpete_mods_cfg_edit_t* e) {
+    while (atomic_exchange_explicit(&s_writing, 1, memory_order_acquire)) sched_yield();   /* the other one is at the disk */
+    const int rc = config_write(mod_dir, log_tag, n, e);
+    atomic_store_explicit(&s_writing, 0, memory_order_release);
+    return rc;
 }
 
 openpete_mod_config_t* openpete_mod_config_read_edited(const char* mod_dir, const char* log_tag, int n,

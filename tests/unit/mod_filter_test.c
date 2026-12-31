@@ -9,6 +9,7 @@
 #include "openpete_mod_api.h"
 #include "../../third_party/tomlc99/toml.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -267,6 +268,60 @@ static int read_file(const char* dir, const char* name, openpete_mod_filters_t* 
     return read_named(buf, "Name", "id", f);
 }
 
+/* A manifest whose filter reads numbers: the rows of its settings, and the value of params. */
+#define ROW(key, type, more) "[[config]]\nkey = '" key "'\ntype = '" type "'\n" more "\n"
+#define SOFT ROW("look.softness", "float", "default = 0.5\nmin = 0.0\nmax = 1.0")
+#define P(rows, value) rows F2("params = " value) C("any = 'a'")
+#define PARAMS "filter \"a\": params"
+
+static const case_t k_params[] = {
+    { P(SOFT, "{ softness = 'look.softness' }"), NULL }, { P(SOFT, "{}"), NULL },
+    { P(SOFT, "{ a = 'look.softness', _b2 = 'look.softness' }"), NULL },
+    { P(ROW("n", "int", "min = -3\nmax = 4") ROW("on", "bool", "default = true"), "{ n = 'n', on = 'on' }"), NULL },
+    { P(ROW("n", "float", "min = 0\nmax = 2"), "{ n = 'n' }"), NULL },
+    { P(ROW("n", "int", "min = -2147483648\nmax = 2147483647"), "{ n = 'n' }"), NULL },
+    { P(SOFT, "3"), PARAMS " is a table from names in the shader to settings, such as { softness = \"look.softness\" }" },
+    { P(SOFT, "[1.0, 2.0]"), PARAMS " is a table from names in the shader to settings, such as { softness = \"look.softness\" }" },
+    { P(SOFT, "{ s = 0.3 }"), PARAMS ": s names no setting: write the key of a [[config]] row in quotation marks" },
+    { P(SOFT, "{ 'edge-soft' = 'look.softness' }"), PARAMS ": \"edge-soft\" is no name for a shader: letters, digits and _, no digit first" },
+    { P(SOFT, "{ '2x' = 'look.softness' }"), PARAMS ": \"2x\" is no name for a shader: letters, digits and _, no digit first" },
+    { P(SOFT, "{ s = 'look.softnes' }"), PARAMS ": s = \"look.softnes\": no [[config]] row has this key (did you mean \"look.softness\"?)" },
+    { P("", "{ s = 'x' }"), PARAMS ": s = \"x\": no [[config]] row has this key" },
+    { P(SOFT SOFT, "{ s = 'look.softness' }"), PARAMS ": s = \"look.softness\": two [[config]] rows have this key" },
+    { P(ROW("m", "string", ""), "{ s = 'm' }"), PARAMS ": s = \"m\" is a string; a filter reads float, int and bool" },
+    { P("[prepare]\nconfig = ['m', 'look.softness']\n" SOFT, "{ s = 'look.softness' }"), PARAMS ": s = \"look.softness\" stands in [prepare] config too, whose files are made for one value" },
+#define FLOATS PARAMS ": s = \"n\" needs min and max, two numbers, min below max"
+#define INTS PARAMS ": s = \"n\" needs min and max, two whole numbers of at most 32 bits, min below max"
+    { P(ROW("n", "float", "max = 1.0"), "{ s = 'n' }"), FLOATS }, { P(ROW("n", "float", "min = 0.0"), "{ s = 'n' }"), FLOATS },
+    { P(ROW("n", "float", "min = 1.0\nmax = 1.0"), "{ s = 'n' }"), FLOATS }, { P(ROW("n", "float", "min = 1.0\nmax = 1.00000001"), "{ s = 'n' }"), FLOATS },
+    { P(ROW("n", "float", "min = 0.0\nmax = 1e300"), "{ s = 'n' }"), FLOATS },
+    { P(ROW("n", "int", "min = 0\nmax = 2147483648"), "{ s = 'n' }"), INTS }, { P(ROW("n", "int", "min = 0.5\nmax = 4"), "{ s = 'n' }"), INTS },
+    { P(SOFT, "{ a = 'look.softness', b = 'look.softness', c = 'look.softness', d = 'look.softness', e = 'look.softness', f = 'look.softness', g = 'look.softness', h = 'look.softness', i = 'look.softness' }"),
+      PARAMS " has more than 8 names" },
+};
+
+/** @brief The numbers a filter reads from the settings: what is refused, and what a shader gets for a value. */
+static void test_params(void) {
+    openpete_mod_filters_t f;
+    for (size_t i = 0; i < sizeof k_params / sizeof *k_params; i++) {
+        const int rc = read_named(k_params[i].text, "Name", "id", &f), good = k_params[i].why == NULL;
+        if (rc != (good ? 1 : -1) || strcmp(f.why, good ? "" : k_params[i].why) != 0) {
+            printf("FAIL numbers %zu: %d, \"%s\"\n  wanted \"%s\"\n", i, rc, f.why, good ? "" : k_params[i].why);
+            s_fail++;
+        }
+        openpete_mod_filters_free(&f);
+    }
+    CHECK(read_named(k_params[3].text, "Name", "my-mod", &f) == 1 && f.filter[0].params == 2 && strcmp(f.filter[0].owner, "my-mod") == 0);
+    const openpete_mod_filter_param_t* const p = f.filter[0].param;
+    CHECK(p[0].type == 'i' && p[0].def == -3.0 && p[1].type == 'b' && p[1].def == 1.0);
+    CHECK(openpete_mod_filter_param_word(&p[0], 9.0) == 4u && openpete_mod_filter_param_word(&p[0], -1.7) == 0xFFFFFFFFu);
+    CHECK(openpete_mod_filter_param_word(&p[0], NAN) == (uint32_t)-3 && openpete_mod_filter_param_word(&p[1], 0.0) == 0u && openpete_mod_filter_param_word(&p[1], 5.0) == 1u);
+    openpete_mod_filters_free(&f);
+    const openpete_mod_filter_param_t soft = { .type = 'd', .max = 1.0, .def = 0.5 };
+    CHECK(openpete_mod_filter_param_word(&soft, 0.5) == 0x3F000000u && openpete_mod_filter_param_word(&soft, INFINITY) == 0x3F800000u);
+    CHECK(openpete_mod_filter_param_word(&soft, -1.0) == 0u && openpete_mod_filter_param_word(&soft, NAN) == 0x3F000000u);
+}
+
 /** @brief Manifests that authors wrote from the manual. */
 static void test_files(const char* dir) {
     openpete_mod_filters_t f;
@@ -289,6 +344,7 @@ int main(int argc, char** argv) {
     test_values();
     test_label();
     test_resolve();
+    test_params();
     test_files(argv[1]);
     if (s_fail) printf("%d failed\n", s_fail);
     else printf("PASS %d manifests\n", (int)(sizeof k_cases / sizeof *k_cases));

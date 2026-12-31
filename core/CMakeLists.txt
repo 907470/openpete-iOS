@@ -268,6 +268,8 @@ add_library(openpete_core STATIC
     mods/mod_spv_alpha.c
     mods/mod_mat_link.c
     mods/mod_filter.c
+    mods/mod_filter_params.c
+    mods/mod_filter_numbers.c
     mods/mod_filter_mark.c
     mods/mod_filter_edit.c
     mods/mod_filter_macros.c

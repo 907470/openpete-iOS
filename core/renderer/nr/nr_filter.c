@@ -136,6 +136,8 @@ static nr_filter_plan plan_now(int filter, unsigned still)
     return nr_filter_plan_one(filter);
 }
 
+_Static_assert((int)OPENPETE_TEXTURE_FILTER_NUMBERS == (int)RHI_FILTER_NUMBERS, "the settings and the device have one count");
+
 /** @brief Return the one filter a run starts with where no table names more.
  * @param opts The parsed options.
  * @return An RHI_TEX_FILTER_* value. */

@@ -7129,6 +7129,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     s_nr.window      = win;
     openpete_native_publish_fullscreen();
     s_nr.dev         = dev;
+    rhi_filter_numbers(dev, openpete_texture_filter_numbers);
     openpete_mods_material_chain_link_pool_set(nr_link_pool_submit);
     s_vsync = rhi_get_vsync(dev);   /* the device's preference, the vsync latch's base */
     op_live_set(&s_vsync_want, s_vsync);
@@ -23762,7 +23763,8 @@ static int ring_bd_keep(void)
  * wireframe and the moby key contest; counted at the install, since the
  * request comes while the old pipelines still draw), the live edits of
  * OPENPETE_* rows and the ground's neighbour tables taken, one of which may
- * come with its joins after the filter that reads it. A setting the producers read while they feed a scene
+ * come with its joins after the filter that reads it, and the numbers that
+ * mods' texture filters read from the settings. A setting the producers read while they feed a scene
  * (field of view, LOD, fog, sector visibility, vertex precision, hide player)
  * moves nothing here: a kept scene redrawn under it is the same picture. Nor
  * does one applied to the finished scene over the backdrop (dither, raster
@@ -23772,7 +23774,7 @@ static int ring_bd_keep(void)
  * @return The number. */
 static unsigned freeze_bd_look(void)
 {
-    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch() + openpete_tercache_nbr_gen();
+    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch() + openpete_tercache_nbr_gen() + openpete_texture_filter_numbers_changes();
 }
 
 /** @brief Size the displayed-world reference to the live backdrop's extent when OPENPETE_FREEZE_BD_DUMP names a directory.

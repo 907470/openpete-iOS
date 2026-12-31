@@ -27,13 +27,16 @@ static const char k_header[] =
     "struct OpTexel { uint key; bool on; uint op_whole_; }; "
     "int op_unknown_; "
     "int op_at(int x, int y) { return op_unknown_ + x + y; } "
-    "vec3 op_key_rgb(uint key) { return vec3(op_unknown_ + int(key)); } ";
+    "vec3 op_key_rgb(uint key) { return vec3(op_unknown_ + int(key)); } "
+    "int op_num_i_(int i) { return op_unknown_ + i; } "
+    "float op_num_f_(int i) { return float(op_unknown_ + i); } "
+    "bool op_num_b_(int i) { return op_unknown_ == i; } ";
 
 /* Ahead of the header when the loops are marked. */
 static const char k_mark[] = "bool op_turn_(int k) { return true; } ";
 
 /* Names the text shares with the header. */
-static const char k_shared[] = "OpTexel op_at op_key_rgb op_filter";
+static const char k_shared[] = "OpTexel op_at op_key_rgb op_filter op_num_i_ op_num_f_ op_num_b_";
 
 const char* openpete_mod_filter_source_header(void) { return k_header; }
 
@@ -139,10 +142,24 @@ static int character_judge(openpete_mod_filter_source_t* o, const char* s, int d
     return refuse(o, line, "GLSL has no %c", c);
 }
 
+/** @brief Refuse a number's name in a directive, where the preprocessor would take it for 0 or for a macro.
+ *
+ * @param s The text at the beginning of a word.
+ * @return 0, or -1 when it is one. */
+static int number_in_directive(openpete_mod_filter_source_t* o, const char* s, const openpete_mod_filter_text_t* t, int line) {
+    size_t len = 0;
+    while (id_char(s[len])) len++;
+    for (int k = 0; k < t->params; k++)
+        if (strlen(t->param[k].name) == len && memcmp(s, t->param[k].name, len) == 0)
+            return refuse(o, line, "%s has no value yet where the lines with # are read", t->param[k].name);
+    return 0;
+}
+
 /** @brief Look through the file for what the preprocessor drops or reports in another line: directives, characters GLSL does not have, a comment without an end.
  *
  * @return 0, or -1 when the text is refused. */
-static int scan(openpete_mod_filter_source_t* o, const char* s) {
+static int scan(openpete_mod_filter_source_t* o, const char* s, const openpete_mod_filter_text_t* t) {
+    const char* const begin = s;
     int line = 1, fresh = 1, directive = 0;   /* fresh: only blanks and comments stand before this place in its line */
     for (long skip; *s; s += skip) {
         skip = comment_length(s);
@@ -154,6 +171,7 @@ static int scan(openpete_mod_filter_source_t* o, const char* s) {
             directive = 1;
         }
         if (character_judge(o, s, directive, line) != 0) return -1;
+        if (directive && id_char(*s) && (s == begin || !id_char(s[-1])) && number_in_directive(o, s, t, line) != 0) return -1;
         const int joins = joins_line(s), ends = *s == '\n';
         skip = joins ? 1 + (long)strcspn(s, "\n") : 1;
         line += ends || joins;
@@ -166,7 +184,7 @@ static int scan(openpete_mod_filter_source_t* o, const char* s) {
 /** @brief Copy a file's bytes into a text, a byte order mark as blanks and a lone carriage return as a line break, and look through it.
  *
  * @return The malloc'd text, or NULL when it is refused. */
-static char* read_source(openpete_mod_filter_source_t* o, const char* src, size_t len) {
+static char* read_source(openpete_mod_filter_source_t* o, const char* src, size_t len, const openpete_mod_filter_text_t* t) {
     if (len > OPENPETE_MOD_FILTER_FILE_MAX) {
         refuse(o, 0, "the file is larger than %u KB", OPENPETE_MOD_FILTER_FILE_MAX / 1024u);
         return NULL;
@@ -179,7 +197,7 @@ static char* read_source(openpete_mod_filter_source_t* o, const char* src, size_
     if (strncmp(s, "\xEF\xBB\xBF", 3) == 0) memset(s, ' ', 3);
     for (char* p = s; (p = strchr(p, '\r')) != NULL; p++)
         if (p[1] != '\n') *p = '\n';   /* a line's end to the compiler too */
-    if (scan(o, s) == 0) return s;
+    if (scan(o, s, t) == 0) return s;
     free(s);
     return NULL;
 }
@@ -258,6 +276,20 @@ static int refuse_function(openpete_mod_filter_source_t* o, char* e) {
     return 0;
 }
 
+/** @brief Return the number of the filter's that is read in a line of the text, or NULL. */
+static const char* number_in_line(const openpete_mod_filter_text_t* t, int line) {
+    const char* s = t->text;
+    while (--line > 0 && s) s = (s = strchr(s, '\n')) ? s + 1 : NULL;
+    for (size_t at = 0; s && s[at] && s[at] != '\n'; at++) {
+        if (!id_char(s[at]) || (at && id_char(s[at - 1]))) continue;
+        for (int k = 0; k < t->params; k++) {
+            const size_t len = strlen(t->param[k].name);
+            if (strncmp(s + at, t->param[k].name, len) == 0 && !id_char(s[at + len])) return t->param[k].name;
+        }
+    }
+    return NULL;
+}
+
 /** @brief Turn the compiler's messages into the refusal: its first error, or a line for one that names no cause.
  *
  * @param log The messages; changed.
@@ -284,6 +316,8 @@ static int refuse_compile(openpete_mod_filter_source_t* o, const openpete_mod_fi
     if (strstr(e, "overloaded functions must have the same"))
         return refuse(o, line, "GLSL has a function with this name and these arguments already: give yours another name");
     if (strncmp(e, "'op_filter' :", 13) == 0) return refuse(o, 0, "op_filter needs another form: %s", openpete_mod_filter_form(t->sees_t));
+    const char* const number = strstr(e, "const") && line ? number_in_line(t, line) : NULL;
+    if (number) return refuse(o, line, "%s is not known when the shader is compiled, and a constant has to stand here", number);
     if (strncmp(e, "'' : ", 5) == 0) e += 5;   /* a message about no word */
     return refuse(o, line, "%s", e);
 }
@@ -483,6 +517,44 @@ static char* expand(openpete_mod_filter_source_t* o, const openpete_mod_filter_t
     return plain;
 }
 
+/** @brief Give the text its numbers: a variable for each, declared ahead of the first line, so that every line stays where it is.
+ *
+ * GLSL's own rules do the rest: a variable of a function hides one, and the
+ * module's reader refuses a write to it as to any global variable.
+ * @return The malloc'd text, or NULL when a name is refused or memory ran out. */
+static char* number_text(openpete_mod_filter_source_t* o, const openpete_mod_filter_text_t* t) {
+    static const struct { char type; const char* word; char call; } k[] = { { 'd', "float", 'f' }, { 'i', "int", 'i' }, { 'b', "bool", 'b' } };
+    const size_t cap = strlen(t->text) + (size_t)t->params * 64u + 1u;
+    char* const s = (char*)malloc(cap);
+    size_t at = 0;
+    if (!s) { (void)refuse_unsure(o, OPENPETE_MOD_FILTER_NO_MEMORY); return NULL; }
+    for (int i = 0; i < t->params; i++) {
+        const char* const name = t->param[i].name;
+        const size_t len = strlen(name);
+        if (openpete_mod_filter_engine_name(name, len) || openpete_mod_link_glsl_name(t->glsl, name, len) || strcmp(name, "main") == 0) {
+            (void)refuse(o, 0, "params: \"%s\" is a word of GLSL's or the engine's: take another name", name);
+            free(s);
+            return NULL;
+        }
+        int type = 0;
+        while (k[type].type != t->param[i].type) type++;
+        at += (size_t)snprintf(s + at, cap - at, "%s %s = op_num_%c_(%d); ", k[type].word, name, k[type].call, i);
+    }
+    memcpy(s + at, t->text, strlen(t->text) + 1);
+    return s;
+}
+
+/** @brief Return the place, from 1, of the first number that no line of the text reads, 0 for none. */
+static int number_idle(const openpete_mod_filter_text_t* t) {
+    for (int k = 0; k < t->params; k++) {
+        const size_t len = strlen(t->param[k].name);
+        const char* s = t->text;
+        while ((s = strstr(s, t->param[k].name)) != NULL && ((s > t->text && id_char(s[-1])) || id_char(s[len]))) s += len;
+        if (!s) return k + 1;
+    }
+    return 0;
+}
+
 /** @brief Judge a file whose macros are written out, and make it ready for a module.
  *
  * @param t The filter's row and its names of GLSL.
@@ -495,21 +567,30 @@ static int make(openpete_mod_filter_source_t* o, openpete_mod_filter_text_t* t, 
     }
     uint32_t* cost = NULL;
     int loops = 0;
+    const int idle = number_idle(t);
+    char* const numbered = number_text(o, t);
+    if (!numbered) return -1;
+    t->text = numbered;
     char* text = name(t, log);
     int rc = text ? judge(o, t, text, &cost, &loops, log) : refuse_unsure(o, OPENPETE_MOD_FILTER_NO_MEMORY);
     if (rc == 0) rc = guard(o, t, text, cost, loops, log);
+    o->notes.idle = idle;
     free(cost);
     free(text);
+    free(numbered);
     return rc;
 }
 
 int openpete_mod_filter_source_check(const char* src, size_t len, int footprint, int picks, int sees,
+                                     const openpete_mod_filter_param_t* param, int params,
                                      openpete_mod_filter_source_t* out) {
-    memset(out, 0, sizeof *out);
-    char* file = read_source(out, src, len);
-    if (!file) return -1;
     openpete_mod_filter_text_t t;
+    memset(out, 0, sizeof *out);
     memset(&t, 0, sizeof t);
+    t.param = param;
+    t.params = params;
+    char* file = read_source(out, src, len, &t);
+    if (!file) return -1;
     t.texels = openpete_mod_filter_texels(footprint);
     t.picks = picks;
     t.sees_t = sees != OPENPETE_MOD_FILTER_NOTHING;
