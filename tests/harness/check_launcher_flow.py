@@ -71,9 +71,18 @@ Cases:
             box's game; a disc of another game dropped on the page focuses that game's box when the
             page returns.
   mods-chip The Mods chip at the game page's top-left corner (page.mods in the manifest, also on the empty
-            library's page): key up and the d-pad up reach it, down and right return to the box, left and
-            up on it do nothing; Enter, South and a click each open the mods folder the loader reads
+            library's page): key up and the d-pad up reach it, down returns to the box, right moves to
+            the X while the update chip is hidden, left and up on it do nothing; Enter, South and a click each open the mods folder the loader reads
             (OPENPETE_LAUNCHER_OPEN_URL_STUB=1 logs the path and opens nothing), which is created.
+  close-x   The X at the top-right corner (close, close.panel). On the game page over two entries with the update
+            chip hidden: a click quits; the d-pad and the stick reach it right of the Mods chip, left goes back,
+            down returns to the box, up and right on it do nothing, East on it asks once, and South quits; so does
+            Enter. In the drawn picker right reaches it, left returns to the list, South quits; West on the page's X
+            opens the picker with the focus off the X, and closing it leaves the focus on the box. Over the message
+            panel one click quits. During work (a pick waiting for a held asset job) a click, and up then South,
+            take the window close's quit event, which stops the job; a pick made while the page's X has the focus
+            shows the progress view with the focus off it, so South there does nothing; a disc dropped while the X
+            has the focus returns to a page whose South starts its box's game. Every run exits 0.
   cursor-handoff  A click on a box (click=@box.spyro-1.frame) starts Spyro 1 with the pointer over the box,
             where the page shows the hand cursor; the game's first host pass logs SDL's current cursor, which
             must be SDL's default cursor (SDL_GetDefaultCursor), exit 0.
@@ -2495,7 +2504,7 @@ def case_mods_chip(a):
         ups = len(re.findall(r"command: focus up from box \d+ to the Mods chip", log))
         backs = len(re.findall(r"command: focus from the Mods chip back to box \d+", log))
         counts[tag] = (len(presses), ups, backs)
-        want = {"keys": (["Enter or South"] * 2, 2, 1), "pad": (["Enter or South"], 2, 2),
+        want = {"keys": (["Enter or South"] * 2, 2, 1), "pad": (["Enter or South"], 2, 1),
                 "click": (["click"], 0, 0)}[tag]
         if presses != want[0] or ups != want[1] or backs != want[2]:
             bad.append(f"{tag}: presses {presses}, ups {ups}, backs {backs}; want {want}")
@@ -2513,6 +2522,128 @@ def case_mods_chip(a):
         if rc != 0:
             bad.append(f"{tag}: exit {rc}")
     return verdict("mods-chip", bad, ", ".join(f"{k} (presses, ups, backs) {v}" for k, v in counts.items()))
+
+
+X_PRESSED = r"command: X pressed \((%s)\): the window's close is posted"
+X_KEYS = "Enter, Space or South"
+PAGE_QUIT = r"command: quit \(Escape, the window closed or a quit event"
+
+
+def chip_moves(log):
+    """The focus moves among the box, the top chips and the X the log names, in order, as the targets' names."""
+    return [m.group(1) for m in re.finditer(
+        r"command: focus (?:up from box \d+ to|from (?:the [\w ]+?) (?:back )?to) (the Mods chip|the update chip|the X|box \d+)",
+        log)]
+
+
+def close_page_legs(a, d, bad):
+    """The X on the game page: a click, the pad's and the stick's whole way with South, and Enter."""
+    pad = inputs("pad=up", "pad=right", "pad=left", "stick=x:20000", "stick=x:0", "pad=down", "stick=y:-20000",
+                 "stick=y:0", "pad=right", "pad=right", "pad=up", "pad=east", "pad=south", 5000, "quit")
+    legs = {"click": (inputs("click=@close", 5000, "quit"), "click", []),
+            "pad": (pad, X_KEYS, ["the Mods chip", "the X", "the Mods chip", "the X", "box 0", "the Mods chip", "the X"]),
+            "enter": (inputs("key=up", "key=right", "key=enter", 5000, "quit"), X_KEYS, ["the Mods chip", "the X"])}
+    for tag, (acts, how, moves) in legs.items():
+        rc, log = input_run(a, d, tag, acts)
+        bad += [f"{tag}: {x}" for x in ordered(log, X_PRESSED % how, PAGE_QUIT)]
+        if chip_moves(log) != moves:
+            bad.append(f"{tag}: focus moves {chip_moves(log)}, want {moves}")
+        if rc != 0 or "scripted input: quit" in log or "game picked" in log:
+            bad.append(f"{tag}: exit {rc}, the harness's own quit {'ran' if 'scripted input: quit' in log else 'not run'}")
+        if tag == "pad" and (len(re.findall(r"does nothing on the X", log)) != 2 or
+                             len(re.findall(r"command: quit asked", log)) != 1):
+            bad.append("pad: right and up on the X are not inert, or East on it did not ask once")
+
+
+def close_picker_legs(a, d, bad):
+    """The X beside the drawn picker, and the page's focus after a picker opened from the X."""
+    env = {"GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0", "OPENPETE_LAUNCHER_PICKER_ROOTS": d}
+    rc, log = input_run(a, d, "picker", inputs("key=space", 1000, "pad=right", "pad=left", "pad=right", "pad=south",
+                                               5000, "quit"), extra=env)
+    bad += [f"picker: {x}" for x in ordered(log, r"picker: open", r"command: focus to the X", r"command: focus off the X",
+                                            r"command: focus to the X", X_PRESSED % X_KEYS,
+                                            r"command: quit \(the window closed\)")]
+    if rc != 0 or "scripted input: quit" in log:
+        bad.append(f"picker: exit {rc}, or the X did not quit")
+    rc, log = input_run(a, d, "picker-west", inputs("pad=up", "pad=right", "pad=west", 1000, "pad=south", "key=escape",
+                                                    "key=right", "click=@close", 5000, "quit"), extra=env)
+    bad += [f"picker-west: {x}" for x in ordered(
+        log, r"command: focus from the X back to box 0", r"picker: open", r"scripted input: pad=south", r"picker: in ",
+        r"picker: closed", r"command: focus right from box 0 to box 1", X_PRESSED % "click", PAGE_QUIT)]
+    if rc != 0 or "scripted input: quit" in log or len(re.findall(X_PRESSED % ".*", log)) != 1:
+        bad.append(f"picker-west: exit {rc}, or South in the picker pressed the X")
+
+
+def close_panel_leg(a, d, bad):
+    """One click on the X while the message panel shows quits."""
+    cue = write_image(d, "zero", bytes(600 * SECTOR))
+    rc, log = cl.launch(a.binary, d, "panel", ["--launcher-window", "1280x800"],
+                        {"OPENPETE_LAUNCHER_DROP": cue, "OPENPETE_LAUNCHER_PICK_DELAY_MS": "500",
+                         "OPENPETE_LAUNCHER_INPUT": "4000:click=@close,9000:quit"}, timeout=300)
+    bad += [f"panel: {x}" for x in ordered(log, r"error panel drawn", X_PRESSED % "click",
+                                           r"error panel dismissed \(quit\)", PAGE_QUIT)]
+    if rc != 0 or "scripted input: quit" in log:
+        bad.append(f"panel: exit {rc}, or the X did not quit")
+
+
+def close_work_legs(a, root, bad):
+    """The X while a pick waits for its game's held asset job: a click, and the pad after a pick made with the page's X focused."""
+    held = r"the pick of spyro-1 waits for its running launch-time job"
+    page = "1500:pad=up,1800:pad=right,"
+    legs = {"work-click": ("", "work+800:click=@close", "click"),
+            "work-pad": (page, "work+800:pad=south,work+1100:pad=up,work+1400:pad=down,work+1700:pad=south,"
+                               "work+2000:pad=right,work+2300:pad=south", X_KEYS)}
+    for tag, (before, acts, how) in legs.items():
+        d = os.path.join(root, tag)
+        os.makedirs(d)
+        seed_built(a, d, "spyro-1", 1) if has_first_boot(a) else seed_entry(d, "spyro-1", 1)
+        rc, log, probs = cl.gated_launch(
+            a.binary, d, tag, ["--launcher-window", "1280x800", "--frame-limit", "30"],
+            dict(PICK1, OPENPETE_ASSET_JOB_DELAY_MS="60000", OPENPETE_LAUNCHER_PICK_DELAY_MS="3000",
+                 OPENPETE_LAUNCHER_INPUT=before + acts), [cl.Gate("work", held)], timeout=300)
+        bad += [f"{tag}: {x}" for x in probs]
+        bad += [f"{tag}: {x}" for x in ordered(
+            log, *([r"command: focus from the Mods chip to the X"] if before else []), held,
+            *([r"command: focus to the X", r"command: focus off the X", r"command: focus to the X"] if before else []),
+            X_PRESSED % how, r"quit during work \(quit event\)", r"launcher assets of spyro-1 not updated \(stopped\)",
+            r"quit during work: the work stopped and the launcher closed")]
+        if rc != 0 or "handed to the game" in log or len(re.findall(X_PRESSED % ".*", log)) != 1:
+            bad.append(f"{tag}: exit {rc}, {len(re.findall(X_PRESSED % '.*', log))} presses (want 1), or the game started")
+
+
+def close_drop_leg(a, root, bad):
+    """A disc dropped while the X has the focus: the page returns on its game's box, which South starts."""
+    d = os.path.join(root, "drop")
+    os.makedirs(d)
+    seed_entry(d, "spyro-1", 4000000001)
+    rc, log, probs = cl.gated_launch(
+        a.binary, d, "drop", ["--launcher-window", "1280x800", "--frame-limit", "5"],
+        {"OPENPETE_LAUNCHER_DROP": disc_cue("spyro-3"), "OPENPETE_LAUNCHER_PICK_DELAY_MS": "2500",
+         "OPENPETE_LAUNCHER_INPUT": "1500:pad=up,1800:pad=right,back+500:pad=south"},
+        [cl.Gate("back", r"command: focus starts on box \d+ \(spyro-3")], timeout=900)
+    bad += [f"drop: {x}" for x in probs]
+    bad += [f"drop: {x}" for x in ordered(log, r"command: focus from the Mods chip to the X", r"scripted drop",
+                                          r"command: focus starts on box \d+ \(spyro-3",
+                                          r"command: activate box \d+ \(spyro-3\)", r"game picked: spyro-3")]
+    if rc != 0 or re.search(X_PRESSED % ".*", log):
+        bad.append(f"drop: exit {rc}, or South pressed the X")
+
+
+def case_close_x(a):
+    """The X closes the launcher by the window close's path, by mouse, keys and pad, on every screen; the focus
+    never reaches it without a direction pressed there."""
+    bad = []
+    root = cl.case_dir(a.out, "close-x")
+    d = os.path.join(root, "page")
+    os.makedirs(d)
+    seed_entry(d, "spyro-1", 2)
+    seed_entry(d, "spyro-2", 1)
+    close_page_legs(a, d, bad)
+    close_picker_legs(a, d, bad)
+    close_panel_leg(a, d, bad)
+    close_work_legs(a, root, bad)
+    close_drop_leg(a, root, bad)
+    return verdict("close-x", bad, "9 runs: page 3, picker 2, panel 1, work 2, drop 1")
 
 
 def case_cursor_handoff(a):
@@ -3398,7 +3529,7 @@ CASES = {"startup": case_startup, "resolution": case_resolution, "multi-install"
          "exit-return": case_exit_return, "exit-return-env": case_exit_return_env, "exit-return-step": case_exit_return_step,
          "exit-return-live-step": case_exit_return_live_step, "exit-direct": case_exit_direct, "exit-close": case_exit_close,
          "exit-fullscreen": case_exit_fullscreen,
-         "mods-chip": case_mods_chip, "unsupported-mark": case_unsupported_mark,
+         "mods-chip": case_mods_chip, "close-x": case_close_x, "unsupported-mark": case_unsupported_mark,
          "quit-page-sigterm": case_quit_page_sigterm, "error-refuse": case_error_refuse,
          "error-staged": case_error_staged, "error-build": case_error_build, "ingest-retry": case_ingest_retry,
          "error-link": case_error_link, "cursor-handoff": case_cursor_handoff}

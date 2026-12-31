@@ -5,7 +5,8 @@
  * with no dome; a click on the level chip shows the next level's dome
  * (launcher_sky_next). The game page adds the Mods chip at the top-left
  * corner (launcher_mods_chip_draw) and the update chip at the top right
- * (launcher_update_chip_draw). Each is one line of the body font at 10 layout px on
+ * (launcher_update_chip_draw), left of the X every screen before the
+ * hand-off draws in that corner (launcher_close_chip_draw). Each is one line of the body font at 10 layout px on
  * a chip (padding 8 x 6 layout px, 12 layout px from the window's edges),
  * drawn through the shape pass and recorded in the element manifest as
  * status.shaders and status.skybox (their boxes <id>.panel, the spinner
@@ -18,10 +19,12 @@
 
 /* The corner chips' metrics, layout px: the text size (as ProggyClean,
  * launcher_push_body_font), the padding around the line, the margin to the
- * window's edges, and the spinner's gap before the text. */
+ * window's edges, the gap kept beside a chip, and the spinner's gap before
+ * the text. */
 constexpr float kCornerPx = 10.0f;
 constexpr float kCornerPadX = 8.0f, kCornerPadY = 6.0f;
 constexpr float kCornerMargin = 12.0f;
+constexpr float kCornerGap = 8.0f;
 constexpr float kSpinGap = 6.0f;
 
 /** @brief Draw the corner chips for one present: the shader compile's chip while the launcher's precompile runs and @p shader_step is false, and the level chip while a dome shows; a click on the level chip starts the crossfade to the next dome.
@@ -50,7 +53,19 @@ void launcher_corner_chips_draw(float scale, bool shader_step);
  * @return true when a left click pressed it this present. */
 bool launcher_mods_chip_draw(float scale, bool focused);
 
-/** @brief Draw the update chip at the window's top-right corner, the corner chips' metrics mirrored to the top edge; a button the caller acts on through launcher_update_press.
+/** @brief Draw the X at the window's top-right corner: a chip as tall as the corner chips' line, kCornerMargin from the top and right edges, holding a drawn X; a button that closes the launcher.
+ *
+ * The X is two strokes with round caps, 7 layout px wide and tall, of the
+ * spinner's stroke, centred in the chip, whose width is a square of
+ * kCornerPx between the paddings. Recorded in the element manifest as close
+ * (its box close.panel). The keyboard and pad focus draws it in the title's
+ * orange; the pointer over it is the hand cursor.
+ * @param scale Window pixels per layout pixel.
+ * @param focused true while the keyboard or pad focus is on it.
+ * @return true when a left click pressed it this present. */
+bool launcher_close_chip_draw(float scale, bool focused);
+
+/** @brief Draw the update chip on the window's top edge, ending kCornerGap before the X's chip, so a longer line reaches further left; a button the caller acts on through launcher_update_press.
  *
  * The line names the view: "Check for updates", "Checking for updates..."
  * with the spinner, "Failed to check for updates" with a red light,

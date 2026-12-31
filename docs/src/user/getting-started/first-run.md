@@ -53,11 +53,13 @@ not exist yet.
 | Move the focus to the **Mods** chip, and back to the boxes | ++up++, then ++down++ | D-pad, left stick | |
 | Move the focus from the **Mods** chip to the [update chip](updates.md), and back | ++right++, then ++left++ | D-pad, left stick | |
 | Open the mods folder | ++enter++ on the **Mods** chip | South face button on it | click the **Mods** chip |
+| Move the focus from the update chip to the X, and back | ++right++, then ++left++ | D-pad, left stick | |
 | Press the update chip | ++enter++ on the chip | South face button on it | click the chip |
-| Quit | ++esc++, or close the window | East face button (Xbox B), twice | |
+| Quit | ++esc++, or ++enter++ or ++space++ on the X | East face button (Xbox B), twice, or the South face button on the X | click the X, or close the window |
 
-While the update chip is hidden, ++right++ on the **Mods** chip returns to the
-boxes. The focused **Mods** chip draws its name in orange. After a key or a pad button
+The X is in the top-right corner. It quits at once. While the update chip is
+hidden, ++right++ on the **Mods** chip moves to the X. The focused chip draws
+its text or its X in orange, and ++down++ returns to the boxes. After a key or a pad button
 moves the focus, it stays on that box until the mouse moves. The first press
 of the East face button shows **Press again to quit**; a second press within
 2 seconds quits, and otherwise the message goes away.
@@ -116,6 +118,8 @@ folder lists its folders, then its `.cue` and `.bin` files.
 | Open the folder, or choose the image | ++enter++ | South face button (Xbox A) | click the row |
 | Go up one folder; from the first list, close | ++left++ | East face button (Xbox B) | click `..` |
 | Close | ++esc++ | | |
+| Move the focus to the X, and back to the list | ++right++, then ++left++ | D-pad, left stick | |
+| Quit | ++enter++ or ++space++ on the X | South face button on the X | click the X |
 
 A chosen image is added as a dropped one is.
 
@@ -149,7 +153,9 @@ starts its game straight away, unless it is an
 shows on the game page first.
 
 ++esc++ or closing the window quits at once: the window closes and OpenPete
-exits as soon as the work in progress stops. The East face button asks
+exits as soon as the work in progress stops. So does the X in the top-right
+corner: click it, or press ++up++ or ++right++ to focus it and ++enter++,
+++space++ or the South face button to press it. The East face button asks
 first, as on the game page, with **Press again to quit** in place of the
 step. A copy stopped this way leaves nothing in the library. A compile
 stopped this way runs again the next time OpenPete starts.
@@ -167,8 +173,8 @@ last line opens the row in your web browser and leaves the message shown.
 ++enter++ or the pad's south button opens the same row and closes the
 message. Any other key, button or click closes the message and does nothing
 else;
-++esc++, closing the window and a dropped disc still act as they do on the
-page.
+++esc++, a click on the X, closing the window and a dropped disc still act as
+they do on the page.
 
 The message names the disc image's file and, once read, its serial; "..."
 below stands for the file name:
