@@ -610,9 +610,9 @@ pss_file "its step asks for another try: a listed one too" 'scale = 4'
 pss_without "its step asks for another try" 3
 pss_optional optional-store
 printf '[gen]\nscale = 1\nother = 1\n' > "$PSP/config.toml"
-mkdir -p "$PSR/data/openpete/prepared"; chmod 555 "$PSR/data/openpete/prepared"
+mkdir -p "$PSR/state/openpete/cache/prepared"; chmod 555 "$PSR/state/openpete/cache/prepared"
 OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.other=3:p pss_run 400
-chmod 755 "$PSR/data/openpete/prepared"
+chmod 755 "$PSR/state/openpete/cache/prepared"
 pss_file "nothing can be stored: a setting is saved" 'other = 3'
 pss_without "nothing can be stored" 2
 # One that has its files keeps them: a setting they cannot be made for is not taken.
@@ -652,9 +652,9 @@ ps_says "a step longer than two polls that fails: the new code runs" 'probe: NEW
 pss_optional optional-restless
 printf '[gen]\nmode = "tardy"\n' > "$PSP/config.toml"
 pss_shaders 40
-mkdir -p "$PSP/data" "$PSR/data/openpete/prepared"; chmod 555 "$PSR/data/openpete/prepared"
+mkdir -p "$PSP/data" "$PSR/state/openpete/cache/prepared"; chmod 555 "$PSR/state/openpete/cache/prepared"
 rm -f "${PSL:?}"
-( ps_line 'probe: entered' 1; chmod 755 "$PSR/data/openpete/prepared"
+( ps_line 'probe: entered' 1; chmod 755 "$PSR/state/openpete/cache/prepared"
   sed -i 's/probe: scale at entry/probe: NEWCODE scale at entry/' "$PSP/src/main.c"
   for ((i = 1; i < 60; i++)); do
       echo "$i" > "$PSP/data/extra.txt.new"; touch -d "2001-01-01 +$i minutes" "$PSP/data/extra.txt.new"
@@ -714,7 +714,7 @@ pss_count "nothing is told of a cancel" 'prepare-probe: notice: ' 0
 
 say "prepare step in the Mods tab: Rebuild and Delete"
 pss_mods menu-delete; pss_disc
-PSD="$PSR/data/openpete/prepared"
+PSD="$PSR/state/openpete/cache/prepared"
 for m in gone-mod lost-mod; do
     mkdir -p "$PSD/$m"; cp -r "$(ps_store)" "$PSD/$m/spyro-2"
     for d in "$PSD/$m/spyro-2"/[0-9a-f]*-[0-9]*/; do head -c 3000000 /dev/zero > "$d/more.bin"; done
@@ -725,7 +725,7 @@ pss_told "one notice for it" 'FILES READY' 1
 pss_row "the size of what there was" 'Made from your disc: (less than 1|[0-9]+) MB'
 ps_says "Delete was pressed" 'pressed by the harness: mod prepare-probe button Delete'
 pss_row "none after Delete" 'Made from your disc: none'
-if [ -z "$(find "$PSR/data/openpete/prepared/prepare-probe" -name '*.bin' 2> /dev/null)" ]; then ok "the files are gone"; else bad "Delete left files"; fi
+if [ -z "$(find "$PSR/state/openpete/cache/prepared/prepare-probe" -name '*.bin' 2> /dev/null)" ]; then ok "the files are gone"; else bad "Delete left files"; fi
 ps_says "a mod that is not installed has a row" 'row census: mod gone-mod stored: gone-mod, Spyro 2: [0-9]+ MB \(mod not installed\)'
 if [ -z "$(find "$PSD/gone-mod" "$PSD/lost-mod" -type f ! -name .lock)" ]; then ok "two Deletes at once take the files of both"
 else bad "two Deletes at once left $(find "$PSD/gone-mod" "$PSD/lost-mod" -type f ! -name .lock | sed "s,$PSD/,," | head -2 | tr '\n' ' ')"; fi

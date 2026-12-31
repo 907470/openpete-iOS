@@ -2053,7 +2053,7 @@ static void report_layout(FILE *out) {
         { "cards", 0 }, { "states", 1 }, { "logs", 0 },
     };
     static const char *const kData[] = { "library", "mods", "assets", "bk2", "screenshots",
-                                         "bugreports", "prepared" };
+                                         "bugreports" };
     char dir[CFG_PATH_MAX];
     fprintf(out, "  layout: %s\n",
             openpete_paths_portable() ? "portable (next to the exe)" : "per-user directories");
@@ -2064,6 +2064,8 @@ static void report_layout(FILE *out) {
     for (size_t i = 0; i < sizeof kData / sizeof kData[0]; i++)
         if (openpete_paths_data_dir(kData[i], dir, sizeof dir, 0) == 0)
             fprintf(out, "  %-8s %s\n", kData[i], dir);
+    if (openpete_paths_prepared_dir(dir, sizeof dir, 0) == 0)
+        fprintf(out, "  %-8s %s\n", "prepared", dir);
 }
 
 /** @brief Print the report's line of settings files, each absent or unreadable one marked.

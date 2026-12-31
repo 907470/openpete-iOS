@@ -67,7 +67,7 @@ typedef struct openpete_prep_disc {
 
 /** What a result depends on. The arrays and texts belong to the caller. */
 typedef struct openpete_prep_inputs {
-    const char* root;     /**< The store's directory: openpete_paths_data_dir("prepared"). */
+    const char* root;     /**< The store's directory: openpete_paths_prepared_dir. */
     const char* mod_id;
     const char* game;     /**< The running game. */
     const char* mod_dir;

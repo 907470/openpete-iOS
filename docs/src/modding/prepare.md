@@ -119,7 +119,7 @@ step, and the log has these lines among others:
 
 ```
 mod:boot-note: prepare: run started (key 5e87b44c65be8f08)
-mods: boot-note: prepared files: .../prepared/boot-note/spyro-1/5e87b44c65be8f08-1/files
+mods: boot-note: prepared files: .../cache/prepared/boot-note/spyro-1/5e87b44c65be8f08-1/files
 mod:boot-note: the disc boots BOOT = cdrom:\SCUS_942.28;1
 ```
 
@@ -275,9 +275,11 @@ full, which takes a few seconds at the first start; the progress screen then sho
 
 ### Where the files are
 
-The files stand outside the mod's folder, in `prepared/<mod id>/<game>/` of
-openpete's data folder; `openpete --config-report` prints the path of
-`prepared`. An update of the mod does not touch them, and a bug report does not
+The files stand outside the mod's folder, in
+`cache/prepared/<mod id>/<game>/`; `openpete --config-report` prints the path
+up to `prepared` ([File locations](../user/help/file-locations.md)). The player
+may delete `cache/` at any time while no game runs, and the step then runs
+again. An update of the mod does not touch them, and a bug report does not
 contain them. openpete keeps the results of the three keys used last for each
 mod and game, so a setting that the player sets back needs no new run.
 

@@ -85,6 +85,19 @@ def sandbox_link_cache(root):
         os.symlink(sandbox_cache_dir(), cache)
 
 
+def sandbox_own_cache(root):
+    """Give root a cache directory of its own in place of the link to the shared one.
+
+    The game keeps the files that mods' prepare steps make in cache/prepared, so runs of roots that share the
+    cache find each other's. A run there starts with a cold pipeline cache unless OPENPETE_PIPELINE_CACHE_DIR
+    names the shared directory (sandbox_cache_dir).
+    """
+    cache = os.path.join(root, "state", "openpete", "cache")
+    if os.path.islink(cache):
+        os.unlink(cache)
+    os.makedirs(cache, exist_ok=True)
+
+
 def sandbox_xdg(root):
     """The XDG config, state and data bases under root/xdg, as a dict; root/xdg/state/openpete/cache is linked
     to the shared pipeline cache.

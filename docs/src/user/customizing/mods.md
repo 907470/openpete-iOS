@@ -117,7 +117,8 @@ or a setting changes in a way that needs other files.
 
 The files take disk space, for each mod and each game. The
 [Mods tab](../playing/dev-overlay.md#files-a-mod-makes) shows how much and
-deletes them, also those of a mod you have removed.
+deletes them, also those of a mod you have removed. They are kept in the
+[`cache` folder](../help/file-locations.md#what-openpete-writes).
 
 ## Mods and Spyro 3's anti-piracy checks
 

@@ -83,7 +83,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts" / "lib"))
-from hostenv import mem_claim, sandbox, sandbox_link_cache, sandbox_run_root  # noqa: E402
+from hostenv import mem_claim, sandbox, sandbox_own_cache, sandbox_run_root  # noqa: E402
 import build_lock  # noqa: E402
 
 ARR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -244,7 +244,10 @@ def write_fixture(mod_dir: Path, fixture: Path):
 
 
 def sandbox_env(sbroot: str, mod_dir: Path):
-    """The environment of a run in the sandbox root, whose library gets the discs the mod names."""
+    """The environment of a run in the sandbox root, whose library gets the discs the mod names.
+
+    The root keeps the files of prepare steps to itself, so a step runs in every fresh root."""
+    sandbox_own_cache(sbroot)
     env = dict(os.environ)
     env["OPENPETE_VIBRATION"] = "0"
     env["OPENPETE_SANDBOX"] = sbroot
@@ -617,7 +620,7 @@ def store_root(store: Path, mod_dir: Path, ap) -> str:
         ap.error(f"--store {store} holds other files; name an empty or a new directory")
     sandbox()  # waits out a timing window
     root.mkdir(parents=True, exist_ok=True)
-    sandbox_link_cache(str(root))
+    sandbox_own_cache(str(root))
     (root / "cards").mkdir(exist_ok=True)
     return str(root)
 

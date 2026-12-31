@@ -63,7 +63,7 @@ outlast a fresh unpack and a new version of the zip: `data/` moves into the new
 tree, and so does a `config.toml` the player changed.
 
 Files that a mod makes from the player's disc stand in no mod folder: the
-[prepare step](prepare.md) writes them, and openpete keeps them in `prepared/`.
+[prepare step](prepare.md) writes them, and openpete keeps them in `cache/prepared/`.
 A fresh unpack and a new version of the zip leave them as they are, and they
 are made again only when [an input of the step](prepare.md#when-the-files-are-made-again)
 changed.

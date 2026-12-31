@@ -646,6 +646,10 @@ int openpete_paths_game_state_dir(const char* leaf, const char* game, char* out,
     return 0;
 }
 
+int openpete_paths_prepared_dir(char* out, size_t cap, int create) {
+    return openpete_paths_game_state_dir("cache", "prepared", out, cap, create);
+}
+
 /** @brief Adopt <exe dir>/<leaf> when it exists and is writable, writing it to out.
  *
  * The library, mods, user assets and recordings were exe-relative on every
@@ -827,7 +831,7 @@ int openpete_paths_same_text(const char* a, const char* b) {
 static int sandbox_real_dirs(char dirs[OPP_REAL_MAX][OPP_PATH_MAX]) {
     static const char* const k_exe_leaves[] = {
         "cards", "states", "logs", "cache", "library", "modules", "mods", "assets",
-        "bk2", "screenshots", "bugreports", "prepared", "openpete.toml", "openpete-devui.ini"};
+        "bk2", "screenshots", "bugreports", "openpete.toml", "openpete-devui.ini"};
     int n = 0;
     for (int cls = 0; cls < 3; cls++)
         if (user_openpete_dir(dirs[n], OPP_PATH_MAX, 0, cls, 1) == 0) n++;
@@ -872,7 +876,7 @@ static int sandbox_refuse_if_real(const char* path, const char* what,
 static int sandbox_check_resolved(char dirs[OPP_REAL_MAX][OPP_PATH_MAX], int n) {
     static const char* const k_state[] = {"cards", "states", "logs", "cache"};
     static const char* const k_data[] = {"library", "modules", "mods", "assets",
-                                         "bk2", "screenshots", "bugreports", "prepared"};
+                                         "bk2", "screenshots", "bugreports"};
     char p[OPP_PATH_MAX];
     for (int cls = 0; cls < 3; cls++)
         if (user_openpete_dir(p, sizeof p, 0, cls, 0) == 0 &&

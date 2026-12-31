@@ -8368,7 +8368,7 @@ static int prep_inputs_make(const struct openpete_mod* mod, const openpete_mod_c
     p->images = calloc((size_t)n + 1, sizeof *p->images);
     if (!loaded) loaded = p->config = openpete_mod_config_read_edited(mod->dir, mod->log_tag, edits ? edits->n : 0, edits ? edits->rows : NULL);
     if (!p->files || !p->settings || !p->discs || !p->images || !loaded ||
-        openpete_paths_data_dir("prepared", p->root, sizeof p->root, 1) != 0) {
+        openpete_paths_prepared_dir(p->root, sizeof p->root, 1) != 0) {
         prep_inputs_free(p);
         return -1;
     }
@@ -9586,7 +9586,7 @@ int openpete_mods_stored(openpete_mods_stored_t* rows, int cap) {
 int openpete_mods_stored_open(const char* id, const char* game) {
     char root[OPENPETE_PATH_MAX], dir[OPENPETE_PATH_MAX + 128];
     if (!openpete_prep_path_ok(id) || !openpete_prep_path_ok(game) ||
-        openpete_paths_data_dir("prepared", root, sizeof root, 0) != 0)
+        openpete_paths_prepared_dir(root, sizeof root, 0) != 0)
         return -1;
     snprintf(dir, sizeof dir, "%s/%s/%s", root, id, game);
     return folder_show(dir, "stored files");

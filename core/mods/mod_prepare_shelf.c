@@ -120,7 +120,7 @@ static int pass_start(const char* id, const char* game) {
     if (!p) return -1;
     snprintf(p->id, sizeof p->id, "%s", id);
     snprintf(p->game, sizeof p->game, "%s", game);
-    if (openpete_paths_data_dir("prepared", p->root, sizeof p->root, 0) != 0 ||
+    if (openpete_paths_prepared_dir(p->root, sizeof p->root, 0) != 0 ||
         !(p->job = mod_prep_submit_to(MOD_PREP_LOOKUPS, "storage", pass_run, p, NULL))) {
         free(p);
         return -1;

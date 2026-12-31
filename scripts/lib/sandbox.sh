@@ -27,6 +27,9 @@
 # shared directory itself in OPENPETE_PIPELINE_CACHE_DIR. A root on a Windows
 # drive (OPENPETE_SANDBOX_PARENT=/mnt/c/...) gets a plain directory instead,
 # and a run there starts with a cold pipeline cache.
+# The files that mods' prepare steps make stand in cache/prepared, so roots
+# with the link share them too. A harness whose runs must make their own makes
+# ROOT/state/openpete/cache a directory first (hostenv.sandbox_own_cache).
 #
 # OPENPETE_CARD_DIR is exported as <root>/cards for the harnesses that make
 # per-run card directories inside it (scripts/lib/game.sh pg_capture).
