@@ -56,10 +56,24 @@ EOF
 # ft_tables - the table lines of a log on stdin, without their numbers.
 ft_tables() { sed -n 's/.*texture filter table [0-9]*: //p'; }
 
-# ft_leg <label> <want> <log text> - PASS when the run's tables are the wanted ones.
+# ft_game <arguments of run_game> - a run, its exit code behind its log.
+ft_game() {
+    run_game "$@"
+    ft_end $?
+}
+
+# ft_end <code> - the line that says how a run ended; a log without it, or with
+# another code than 0, is of a run that shows nothing.
+ft_end() { echo "[ft-run] ended: $1"; }
+
+# ft_ended <log text> - whether the run came to its own end.
+ft_ended() { [ "$(printf '%s\n' "$1" | sed -n 's/^\[ft-run\] ended: //p')" = 0 ]; }
+
+# ft_leg <label> <want> <log text> - PASS when the run came to its end and its tables are the wanted ones.
 ft_leg() {
     local got; got="$(printf '%s\n' "$3" | ft_tables)"
-    if [ "$got" = "$2" ]; then ok "$1"
+    if ! ft_ended "$3"; then bad "$1: the run did not come to its end: $(printf '%s\n' "$3" | grep '^\[ft-run\]' || echo 'no exit code')"
+    elif [ "$got" = "$2" ]; then ok "$1"
     else
         bad "$1"
         printf 'got:\n%s\nwant:\n%s\n' "$got" "$2" | sed 's/^/[modtest]     /'
@@ -83,19 +97,19 @@ ft_mod "$ft" ft-code
 ft_c "$ft" ft-code
 printf 'ft-plain\nft-code\n' > "$ft/enabled.txt"
 for id in ft-plain ft-code; do
-    out="$(run_game "$ft" "$FT_FRAMES" --texture-filter "mod:$id")"
+    out="$(ft_game "$ft" "$FT_FRAMES" --texture-filter "mod:$id")"
     ft_leg "$id is drawn from the start" "mod:$id $FT_ON" "$out"
     ft_early "$id" "$out"
 done
 
 say "texture filters: switched off and on, a reload, a config load without one"
 out="$(OPENPETE_MODS_TOGGLE='20:ft-code:0,40:ft-code:1' OPENPETE_MODS_CFG_APPLY='60:ft-code:n=1' \
-       run_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-code)"
+       ft_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-code)"
 ft_leg "off, on, reloaded" "mod:ft-code $FT_ON
 mod:ft-code $FT_NONE, SWITCHED OFF
 mod:ft-code $FT_ON
 mod:ft-code $FT_ON" "$out"
-out="$(OPENPETE_MODS_CFG_APPLY='60:ft-plain:n=1' run_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-plain)"
+out="$(OPENPETE_MODS_CFG_APPLY='60:ft-plain:n=1' ft_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-plain)"
 ft_leg "an Apply to a mod without C changes no table" "mod:ft-plain $FT_ON" "$out"
 
 say "texture filters: a mod that is not there, is not in the list, is of another game"
@@ -103,16 +117,16 @@ other=spyro-1; [ "$PG_GAME" != spyro-1 ] || other=spyro-2
 ft_mod "$ft" ft-other "$other"
 ft_mod "$ft" ft-idle
 for leg in "ft-gone:NOT INSTALLED" "ft-idle:SWITCHED OFF" "ft-other:NOT FOR THIS GAME"; do
-    out="$(run_game "$ft" "$FT_FRAMES" --texture-filter "mod:${leg%%:*}")"
+    out="$(ft_game "$ft" "$FT_FRAMES" --texture-filter "mod:${leg%%:*}")"
     ft_leg "${leg%%:*}: ${leg#*:}" "mod:${leg%%:*} $FT_NONE, ${leg#*:}" "$out"
 done
 ft_mod "$ft" ft-alone
 sed -i 's/^sim_mutative/deps = ["ft-gone"]\n&/' "$ft/ft-alone/mod.toml"
 echo ft-alone > "$ft/enabled.txt"
-out="$(run_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-alone)"
+out="$(ft_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-alone)"
 ft_leg "a mod whose dependency is missing: NOT LOADED" "mod:ft-alone $FT_NONE, NOT LOADED" "$out"
 mkdir -p "$WORK/filters-none"
-out="$(run_game "$WORK/filters-none" "$FT_FRAMES" --texture-filter mod:ft-gone)"
+out="$(ft_game "$WORK/filters-none" "$FT_FRAMES" --texture-filter mod:ft-gone)"
 ft_leg "a run without any mod" "mod:ft-gone $FT_NONE, NOT INSTALLED" "$out"
 ft_early "a run without any mod" "$out"
 
@@ -122,7 +136,7 @@ printf 'void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[
 ft_mod "$ft" ft-typo
 sed -i 's/^terrain = /ground = /' "$ft/ft-typo/mod.toml"
 printf 'ft-wrong\nft-typo\n' > "$ft/enabled.txt"
-out="$(run_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-wrong)"
+out="$(ft_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-wrong)"
 ft_leg "ft-wrong: SHADER ERROR" "mod:ft-wrong $FT_NONE, SHADER ERROR" "$out"
 n="$(printf '%s\n' "$out" | grep -c 'ft-wrong/shaders/soft.glsl:3: .*fwidth')"
 if [ "$n" = 1 ] && grep -q '^shaders/soft.glsl:3: .*fwidth' "$ft/ft-wrong/.build/shaders/shaders_soft.glsl.log"; then
@@ -132,16 +146,16 @@ else
 fi
 n="$(printf '%s\n' "$out" | grep -c 'ft-typo/mod.toml: .*there is no channel "ground"')"
 if [ "$n" = 1 ]; then ok "one line for a manifest with a mistake"; else bad "$n line(s) name the channel \"ground\""; fi
-out="$(run_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-typo)"
+out="$(ft_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-typo)"
 ft_leg "ft-typo: NO FILTER, refused" "mod:ft-typo $FT_NONE, NO FILTER (its manifest was refused, as the log says above)" "$out"
 sed -i '/^\[\[filter/,$d' "$ft/ft-typo/mod.toml"
-out="$(run_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-typo)"
+out="$(ft_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-typo)"
 ft_leg "a mod without filters: NO FILTER" "mod:ft-typo $FT_NONE, NO FILTER (its manifest has no [texture_filter])" "$out"
 ft_mod "$ft" ft-half
 ft_c "$ft" ft-half
 sed -i 's/return 0;/return api->config_int(self, "n", 0) != 0;/' "$ft/ft-half/src/m.c"
 echo ft-half > "$ft/enabled.txt"
-out="$(OPENPETE_MODS_CFG_APPLY='40:ft-half:n=1' run_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-half)"
+out="$(OPENPETE_MODS_CFG_APPLY='40:ft-half:n=1' ft_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-half)"
 ft_leg "a reload whose entry fails: NO FILTER" "mod:ft-half $FT_ON
 mod:ft-half $FT_NONE, NO FILTER (its load did not finish, as the log says above)" "$out"
 
@@ -153,7 +167,7 @@ sed -i 's/w\[0\] = 1.0;/w[0] = fwidth(f.x);/' "$fa/ft-wrong/shaders/soft.glsl"
 printf 'ft-plain\nft-wrong\n' > "$fa/enabled.txt"
 # ft_again <what> <want> - a start whose two filter files were <want>: how many were checked, taken from the disk, and handed to glslang.
 ft_again() {
-    out="$(OPENPETE_LOG=mods:debug run_game "$fa" 100 --texture-filter mod:ft-plain)"
+    out="$(OPENPETE_LOG=mods:debug ft_game "$fa" 100 --texture-filter mod:ft-plain)"
     local got; got="$(printf '%s\n' "$out" | sed -n 's/.*texture filter files so far: //p' | tail -1)"
     case "$got" in
         $2) ok "$1: $got" ;;
@@ -182,15 +196,15 @@ unset OPENPETE_WRITE_FAIL
 say "texture filters: chosen in play, one mod after another, and under a pause"
 printf 'ft-plain\nft-code\n' > "$ft/enabled.txt"
 out="$(OPENPETE_LIVE_SWITCH='60:texture_filter=mod:ft-plain,90:texture_filter=mod:ft-code,120:texture_filter=nearest,150:texture_filter=mod:ft-gone' \
-       run_game "$ft" "$FT_FRAMES" --texture-filter bilinear)"
+       ft_game "$ft" "$FT_FRAMES" --texture-filter bilinear)"
 ft_leg "bilinear, one mod, the other, nearest, a mod that is not there" "mod:ft-plain $FT_ON
 mod:ft-code $FT_ON
 nearest
 mod:ft-gone $FT_NONE, NOT INSTALLED" "$out"
-out="$(OPENPETE_PAUSE_AT_VBL=$((120 + KEY0)),60,0 OPENPETE_LIVE_SWITCH='p20:texture_filter=mod:ft-code' run_game "$ft" "$FT_FRAMES")"
+out="$(OPENPETE_PAUSE_AT_VBL=$((120 + KEY0)),60,0 OPENPETE_LIVE_SWITCH='p20:texture_filter=mod:ft-code' ft_game "$ft" "$FT_FRAMES")"
 got="$(printf '%s\n' "$out" | grep -oE 'frame-step: (paused|resumed)|texture filter table 1: mod:ft-code' | sort -u | paste -sd, -)"
 order="$(printf '%s\n' "$out" | grep -oE 'frame-step: (paused|resumed)|texture filter table' | paste -sd, -)"
-if [ "$order" = "frame-step: paused,texture filter table,frame-step: resumed" ]; then ok "chosen under a pause, the table is made under it"
+if ft_ended "$out" && [ "$order" = "frame-step: paused,texture filter table,frame-step: resumed" ]; then ok "chosen under a pause, the table is made under it"
 else bad "a choice under a pause: $order ($got)"; fi
 
 # ft-self chooses itself in its entry and in its toggle hook, and logs what the
@@ -230,7 +244,7 @@ say "texture filters: a mod that chooses itself"
 ft_mod "$ft" ft-self
 ft_self "$ft" ft-self
 printf 'ft-plain\nft-self\n' > "$ft/enabled.txt"
-out="$(OPENPETE_MODS_TOGGLE='60:ft-self:0,90:ft-self:1' run_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-plain)"
+out="$(OPENPETE_MODS_TOGGLE='60:ft-self:0,90:ft-self:1' ft_game "$ft" "$FT_FRAMES" --texture-filter mod:ft-plain)"
 ft_leg "it stands from its entry, the player's own comes back while it is off" "mod:ft-plain $FT_ON
 mod:ft-self $FT_ON
 mod:ft-self $FT_NONE, SWITCHED OFF
@@ -297,21 +311,21 @@ $ft_b
 $ft_c
 $ft_d
 $ft_a"
-out="$(run_game "$ft" 2300 --texture-filter mod:ft-set --skip-to-level 10)"
+out="$(ft_game "$ft" 2300 --texture-filter mod:ft-set --skip-to-level 10)"
 ft_leg "the values of one tick make one table, and the manifest's come back" "$FT_SET" "$out"
 if printf '%s\n' "$out" | grep -q 'filters set: 0, refused: -3'; then ok "the sky, a channel that is none and a name that is none are refused"
 else bad "what was refused: $(printf '%s\n' "$out" | grep -o 'filters set: .*' | head -1)"; fi
 n="$(printf '%s\n' "$out" | grep -c 'texture_filter_set refused')"
 if [ "$n" = 3 ]; then ok "a mistake made at every tick is logged once"; else bad "$n lines about refused calls"; fi
 if [ "$PG_GAME" = spyro-1 ]; then
-    out="$(run_game "$ft" 2300 --texture-filter mod:ft-set --skip-to-level 10 --runahead 2)"
+    out="$(ft_game "$ft" 2300 --texture-filter mod:ft-set --skip-to-level 10 --runahead 2)"
     if printf '%s\n' "$out" | grep -q 'runahead: armed'; then ft_leg "under runahead" "$FT_SET" "$out"
     else bad "under runahead: it never armed"; fi
     # The mod reaches 40 in the ticks that are run ahead first: the table waits for the last time.
     order="$(printf '%s\n' "$out" | grep -oE 'the count is 40|texture filter table 2' | uniq | paste -sd, -)"
     if [ "$order" = "the count is 40,texture filter table 2" ]; then ok "a value set in a tick that is run ahead makes no table"
     else bad "tables and ticks under runahead: $order"; fi
-    out="$(OPENPETE_REWIND_HOLD_PHASE=10 run_game "$ft" 3400 --texture-filter mod:ft-set --skip-to-level 10 --rewind 30 --rewind-hold 2200:40)"
+    out="$(OPENPETE_REWIND_HOLD_PHASE=10 ft_game "$ft" 3400 --texture-filter mod:ft-set --skip-to-level 10 --rewind 30 --rewind-hold 2200:40)"
     printf '%s\n' "$out" > "$WORK/ft-rewind.log"
     ft_leg "rewound" "$FT_SET" "$out"
 fi
@@ -340,6 +354,7 @@ ft_menu() {
         OPENPETE_MOUSE_INJECT="$WORK/ft-menu.txt" timeout -k 10 300 "$BIN" --game "$PG_GAME" --headless --config "$cfg" \
         --disc "$DISC" --disc-cache 0 --renderer vk --no-card --mute 1 --vibration 0 --mods-dir "$d" \
         --frame-limit $((600 + KEY0)) > "$WORK/ft-menu.log" 2>&1
+    ft_end $? >> "$WORK/ft-menu.log"
 }
 
 say "texture filters: the saved choice and the menu row, whatever becomes of the mod"
@@ -348,7 +363,7 @@ for id in ft-plain ft-gone ft-idle ft-other ft-wrong; do
     ft_menu "$ft" "$WORK/ft-menu.toml" "$id"
     want="$(printf '%s' "$id" | tr '[:lower:]' '[:upper:]')"
     seen="$(sed -n 's/.*menu: cursor: \[TEX FILTER\] = //p' "$WORK/ft-menu.log" | head -1)"
-    if [ "${seen/-/ }" = "${want/-/ }" ] && grep -q '^fov = ' <(sed -n '/openpete managed/,$p' "$WORK/ft-menu.toml") &&
+    if ft_ended "$(cat "$WORK/ft-menu.log")" && [ "${seen/-/ }" = "${want/-/ }" ] && grep -q '^fov = ' <(sed -n '/openpete managed/,$p' "$WORK/ft-menu.toml") &&
        grep -qx "texture_filter = \"mod:$id\"" "$WORK/ft-menu.toml"; then
         ok "$id: the row shows $seen, and the file keeps it beside a new field of view"
     else
@@ -357,7 +372,7 @@ for id in ft-plain ft-gone ft-idle ft-other ft-wrong; do
 done
 ft_menu "$ft" "$WORK/ft-menu.toml" ft-gone "Right Right Right Right Right Left"
 seen="$(sed -n 's/.*menu: set: \[TEX FILTER\] = //p' "$WORK/ft-menu.log" | paste -sd, -)"
-if [ "$seen" = "NEAREST,BILINEAR,FT PLAIN,FT WRONG,NEAREST,FT WRONG" ] || [ "$seen" = "NEAREST,BILINEAR,FT-PLAIN,FT-WRONG,NEAREST,FT-WRONG" ]; then
+if ft_ended "$(cat "$WORK/ft-menu.log")" && [ "${seen//-/ }" = "NEAREST,BILINEAR,FT PLAIN,FT WRONG,NEAREST,FT WRONG" ]; then
     ok "the row steps through the built-ins and the mods that are on; the missing mod leaves it with the first step"
 else
     bad "the row stepped through $seen"
@@ -370,11 +385,14 @@ say "texture filters: a filter that the last run stopped with"
 FT_ARGS=(--no-config)
 FT_STATE="$WORK/ft-state"
 ft_marked() {
-    local log="$1" frames="$2"; shift 2
+    local log="$1" frames="$2" rc; shift 2
     op_sandbox_xdg "$FT_STATE" &&
     op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$FT_STATE" OPENPETE_CARD_DIR="$FT_STATE/cards" "${OP_SANDBOX_XDG_ENV[@]}" "$@" \
         timeout -k 10 300 "$BIN" --game "$PG_GAME" --headless "${FT_ARGS[@]}" --disc "$DISC" --disc-cache 0 --no-card --mute 1 \
         --vibration 0 --mods-dir "$ft" --texture-filter mod:ft-plain --frame-limit "$frames" > "$log" 2>&1
+    rc=$?
+    ft_end "$rc" >> "$log"
+    return "$rc"
 }
 rm -rf "${FT_STATE:?}"
 FT_MARK="$FT_STATE/state/openpete/texture-filter.mark"
@@ -426,7 +444,7 @@ ft_leg "the start after it" "mod:ft-plain $FT_NONE, STOPPED THE GAME" "$(cat "$W
 rm -f "${FT_MARK:?}"
 FT_ARGS=(--no-config --renderer vk --screenshot-native-only --screenshot-on-frame $((60 + KEY0)) --screenshot-output "$WORK/ft-stop.png")
 ft_marked "$WORK/ft-mark.log" $((70 + KEY0))
-if grep -q 'texture-filter -> .*mod filter' "$WORK/ft-mark.log" && [ ! -e "$FT_MARK" ]; then ok "drawn to an orderly end: no line"
+if ft_ended "$(cat "$WORK/ft-mark.log")" && grep -q 'texture-filter -> .*mod filter' "$WORK/ft-mark.log" && [ ! -e "$FT_MARK" ]; then ok "drawn to an orderly end: no line"
 else bad "drawn to an orderly end: the file holds: $(cat "$FT_MARK" 2>&1), or the filter was not drawn"; fi
 FT_ARGS=(--no-config)
 echo "new $key" > "$FT_MARK"
@@ -443,6 +461,7 @@ say "texture filters: enabled in play for the first time"
 source scripts/lib/xvfb.sh
 if ! op_xvfb_set 1024x768; then
     echo "[modtest] texture filters, first enable: SKIP ($OP_XVFB_WHY)"
+    bad "the legs of a first enable did not run"
 else
     fp="$WORK/filters-play"
     # ft_play <id> <choice> - a windowed run in which mod <id> is enabled at tick 40.
@@ -455,6 +474,7 @@ else
             "$BIN" --game "$PG_GAME" --no-config --disc "$DISC" --disc-cache 0 --no-card --mute 1 \
                 --input-lock --vibration 0 --renderer vk --frame-limit $((600 + KEY0)) \
                 --mods-dir "$fp" --texture-filter "$2" > "$WORK/ft-play.log" 2>&1
+        ft_end $? >> "$WORK/ft-play.log"
     }
     ft_mod "$fp" ft-plain
     ft_mod "$fp" ft-code

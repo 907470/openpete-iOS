@@ -2,8 +2,8 @@
 """test_harness_verdicts.py - an end that shows nothing is no verdict.
 
 oracle_mutants.py on made-up tests, test_level_memory.py with a stand-in for
-the gate, and check_vk_validation.sh with a stand-in for openpete and for the
-validation layer. No game runs."""
+the gate, check_vk_validation.sh with a stand-in for openpete and for the
+validation layer, and the texture filters' checks on made-up runs and pictures. No game runs."""
 # mem-claim-guard: no-launch, rumble-guard: no-launch, xvfb-guard: no-launch (a stub stands in for openpete)
 import contextlib
 import io
@@ -173,6 +173,104 @@ exit {code}
         """Bound words uploaded without a filter on model faces are a refusal of pg_capture, whatever the run's code."""
         got, said = self.check("cache", 0, RUN.replace("models_filter=1", "models_filter=0"))
         self.assertEqual((got, "verdict=FAIL" in said), (1, True), said)
+
+
+# A stand-in for openpete under check_filter_mod.sh: a run's log, and a picture
+# in which each stage of the row owns a line that the moved text turns white.
+FILTER_GAME = """#!/usr/bin/env python3
+import os, sys
+from PIL import Image
+arg = dict(zip(sys.argv[1:], sys.argv[2:]))
+which, plant = arg["--texture-filter"], os.environ.get("OPENPETE_FILTER_STAGE_PLANT", "")
+end = {end}
+if end == "replay" and plant: which, plant = "mod:filter-moved", ""
+if end == "one plant" and plant: plant = "terrain.frag.spv"
+if end == "gone" and which == "mod:filter-example": sys.exit(64)
+if which != "bilinear": print(f"texture filter table 1: {which} terrain=smooth\\ntexture-filter -> mod filter 0")
+print("bound-words: presents=1 models_filter=1")
+image = Image.new("RGB", (8, 4))
+rows = {"mod:filter-moved": (0, 1, 2), "mod:filter-both": {"terrain.frag.spv": (0,), "terrain_nofold.frag.spv": (1,)}.get(plant, ())}
+for y in rows.get(which, ()):
+    for x in range(8): image.putpixel((x, y), (255, 255, 255))
+image.save(arg["--screenshot-output"].replace(".png", "-vk.png"))
+"""
+# The filters section of check_mods.sh with made-up runs in place of the game's.
+FILTER_RUNGS = """
+say() { :; }; ok() { echo "PASS $*"; }; bad() { echo "FAIL $*"; }
+run_game() { echo "texture filter table 1: mod:one"; return "$CODE"; }
+eval "$(sed -n '/^ft_game()/,/^}/p; /^ft_end()/p; /^ft_ended()/p; /^ft_tables()/p; /^ft_leg()/,/^}/p' tests/harness/mods_filter_rungs.sh)"
+ft_leg "a start" "$WANT" "$(ft_game)"
+ft_leg "a log cut off" "$WANT" "$(run_game)"
+"""
+
+
+class Filters(unittest.TestCase):
+    """The checks of the texture filters, where nothing ran or nothing was judged."""
+
+    def mod(self, end):
+        """Run a row of two stages of check_filter_mod.sh on the stand-in; return the exit code and the output."""
+        with tempfile.TemporaryDirectory() as d:
+            here = Path(d)
+            (here / "disc.cue").touch()
+            stub = here / "openpete"
+            stub.write_text(FILTER_GAME.replace("{end}", repr(end)))
+            stub.chmod(0o755)
+            env = dict(os.environ, OPENPETE_BIN=str(stub), OPENPETE_DISC=str(here / "disc.cue"), CJ_BUDGET_MIB="99999999")
+            run = subprocess.run([ROOT / "tests/harness/check_filter_mod.sh", "--row", "ground", "--out", str(here / "out")],
+                                 cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+            return run.returncode, run.stdout
+
+    def test_a_run_of_another_leg(self):
+        """Every stage's own leg is looked at: another leg's run in its place, one stage twice or a leg that did not run is a failure."""
+        for end, code, word in (("", 0, "PASS, 1 row"), ("replay", 1, "the log is not of mod:filter-both"),
+                                ("one plant", 1, "is one picture"), ("gone", 1, "the run failed")):
+            with self.subTest(end=end):
+                got, said = self.mod(end)
+                self.assertEqual((got, word in said), (code, True), said)
+
+    def rungs(self, code, want="mod:one"):
+        """Return what the filters section says of a run that ended with CODE."""
+        return subprocess.run(["bash", "-c", FILTER_RUNGS], cwd=ROOT, env=dict(os.environ, CODE=str(code), WANT=want),
+                              stdout=subprocess.PIPE, text=True, check=True).stdout.splitlines()
+
+    def test_a_start_that_was_killed(self):
+        """The right tables count for a run that came to its end, and for no other."""
+        self.assertRegex(self.rungs(0)[0], "^PASS a start$")
+        self.assertRegex(self.rungs(0, "nearest")[0], "^FAIL a start$")
+        for code in (1, 124, 137):
+            self.assertRegex(self.rungs(code)[0], f"^FAIL a start: .*ended: {code}$")
+        self.assertRegex(self.rungs(0)[1], "^FAIL a log cut off: .*no exit code$")
+
+    def test_without_a_display(self):
+        """The legs that need a window fail where no private display can be had."""
+        text = (ROOT / "tests/harness/mods_filter_rungs.sh").read_text()
+        text = 'ok() { :; }; bad() { echo "FAIL $*"; }\n' + text[text.index("# shellcheck source=scripts/lib/xvfb.sh"):]
+        env = dict(os.environ, OPENPETE_HARNESS_REAL_DISPLAY="1", DISPLAY="", WAYLAND_DISPLAY="")
+        said = subprocess.run(["bash", "-c", text], cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True, check=True).stdout
+        self.assertIn("FAIL the legs of a first enable did not run", said)
+
+    def mix(self, change, views="v|1|full|", legs=("terrain", "mixa")):
+        """Judge a view of white pictures in which 30 pixels of some legs have another colour; return the lines."""
+        import numpy as np
+        from PIL import Image
+        channels = "terrain moby player flame particle shadow tracer".split()
+        with tempfile.TemporaryDirectory() as d:
+            for tag in ("near", "on", "mixa", "mixb", "mixc", "whole", "free", "ground4", "shared", *channels):
+                pixels = np.full((8, 8, 3), 255, np.uint8)
+                if tag in legs: pixels.reshape(-1, 3)[:30] = change
+                Image.fromarray(pixels).save(f"{d}/v.{tag}.1-vk.png")
+                Path(d, f"v.{tag}.log").touch()
+            run = subprocess.run([sys.executable, "tests/harness/filter_mix.py", d, "terrain:bilinear", "moby:bilinear", "moby:3sf", "moby:bilinear"],
+                                 cwd=ROOT, input=views, stdout=subprocess.PIPE, text=True, check=False)
+        return run.returncode, run.stdout.splitlines()
+
+    def test_pixels_that_nothing_judges(self):
+        """Pixels that no colour can judge do not count as looked at, and no view at all is a failure."""
+        def verdict(lines): return next(line.split()[1] for line in lines if " mixa: " in line and "wrong" in line)
+        self.assertEqual(verdict(self.mix((200, 200, 200))[1]), "ok")
+        self.assertEqual(verdict(self.mix((200, 200, 200), legs=("mixa",))[1]), "FAIL")
+        code, lines = self.mix(0, views="\n")
+        self.assertEqual((code, len(lines)), (1, 1), lines)
 
 
 if __name__ == "__main__":
