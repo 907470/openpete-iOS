@@ -13,6 +13,7 @@
 #include "openpete_texture_filter.h"
 #include "openpete_thread_roles.h"
 #include "rhi.h"
+#include "rhi_pipe_census.h"
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -231,13 +232,27 @@ bool nr_filter_show(void)
     if (nr_filter_plan_alike(&p, &before)) return true;
     char text[160];
     nr_filter_plan_text(&p, text, sizeof text);
-    OPL_INFO_F("native", "texture-filter -> %s (pipelines re-baked)", text);
+    OPL_INFO_F("native", "texture-filter -> %s (pipelines re-baked), module sets prepared so far: %u", text, openpete_mods_forms_built());
     return true;
 }
 
 static _Atomic(uint32_t) s_whole;   /* thread-roles: written by the presenting thread, read on any thread */
 
-void nr_filter_composed(nr_filter_picture p) { atomic_store(&s_whole, p.whole ? p.table : 0u); }
+static _Atomic(unsigned) s_settled;   /* compiles_begun at the last complete picture; thread-roles: as s_whole */
+
+/** @brief Return how many compiles a texture filter's change can wait for were begun since the start: glslang's, and the rebuilds' creates that the driver did not take from its cache; one the driver says nothing about counts. */
+static unsigned compiles_begun(void)
+{
+    unsigned hit, miss, unknown;
+    rhi_pc_tally_get(RHI_PC_PHASE_REBUILD, &hit, &miss, &unknown);
+    return openpete_mods_shader_compiles() + miss + unknown;
+}
+
+void nr_filter_composed(nr_filter_picture p)
+{
+    if (p.whole) atomic_store(&s_settled, compiles_begun());
+    atomic_store(&s_whole, p.whole ? p.table : 0u);
+}
 
 void nr_filter_presented(nr_filter_picture p)
 {
@@ -246,6 +261,8 @@ void nr_filter_presented(nr_filter_picture p)
 }
 
 uint32_t openpete_native_texture_filter_whole(void) { return atomic_load(&s_whole); }
+
+int openpete_native_texture_filter_compiling(void) { return compiles_begun() != atomic_load(&s_settled); }
 
 void nr_filter_stop_plant(const char *at)
 {

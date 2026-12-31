@@ -2088,12 +2088,17 @@ void openpete_mods_shader_prepare_forget(const char* mod_dir);
 void openpete_mods_shader_note_sim_thread(void);
 /** @brief Count glslang runs for openpete_mods_shader_compile_counts; the check of one texture filter file is one run.
  *
- * Runs of another thread than the two are not counted. For filters the
+ * Runs of another thread than the two count for openpete_mods_shader_compiles
+ * alone. For filters the
  * number is the growth of openpete_mod_filter_checks, so a check on the
  * other thread at the same time is counted twice.
  * @param n The number.
  * @param worker They ran on the prepare worker, else on the calling thread. */
 void openpete_mods_shader_count_runs(unsigned n, int worker);
+/** @brief Return how often glslang was begun since the start, on every thread; any thread.
+ *
+ * @return The count. */
+unsigned openpete_mods_shader_compiles(void);
 /** @brief Read the glslang runs counted since the first tick: on the sim thread and on the mod prepare worker.
  *
  * @param sim Receives the sim thread's count, or NULL.
@@ -2425,6 +2430,10 @@ int  openpete_mods_form_claim(struct openpete_mod_form* f);
  * Any thread.
  * @param f The record. */
 void openpete_mods_form_build(struct openpete_mod_form* f);
+/** @brief Return how many records were built since the start (openpete_mods_form_build), from the cache or by a compile; any thread.
+ *
+ * @return The count. */
+unsigned openpete_mods_forms_built(void);
 /** @brief Tell that the driver has answered every pipeline with a record's modules that was out, made or refused, so that the mark against a filter and a material that stop the game together counts its presents and ticks; the display owner, or whoever frees the record.
  *
  * @param f The record, or NULL. */

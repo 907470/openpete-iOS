@@ -272,8 +272,9 @@ int openpete_texture_filter_offer(int i, openpete_texture_filter_offer_t* out);
  *
  * @param label Receives the label.
  * @param cap Its size.
- * @return "" for a choice that is drawn, else why it is not, as the menu writes it: a constant string. COMPILING stands there from the
- * table on until the renderer has presented it and draws every material with it that it can, and again while a later one is made. */
+ * @return "" for a choice that is drawn, else why it is not, as the menu writes it: a constant string. COMPILING stands there while
+ * something is compiled for the choice (openpete_native_texture_filter_compiling), until the renderer has presented it and draws every
+ * material with it that it can; a choice that is prepared without a compile says nothing. */
 const char* openpete_texture_filter_standing(char* label, size_t cap);
 
 /** @brief Write the hint of the TEX FILTER row where it has something to say of the value in force: why the chosen mod is not drawn, or which mod set the value and what the player's own is; any thread.
@@ -281,6 +282,13 @@ const char* openpete_texture_filter_standing(char* label, size_t cap);
  * @param buf Receives the text, "" for nothing.
  * @param cap Its size. */
 void openpete_texture_filter_hint(char* buf, size_t cap);
+
+/** @brief Write what the TEX FILTER row says of a mod: its hint when the mod's texture filter is the choice in force, else ""; any thread.
+ *
+ * @param mod_id The mod's id.
+ * @param buf Receives the text.
+ * @param cap Its size; KNOB_STR_MAX holds every one. */
+void openpete_texture_filter_hint_of(const char* mod_id, char* buf, size_t cap);
 
 /** @brief Copy the choice as it was made; any thread.
  *

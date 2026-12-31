@@ -19432,15 +19432,18 @@ static void flip_plant_latch(void) {
     if (s_flip_plant.step > 0) openpete_native_set_texture_filter(1);
 }
 
-/** @brief Free the modules of the filters that are neither drawn nor asked for (openpete_mods_forms_trim). */
+/** @brief Free the modules of the filters that were not drawn for longest (openpete_mods_forms_trim), and keep those of the last ones, so that a switch back finds them.
+ *
+ * The filters asked for and drawn go to the front of the list last, so they
+ * are never among those let go. */
 static void nr_forms_trim(void) {
-    const nr_filter_plan plan[2] = { nr_filter_asked(), nr_filter_drawn() };
-    const openpete_filter_t* use[2 * RHI_PIPE_FORMS];
+    const nr_filter_plan asked = nr_filter_asked(), drawn = nr_filter_drawn();
     int n = 0;
-    for (int i = 0; i < 2 * RHI_PIPE_FORMS; i++)
-        if (plan[i / RHI_PIPE_FORMS].of[i % RHI_PIPE_FORMS]) use[n++] = plan[i / RHI_PIPE_FORMS].of[i % RHI_PIPE_FORMS];
+    nr_forms_note(s_nr.forms_last, &asked);
+    nr_forms_note(s_nr.forms_last, &drawn);
+    while (n < NR_FORMS_KEPT && s_nr.forms_last[n]) n++;
     openpete_mods_registry_read_lock();
-    openpete_mods_forms_trim(use, n);
+    openpete_mods_forms_trim(s_nr.forms_last, n);
     openpete_mods_registry_read_unlock();
 }
 

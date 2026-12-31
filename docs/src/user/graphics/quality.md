@@ -82,7 +82,7 @@ cannot be used, the picture is drawn as with `nearest`, and the menu says why:
 | **SWITCHED OFF** | The mod is there and not on. A mod switched on while playing is off again at the next start, unless your list of enabled mods names it. |
 | **NOT LOADED** | The mod is on and could not be loaded, for one because a mod that it needs is missing. The log says why. |
 | **NOT FOR THIS GAME** | The mod is for another Spyro game. |
-| **COMPILING** | The graphics driver is preparing the mod's filters. The picture stays as it was meanwhile, and the game goes on. The first time this can take up to about a minute on a small machine; later it is quick. After the start of the game everything is drawn as with `nearest` until then. What another mod paints on a character or on the ground follows a little later than the rest. |
+| **COMPILING** | The mod's filters are being compiled for the graphics card. The picture stays as it was meanwhile, and the game goes on. The first time this can take up to about a minute on a small machine; later the filter changes at once and the word does not appear. After the start of the game everything is drawn as with `nearest` until then. What another mod paints on a character or on the ground follows a little later than the rest. |
 | **SHADER ERROR** | One of the mod's filters has a mistake, or the graphics driver does not accept it. The log says which, and names the file and the line of a mistake. |
 | **NOT ENOUGH MEMORY** | The graphics memory or the computer's memory ran out while the filters were prepared. Choose the filter again to try once more. |
 | **NO FILTER** | The mod is on and brings no texture filter, or its description of them has a mistake, which the log names. |

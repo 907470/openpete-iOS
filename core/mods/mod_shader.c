@@ -454,7 +454,7 @@ static int shader_refuse_float64(const char* id, const char* path, const char* w
 /* The thread that runs the tick boundary (openpete_mods_shader_note_sim_thread)
  * and the glslang runs counted on it and on the prepare worker. */
 static _Atomic SDL_ThreadID s_sim_tid;
-static _Atomic unsigned s_compiles_sim, s_compiles_prep;
+static _Atomic unsigned s_compiles_sim, s_compiles_prep, s_compiles_all;
 /* Set on the prepare worker while it warms a mod's cache: profile failures
  * are left for the entry to log, and failed compiles are remembered. */
 static _Thread_local int t_preparing;
@@ -513,7 +513,10 @@ static int prep_failed_has(const char* stamp_path) {
     return hit;
 }
 
+unsigned openpete_mods_shader_compiles(void) { return atomic_load(&s_compiles_all); }
+
 void openpete_mods_shader_count_runs(unsigned n, int worker) {
+    atomic_fetch_add(&s_compiles_all, n);
     if (worker) atomic_fetch_add(&s_compiles_prep, n);
     else if (SDL_GetCurrentThreadID() == atomic_load(&s_sim_tid)) atomic_fetch_add(&s_compiles_sim, n);
 }

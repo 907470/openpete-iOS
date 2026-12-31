@@ -129,7 +129,7 @@ int openpete_texture_filter_offer(int i, openpete_texture_filter_offer_t* out) {
 }
 
 /** @brief Return whether the choice in force is a mod's that is drawn and not in the picture as a whole yet. */
-static int compiling(void) OP_REQUIRES_CAP(s_choice_lock) {
+static int under_way(void) OP_REQUIRES_CAP(s_choice_lock) {
     return s_drawn && strcmp(s_choice, s_now.choice) == 0 && openpete_native_texture_filter_whole() != s_drawn;
 }
 
@@ -137,21 +137,21 @@ const char* openpete_texture_filter_standing(char* label, size_t cap) {
     choice_lock();
     snprintf(label, cap, "%s", now_label());
     const char* words = strcmp(s_choice, s_now.choice) == 0 ? s_words : "";
-    if (!words[0] && compiling()) words = "COMPILING";
+    if (!words[0] && under_way() && openpete_native_texture_filter_compiling()) words = "COMPILING";
     choice_unlock();
     return words;
 }
 
 int openpete_texture_filter_held(void) {
     choice_lock();
-    const int held = (s_now_held || (s_with[0] && !compiling())) && strcmp(s_choice, s_now.choice) == 0;
+    const int held = (s_now_held || (s_with[0] && !under_way())) && strcmp(s_choice, s_now.choice) == 0;
     choice_unlock();
     return held;
 }
 
 int openpete_texture_filter_with(char* id, size_t cap) {
     choice_lock();
-    const int held = s_with[0] && !compiling() && strcmp(s_choice, s_now.choice) == 0;
+    const int held = s_with[0] && !under_way() && strcmp(s_choice, s_now.choice) == 0;
     snprintf(id, cap, "%s", held ? s_with : "");
     choice_unlock();
     return held;

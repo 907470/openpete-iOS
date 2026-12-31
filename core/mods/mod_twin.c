@@ -156,9 +156,14 @@ void openpete_mods_form_refused(openpete_mod_form* f, int profile) {
                 f->head->owner, f->filter->key, f->mod);
 }
 
+static atomic_uint s_form_builds;   /* builds since the start, on any thread */
+
+unsigned openpete_mods_forms_built(void) { return atomic_load(&s_form_builds); }
+
 void openpete_mods_form_build(openpete_mod_form* f) {
     openpete_mod_twin* const t = f->head;
     int memory = 0;
+    atomic_fetch_add(&s_form_builds, 1u);
     form_clear(f);
     t->build(f);
     for (int p = 0; p < OPENPETE_MOD_TWIN_PROFILES; p++) {

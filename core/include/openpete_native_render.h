@@ -938,6 +938,14 @@ void openpete_native_texture_filter_table(const struct openpete_texture_filter_t
  *
  * @return The serial, 0 while something is out or before the first present. */
 uint32_t openpete_native_texture_filter_whole(void);
+/** @brief Return whether anything was compiled since the picture was last complete (openpete_native_texture_filter_whole), by glslang or by the graphics driver; any thread.
+ *
+ * A change to a filter whose modules and pipelines are at hand compiles
+ * nothing. The driver says of a pipeline whether it was compiled once it has
+ * it, so a change that only the driver compiles for counts from its first
+ * finished pipeline on.
+ * @return 1 or 0. */
+int openpete_native_texture_filter_compiling(void);
 /** @brief Read OPENPETE_MOBY_TRUESCOPE: whether moby ordering keys yield to true depth.
  *
  * Reads the variable at each call and keeps nothing, so any thread may call

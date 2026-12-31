@@ -17,6 +17,11 @@
 
 /* The drawn choice: the pipeline form (rhi_tex_forms) of each kind of
  * surface. */
+/* The filters whose modules are kept beside those in use: the ones a player
+ * goes to and fro between. An author who edits a filter makes another one with
+ * each edit, and the oldest go. */
+enum { NR_FORMS_KEPT = 2 * RHI_PIPE_FORMS + 8 };
+
 typedef struct {
     uint8_t  form[16];   /* by tag >> 28 */
     uint32_t serial;     /* rises whenever the drawn choice changes */

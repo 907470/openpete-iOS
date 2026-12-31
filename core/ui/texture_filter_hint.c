@@ -45,3 +45,11 @@ void openpete_texture_filter_hint(char* buf, size_t cap) {
     if (own[0]) snprintf(buf, cap, "SET BY %s. YOUR OWN IS %s", name, mine);
     else snprintf(buf, cap, "SET BY %s", name);
 }
+
+void openpete_texture_filter_hint_of(const char* mod_id, char* buf, size_t cap) {
+    char choice[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
+    openpete_texture_filter_chosen(choice, sizeof choice);
+    const char* id = openpete_texture_filter_mod_of(choice);
+    buf[0] = '\0';
+    if (id && strcmp(id, mod_id) == 0) openpete_texture_filter_hint(buf, cap);
+}

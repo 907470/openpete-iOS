@@ -62,11 +62,12 @@ squares and changes once.
 
 If **SOFT GROUND** is not in the row, the manifest has a mistake, and the
 [log](testing-and-iteration.md) names it in one line. After a change, start
-the game again. What the row says about a mod that is chosen:
+the game again. What the row says about a mod that is chosen, and the dev
+overlay under the mod's name in its list:
 
 | the row | what it means |
 |---|---|
-| **COMPILING** | the driver is at work; the picture before stands meanwhile |
+| **COMPILING** | your filter is being compiled; the picture before stands meanwhile. A filter that is compiled already changes the picture without this word |
 | **SHADER ERROR** | a filter of the mod did not compile, or the graphics driver refused it. One that fails takes the whole choice down, and everything shows hard squares. The message stands in the log, and for a mistake in your file also in `mods/soft-ground/.build/shaders/` |
 | **NOT ENOUGH MEMORY** | the same, for want of memory; choosing again tries again |
 | **STOPPED THE GAME** | the game ended before the filter had been drawn 120 times and for 60 ticks of the game, about two seconds, so it is not drawn at the next start. The button that the row names tries it again |

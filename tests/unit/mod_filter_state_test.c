@@ -50,6 +50,8 @@ int  openpete_native_get_texture_filter(void) { return s_native; }
 static uint32_t s_told, s_whole;   /* the serials of the table that the renderer was told of and of the one it has in the picture */
 void openpete_native_texture_filter_table(const openpete_texture_filter_table_t* t) { s_told = t->serial; }
 uint32_t openpete_native_texture_filter_whole(void) { return s_whole; }
+static int s_compiling = 1;   /* what the renderer says of a change under way */
+int openpete_native_texture_filter_compiling(void) { return s_compiling; }
 /* Results are kept on the disk (mod_filter_result.h) in the cases about them alone, so that the others check their files. */
 static int s_keep, s_caches;
 static const char* s_checker = "a checker";
@@ -1256,6 +1258,9 @@ static void renderer_says(void) {
     s_whole = t.serial;
     STANDS("");
     s_whole = 0;
+    s_compiling = 0;
+    STANDS("");   /* under way, with everything at hand */
+    s_compiling = 1;
     STANDS("COMPILING");
     const openpete_filter_t* soft = t.filter[0];
     openpete_texture_filter_refused(soft->key, "a test");
