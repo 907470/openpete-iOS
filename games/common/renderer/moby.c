@@ -2645,9 +2645,8 @@ static int moby_dp_setup(moby_dp_state* D, CPUState* cpu, uint32_t header, uint3
      * IR3=(TR.z<<2)>>m_Scale through GPF sf=0 and SKIP the whole record when
      * MAC3>>5 exceeds 63000 (-31500 twice, .L800208A4) - the game draws NOTHING
      * for them beyond that depth. IR3 is an int16 GTE data reg, so the mtc2
-     * truncates. Host-built w0 (reveal/sub-tick rebuild) has no low byte; the
-     * sub-tick pass re-applies this check from the live record's w0
-     * (reextract_record_pass). */
+     * truncates. A sub-tick rebuild of a queued record applies this check on
+     * the live record's w0 and TR.z (rex_rec_fields). */
     int gpf = moby_rec_gpf(w0);
     if (gpf && ((gpf * (int)(int16_t)((TR_raw[2] << 2) >> m_scale)) >> 5) > 63000) return 0;
     double key_b;
@@ -3886,9 +3885,9 @@ typedef struct { uint32_t header, header_b, frameA, frameB, w0, mscol; int metal
 /** @brief Build the regular (animated) render-record fields for one moby from game state.
  *
  * Header, second header, keyframes and blend come from moby_pose_derive over
- * the five anim state bytes; w0 carries the blend from bit 8 and
- * m_DepthOffset (the top byte of the angle word) in bits 16-23, like the .s
- * cull at 8001F464..F46C. M is the camera projection matrix times the moby's
+ * the five anim state bytes; w0 carries m_ScaleOverride in bits 0-7, the
+ * blend from bit 8 and m_DepthOffset (the top byte of the angle word) in bits
+ * 16-23, like the .s cull at 8001F464..F4C4. M is the camera projection matrix times the moby's
  * euler rotation (shaded_compose_euler). TR_raw is the cull's centre MVMVA of
  * the camera-to-moby offset >> 2, accumulated in 64 bits and clamped to
  * int32, without m_Scale, which moby_decode_project applies; TR_frac is the
@@ -3915,6 +3914,7 @@ static int build_moby_record_fields(CPUState* cpu, uint32_t moby, moby_fields* f
     /* m_DepthOffset (top byte of the +0x44 word) -> w0 bits 16-23, like the .s
      * cull [@8001F464..F46C] - the render walk's OT near-pull reads it there. */
     f->w0 |= (cpu->read_word(moby + game_layout.moby.angle_off + 0u) >> 24) << 16;
+    f->w0 |= cpu->read_byte(moby + game_layout.moby.size_off);
     f->mscol = cpu->read_word(moby + moby_game.spec_colour_off);                 /* m_SpecularMetalColor */
     f->metal = (int)((f->mscol >> 24) & 0xFFu);
     /* M = ProjMatrix . Ry . Rx . Rz(m_Rotation) - the SAME euler compose the shaded
@@ -4248,6 +4248,7 @@ typedef struct {
 } moby_prev_decode;
 static void moby_record_prev_pose(CPUState* cpu, uint32_t moby, moby_fields* f,
                                   moby_prev_decode* pd);
+static double moby_gpf_subtick(uint32_t moby, int gnow, double frac);
 /* Reveal-walk records per moby_prev_keyframe verdict (MOBY_PREV_SNAP, LERP,
  * HOLD) on sub-tick presents, for the OPENPETE_MOBY_CENSUS pose_snap line. */
 static long s_reveal_verdict[3];
@@ -4307,7 +4308,9 @@ static int reveal_emit_record(CPUState* cpu, uint32_t m, moby_fields* f, int ver
     { uint64_t t0 = tier_dbg_on() ? openpete_phase_now_us() : 0;
       pose_hold_begin(m, f->header, f->header_b, f->frameA, f->frameB, f->w0);
       const double depth_k = moby_record_depth_k(cpu, m, f->header, f->TR_raw[2]);
-      got = moby_decode_project(cpu, f->header, f->header_b, f->frameA, f->frameB, f->w0, pd.dprev, pd.dalpha, -1.0, depth_k, f->TR_raw, f->TR_frac, f->M,
+      const int gpf = moby_rec_gpf(f->w0);
+      got = moby_decode_project(cpu, f->header, f->header_b, f->frameA, f->frameB, f->w0, pd.dprev, pd.dalpha,
+                                gpf ? moby_gpf_subtick(m, gpf, -1.0) : -1.0, depth_k, f->TR_raw, f->TR_frac, f->M,
                                 (const float (*)[3])f->Mf, &dzsf4, moby_record_view(m), s_proj + s_proj_n, MAX_PROJ - s_proj_n);
       moby_sphere_shell_pull(cpu, m, f->header, depth_k, s_proj + s_proj_n, got);
       pose_hold_end(got);
@@ -20328,8 +20331,8 @@ static void moby_fields_pose_from_snapshot(CPUState* cpu, uint32_t moby, moby_fi
     moby_pose_t pose;
     if (!moby_snapshot_curr_pose(cpu, moby, &oc, &pose)) return;
     const moby_fields before = *f;
-    /* keep the snapshot's m_DepthOffset in bits 16-23 (OT pull) */
-    f->w0 = (uint32_t)oc->curr[game_layout.moby.angle_off + 3u] << 16;
+    /* the snapshot's m_DepthOffset in bits 16-23 (OT pull) and scale byte in 0-7 */
+    f->w0 = (uint32_t)oc->curr[game_layout.moby.angle_off + 3u] << 16 | oc->curr[game_layout.moby.size_off];
     moby_fields_set_pose(f, &pose);
     s_pose_snap.applied++;
     if (f->header != before.header || f->header_b != before.header_b ||
@@ -21305,20 +21308,17 @@ static int rex_rec_fields(CPUState* cpu, uint32_t rec, uint32_t moby, moby_field
       if (t0) s_us_fields += (long)(openpete_phase_now_us() - t0);
       if (!bok) return 0; }   /* shaded -> handled separately */
     moby_fields_pose_from_snapshot(cpu, moby, f);
-    /* .s far-skip parity: the host-rebuilt w0 has no low byte (the GPF-TR
-     * scale), so moby_decode_project's mirror of .L8001F888 can't fire on
-     * sub-ticks. Re-apply the canonical verdict from the LIVE record's w0 +
+    /* .s far-skip parity: moby_decode_project's mirror of .L8001F888 would
+     * decide on this present's TR.z. Apply the canonical verdict from the LIVE record's w0 +
      * TR.z (frozen per tick - no sub-tick boundary flicker), else a GPF-far
      * moby the game popped out draws on intermediates only. */
     moby_record_t LR; int lrok = moby_game.read_record(cpu, rec, &LR);
     uint32_t rw0 = lrok ? LR.w0 : 0u;
+    f->w0 = (f->w0 & ~0xFFu) | (rw0 & 0xFFu);   /* the decode's GPF byte is the live record's */
     if ((rw0 & 0xFFu) != 0u && f->header >= 0x80000000u) {
         int msc  = (int)(cpu->read_byte(f->header + game_layout.moby.anim_scale_off) & 0xFFu);
         int ir3  = (int)(int16_t)((LR.TR_raw[2] << 2) >> msc);
         if ((((int)(rw0 & 0xFFu) * ir3) >> 5) > 63000) return 0;
-        /* thread the live GPF byte into the decode so the sub-tick pose
-         * projects at the same GPF-rescaled translation */
-        f->w0 = (f->w0 & ~0xFFu) | (rw0 & 0xFFu);
         /* Frozen per tick, the on-screen scale steps at the tick rate
          * under --render-fps: the sub-tick decode takes the lerped byte. */
         *gpf_frac = moby_gpf_subtick(moby, (int)(rw0 & 0xFFu), *gpf_frac);
