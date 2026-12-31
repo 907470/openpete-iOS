@@ -49,6 +49,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 source "$ROOT/scripts/lib/sandbox.sh"
 BIN="${OPENPETE_BIN:-$ROOT/build/linux-release/openpete}"
 DISC="$ROOT/games/spyro-1/spyro-1/build/SCUS-94228.cue"
+[[ $# -le 1 && "${1:-}" != -* ]] || { echo "capture-lattice: unknown argument ${*: -1}" >&2; exit 2; }
 [[ -x "$BIN" && -f "$DISC" ]] || { echo "capture-lattice: SKIP (binary or disc missing)"; exit 64; }
 OUT="${1:-${OPENPETE_SANDBOX:?}/lattice}"
 mkdir -p "$OUT"

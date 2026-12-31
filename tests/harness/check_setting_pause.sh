@@ -36,6 +36,7 @@ source scripts/lib/xvfb.sh
 export OPENPETE_VIBRATION=0
 
 OUT="" ARGS=()
+pg_only "--game: --game= --out:" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;

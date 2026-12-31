@@ -47,6 +47,7 @@ source scripts/lib/game.sh
 
 LEG=load
 prev=
+pg_only "--game: --game= --build-dir= --leg= --leg:" "$@" || exit 2
 for a in "$@"; do
     [[ "$prev" == --leg ]] && LEG="$a"
     case "$a" in
@@ -55,7 +56,7 @@ for a in "$@"; do
     esac
     prev="$a"
 done
-[[ "$LEG" == load || "$LEG" == attract ]] || { echo "heavy-fog-scan: --leg load|attract" >&2; exit 64; }
+[[ "$LEG" == load || "$LEG" == attract ]] || { echo "heavy-fog-scan: --leg load|attract" >&2; exit 2; }
 
 GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"

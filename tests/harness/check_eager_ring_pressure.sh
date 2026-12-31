@@ -68,6 +68,7 @@ export OPENPETE_VIBRATION=0
 
 OUT=""
 STALL_MS=2000
+pg_only "--game: --game= --build-dir= --out= --stall-ms=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;

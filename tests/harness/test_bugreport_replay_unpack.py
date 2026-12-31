@@ -257,7 +257,7 @@ def main():
     ap.add_argument("--build-dir", default="build/linux-release")
     a, rest = ap.parse_known_args()
     BIN = str(Path(a.build_dir).resolve() / "openpete")
-    if not os.access(BIN, os.X_OK):
+    if not os.access(BIN, os.X_OK) and not rest:  # unittest refuses an option it does not know
         print(f"SKIP: no binary at {BIN}")
         return 64
     r = unittest.main(argv=[sys.argv[0], *rest], exit=False, verbosity=2)

@@ -72,6 +72,7 @@ WIN_BUILD_DIR="build/windows-mingw"
 EXE=""
 FILTER=""
 OUT=""
+pg_only "--game: --game= --build-dir= --filter= --filter: --out= --out: --exe:" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) WIN_BUILD_DIR="${a#--build-dir=}";;

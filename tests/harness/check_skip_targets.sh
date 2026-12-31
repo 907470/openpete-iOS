@@ -63,6 +63,7 @@ source scripts/lib/xvfb.sh
 export OPENPETE_VIBRATION=0
 
 BUILD="build/linux-release"; FILTER=""
+pg_only "--game: --game= --build-dir= --filter=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD="${a#--build-dir=}";;

@@ -149,6 +149,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 FILTER="" SWEEP=0
+pg_only "--game: --game= --build-dir= --filter: --sweep -h --help" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --sweep) SWEEP=1;;

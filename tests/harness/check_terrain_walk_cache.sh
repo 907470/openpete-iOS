@@ -69,6 +69,7 @@ BUILD_DIR=build/linux-release
 FILTER=""
 BLESS=0
 prev=""
+pg_only "--game: --game= --build-dir= --build-dir: --filter= --filter: --bless" "$@" || exit 2
 for a in "$@"; do
     case "$prev" in
         --build-dir) BUILD_DIR="$a";;

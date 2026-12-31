@@ -61,6 +61,7 @@ for _a in "$@"; do
     fi
 done
 
+[[ -d "games/$GAME" ]] || { echo "[ram-guard] unknown game: $GAME" >&2; exit 2; }
 op_xvfb_set 1280x960 || { echo "[ram-guard] SKIP: $OP_XVFB_WHY" >&2; exit 64; }
 
 if [[ -n "${OPENPETE_RAMGUARD_LOG:-}" ]]; then

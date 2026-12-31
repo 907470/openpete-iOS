@@ -77,6 +77,7 @@ for a in "$@"; do
     esac
     prev="$a"
 done
+pg_parse_game --game "$GAME" >/dev/null || exit 2
 [[ -n "$OUT" ]] || OUT="$BUILD_DIR/terrain-audit/$GAME-$LOD${LEVEL:+-$LEVEL}"
 mkdir -p "$OUT"
 

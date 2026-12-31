@@ -42,6 +42,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+[[ -d "$REPO/games/$GAME" ]] || { echo "check-sdk-windows-include: unknown game: $GAME" >&2; exit 2; }
 if [[ -z "$SDK_DIR" ]]; then
     for c in "$REPO/build/linux-release/sdk" \
              "$REPO/build/windows-mingw-launcher/sdk" \

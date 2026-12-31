@@ -151,6 +151,7 @@ if __name__ == "__main__":
     try:
         lib.libclang()
     except lib.Refusal as e:
-        print("test_sched_seams: %s" % e)
-        sys.exit(64)
+        if not sys.argv[1:]:  # unittest refuses an option it does not know
+            print("test_sched_seams: SKIP: %s" % e)
+            sys.exit(64)
     unittest.main()

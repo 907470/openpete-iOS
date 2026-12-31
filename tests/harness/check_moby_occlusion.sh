@@ -75,6 +75,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 FILTER="" KEEP=""
+pg_only "--game: --game= --build-dir= --filter= --filter: --keep= --keep:" "$@" || exit 2
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[i]}" in

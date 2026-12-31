@@ -57,6 +57,7 @@ while (( $# )); do
     shift
 done
 (( ${#GAMES[@]} )) || GAMES=(spyro-1 spyro-2 spyro-3)
+for g in "${GAMES[@]}"; do pg_parse_game --game "$g" >/dev/null || exit 2; done
 (( ${#ROWS[@]} )) || ROWS=(x y)
 [[ -n "$CONTROL" || "$CONFLICT" == 1 ]] && ROWS=(x)
 WORK="${RAM_MIRROR_WORK:-build/linux-release/ram-mirror}"

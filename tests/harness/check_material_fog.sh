@@ -61,6 +61,7 @@ while [ $# -gt 0 ]; do
         *) echo "usage: $0 [--game G] [--out DIR]"; exit 2 ;;
     esac
 done
+for g in "${GAMES[@]}"; do pg_parse_game --game "$g" >/dev/null || exit 2; done
 python3 -c "import PIL, numpy" 2>/dev/null || { echo "[matfog] SKIP: PIL or numpy unavailable"; exit 64; }
 WORK="${OUT:-${TMPDIR:-/tmp}/openpete-matfog.$$}"
 mkdir -p "$WORK"

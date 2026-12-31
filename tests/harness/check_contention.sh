@@ -59,6 +59,7 @@ source scripts/lib/corpus_jobs_default.sh
 ROUNDS=3
 BUILD_ARG=""
 prev=""
+pg_only "--game: --game= --build-dir= --rounds= --rounds:" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD_ARG="$a"; PG_BUILD_DIR="${a#--build-dir=}";;

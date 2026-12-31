@@ -33,6 +33,7 @@ done
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
+pg_only "--game: --game= --build-dir=" "$@" || exit 2
 GAME="$(pg_parse_game ${ARGS[@]+"${ARGS[@]}"})" || exit 2
 pg_resolve "$GAME" || exit 64
 [[ -x "$PG_BIN" ]] || { echo "[surface-dump] SKIP: no binary $PG_BIN"; exit 64; }

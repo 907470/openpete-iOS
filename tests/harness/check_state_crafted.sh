@@ -34,6 +34,7 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 game=spyro-2
+pg_only "--game: --game=" "$@" || exit 2
 [ $# = 0 ] || game=$(pg_parse_game "$@") || exit 2
 pg_resolve "$game" || exit 64
 # shellcheck source=scripts/lib/build_lock.sh

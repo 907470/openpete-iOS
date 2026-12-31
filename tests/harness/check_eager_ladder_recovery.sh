@@ -109,6 +109,7 @@ INJECT_US=100000
 TICK_SCALE=0.25
 WINDOW=2200,2320
 ANALYZE=""
+pg_only "--build-dir= --out= --render-fps= --inject-us= --tick-scale= --window= --analyze=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*)  PG_BUILD_DIR="${a#--build-dir=}";;

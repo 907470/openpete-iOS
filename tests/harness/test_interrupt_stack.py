@@ -12,8 +12,8 @@ into whatever the interrupted code keeps in sp, which the games' drawing code
 uses as a data pointer.
 
 Usage: test_interrupt_stack.py [GAME...]   (OPENPETE_BIN: the program)
-Exit: 0 every callback as expected; 1 one was not, or none ran; 64 no program
-or no disc.
+Exit: 0 every callback as expected; 1 one was not, or none ran; 2 a game nobody
+knows; 64 no program or no disc.
 """
 import collections
 import os
@@ -55,8 +55,12 @@ def main():
     """Run the games named on the command line, all three without one."""
     hostenv.sandbox()
     binary = ROOT / os.environ.get("OPENPETE_BIN", "build/linux-release/openpete")
-    failed = 0
-    for game in sys.argv[1:] or ("spyro-1", "spyro-2", "spyro-3"):
+    failed, games = 0, ("spyro-1", "spyro-2", "spyro-3")
+    unknown = set(sys.argv[1:]) - set(games)
+    if unknown:
+        print(f"test_interrupt_stack: unknown argument {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    for game in sys.argv[1:] or games:
         build = ROOT / f"games/{game}/{game}/build"
         discs = sorted(build.glob("SC*.cue"))
         if not binary.is_file() or not discs or not (build / "PSX.EXE").is_file():

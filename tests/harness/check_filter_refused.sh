@@ -45,6 +45,7 @@ source scripts/lib/game.sh
 source scripts/lib/xvfb.sh
 
 OUT="" ARGS=()
+pg_only "--game: --game= --out:" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;

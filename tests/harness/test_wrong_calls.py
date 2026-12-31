@@ -5,10 +5,12 @@ A ctest row with SKIP_RETURN_CODE 64 reads Skipped when its script ends with 64.
 missing here: a binary, a disc, a tool. A script that ends with it over an argument it does not know turns a misspelt
 or renamed option in CMakeLists.txt into a skip nobody looks at. A wrong call ends with 2.
 
+A script that passes over an argument it does not know is worse: the row runs, green, without what it was to test.
+
 The rows are ctest's own. Each script among them is called with `--no-such` and, where it takes --game, with
-`--game no-such`. Red are 0, and 64 without the word SKIP that names what is missing. The calls run in a copy of the
-scripts without a build and without a disc, so a script that passes over the argument starts no game: it finds nothing
-to run and says SKIP, which this test cannot tell from an honest one.
+`--game no-such`. Red are 0 and 64. The calls run in a copy of the scripts without a build and without a disc, so a
+script that passes over the argument starts no game: it finds nothing to run and says SKIP with 64. A script therefore
+has to know its arguments before it looks for what it needs.
 
   exit 0 all right, 1 a script is wrong, 2 usage"""
 import collections
@@ -28,6 +30,12 @@ COPIED = ("scripts", "tools", "tests/harness", "tests/unit/*.sh", "games/*.toml"
 SKIP = 64
 # Scripts that still end with 64 over a wrong call. One that no longer does is red too, so that its line goes.
 KNOWN = {"tests/harness/check_filter_switch.sh"}
+
+# pg_only (scripts/presentation-game.sh): the list a script gives, its arguments, and whether they pass.
+LISTS = (("--game: --game= --all", [], True), ("--game: --game= --all", ["--all", "--game", "x", "--game=x"], True), ("--game:", ["--game", "--all"], True),
+         ("--game:", ["--game"], False), ("--game:", ["--game=x"], False), ("--game=", ["--game", "x"], False), ("--game=", ["--game"], False),
+         ("--all", ["--all=1"], False), ("--all", ["--al"], False), ("--all", ["--all", "x"], False), ("--all", [""], False), ("", ["--all"], False), ("", [], True),
+         ("--all WORD", ["x", "--all", "y z"], True), ("--all WORD", ["-x"], False), ("--all WORD", ["--no-such"], False), ("--all", ["WORD"], False), ("--all", ["--help"], False))
 
 
 def scripts(build):
@@ -55,12 +63,12 @@ def bare(at):
                 shutil.copy2(path, to)
 
 
-def wrong(code, printed):
+def wrong(code):
     """Return what is wrong with the end of a wrong call, or None."""
     if code == 0:
         return "ends with 0"
-    if code == SKIP and "SKIP" not in printed:
-        return "reads as skipped, and names nothing that is missing"
+    if code == SKIP:
+        return "reads as skipped"
     if code in (126, 127):
         return "was not started"
     return None
@@ -79,6 +87,12 @@ def main():
     if len(sys.argv) != 2 or not Path(sys.argv[1], "CTestTestfile.cmake").is_file():
         print(__doc__, file=sys.stderr)
         return 2
+    bad = 0
+    for known, args, passes in LISTS:
+        run = subprocess.run(["bash", "-c", 'source scripts/presentation-game.sh && pg_only "$@"', "pg_only", known, *args], cwd=ROOT, capture_output=True, text=True)
+        if (run.returncode == 0) != passes:
+            bad += 1
+            print(f"pg_only '{known}' {args}: exit {run.returncode}, {run.stderr.strip()[:160]}")
     rows = scripts(sys.argv[1])
     with tempfile.TemporaryDirectory(prefix="wrong-calls.") as scratch, concurrent.futures.ThreadPoolExecutor(8) as pool:
         at = Path(scratch)
@@ -88,9 +102,9 @@ def main():
         calls = [(script, args) for script in sorted(rows) for args in (["--no-such"], ["--game", "no-such"])
                  if args[0] == "--no-such" or re.search(r"pg_parse_game|--game\b", (ROOT / script).read_text(errors="replace"))]
         ends = list(pool.map(lambda c: call(at, *c), calls))
-    bad, known = 0, set()
+    known = set()
     for (script, args), (code, printed) in zip(calls, ends):
-        why = wrong(code, printed)
+        why = wrong(code)
         if why and script in KNOWN:
             known.add(script)
         elif why:

@@ -137,6 +137,7 @@ export OPENPETE_VIBRATION=0
 
 LEG=""; EXE=""; OUT=""; SQUEEZE=32768; DEMO_LIMIT=40000; STEADY_LIMIT=2400; STEADY_REQ=7; BOUND_LIMIT=1756
 prev=""
+pg_only "--game: --game= --leg: --exe: --out: --squeeze: --demo-limit:" "$@" || exit 2
 for a in "$@"; do
     case "$prev" in
         --leg) LEG="$a";; --exe) EXE="$a";; --out) OUT="$a";;

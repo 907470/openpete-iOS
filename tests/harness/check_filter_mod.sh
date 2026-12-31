@@ -27,6 +27,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 OUT="" LIST=0 ONLY=() ARGS=()
+pg_only "--game: --game= --out: --row: --list" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;

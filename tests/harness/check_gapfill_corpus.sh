@@ -23,6 +23,7 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
+pg_only "--game: --game= --build-dir= --jobs= --jobs: --only= --only: --keep= --keep:" "$@" || exit 2
 GAME="$(pg_parse_game "$@")" || exit 2
 
 BUILD_DIR=build/linux-release

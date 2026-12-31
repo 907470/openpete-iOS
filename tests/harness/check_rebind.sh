@@ -86,6 +86,7 @@ for a in "$@"; do
 done
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
+pg_only "--build-dir=" "$@" || exit 2
 pg_resolve spyro-1 || exit 64
 [[ -x "$PG_BIN" ]]  || { echo "[rebind] SKIP: no binary $PG_BIN"; exit 64; }
 [[ -f "$PG_DISC" ]] || { echo "[rebind] SKIP: no disc $PG_DISC"; exit 64; }

@@ -68,10 +68,11 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 QUALITY=classic
+pg_only "--game: --game= --build-dir= --quality=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --quality=classic|--quality=high) QUALITY="${a#--quality=}";;
-        --quality*) echo "shadow-player-subtick: --quality=classic or --quality=high" >&2; exit 64;;
+        --quality*) echo "shadow-player-subtick: --quality=classic or --quality=high" >&2; exit 2;;
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
     esac
 done

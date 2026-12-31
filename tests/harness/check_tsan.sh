@@ -85,6 +85,7 @@ WINDOWED=0
 MODS=0
 BUILD_ONLY=0
 prev=""
+pg_only "--game: --game= --build-dir= --out= --out: --windowed --mods --build-only" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) BUILD_DIR="${a#*=}";;
@@ -144,7 +145,7 @@ case "$GAME" in
     spyro-1) ROW=(--skip-to-level stone_hill --freecam-pose topdown);;
     spyro-2) ROW=(--skip-to-level skelos_badlands --freecam-pose "pos=(116034, 2704, 95746) yaw=1112 pitch=541");;
     spyro-3) ROW=(--skip-to-level sunrise_spring --freecam-pose topdown);;
-    *) echo "$TAG: SKIP (no row for $GAME)"; exit 64;;
+    *) echo "$TAG: no row for $GAME" >&2; exit 2;;
 esac
 VBLS=3000,3020
 LIMIT=3030

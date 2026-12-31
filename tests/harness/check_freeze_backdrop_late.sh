@@ -66,6 +66,7 @@ while [[ $# -gt 0 ]]; do
         *) echo "$T: unknown argument $a" >&2; exit 2;;
     esac
 done
+for g in "${GAMES[@]}"; do pg_parse_game --game "$g" >/dev/null || exit 2; done
 python3 -c "import PIL, numpy" 2>/dev/null || { echo "$T: SKIP (no PIL or numpy)"; exit 64; }
 
 # leg NAME MODS DUMP REPAINTS FAULT ON: one run of MOVIE into DIR/NAME, the

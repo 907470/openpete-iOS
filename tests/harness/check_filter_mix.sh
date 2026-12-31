@@ -66,6 +66,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 OUT="" RUN=1 WALKED=0 ARGS=()
+pg_only "--game: --game= --out: --leg-only --walked" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;

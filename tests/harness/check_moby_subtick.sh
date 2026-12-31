@@ -127,6 +127,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 FILTER=""
+pg_only "--game: --game= --build-dir= --filter=" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;

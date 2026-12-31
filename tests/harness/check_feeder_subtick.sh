@@ -306,6 +306,7 @@ source scripts/lib/game.sh
 PATHNAME=glint
 ROW=
 prev_arg=""
+pg_only "--game: --game= --build-dir= --path= --path: --row= --row:" "$@" || exit 2
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
@@ -436,7 +437,7 @@ case "$PATHNAME" in
 esac
 TAG="$PATHNAME-subtick"
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 # --row runs one row given on the command line instead of the manifest, which

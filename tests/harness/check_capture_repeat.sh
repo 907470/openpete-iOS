@@ -28,6 +28,7 @@ source scripts/lib/game.sh
 
 EXE=""; OUT=""
 prev=""
+pg_only "--game: --game= --exe: --out:" "$@" || exit 2
 for a in "$@"; do
     case "$prev" in
         --exe) EXE="$a";; --out) OUT="$a";;
@@ -44,7 +45,7 @@ command -v taskset >/dev/null || { echo "capture-repeat: SKIP (no taskset)"; exi
 
 case "$GAME" in
     spyro-3) LEVEL=country_speedway; FIRST=1590; LAST=1610;;
-    *) echo "capture-repeat: SKIP (no row for $GAME)"; exit 64;;
+    *) echo "capture-repeat: no row for $GAME" >&2; exit 2;;
 esac
 [[ -n "$OUT" ]] || OUT="${TMPDIR:-/tmp}/capture-repeat/$GAME"
 mkdir -p "$OUT"

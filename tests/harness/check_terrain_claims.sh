@@ -120,6 +120,7 @@ done
 [[ -z "$prev" || "$prev" != --* || "$prev" == --calibrate || "$prev" == *=* ]] ||
     { echo "terrain-claims: $prev needs a value" >&2; exit 2; }
 (( ${#GAMES[@]} )) || GAMES=(spyro-1 spyro-2 spyro-3)
+for g in "${GAMES[@]}"; do pg_parse_game --game "$g" >/dev/null || exit 2; done
 [[ -n "$OUT" ]] || OUT="$BUILD_DIR/terrain-claims$( (( CAL )) && echo -calibrate)"
 
 ldconfig -p 2>/dev/null | grep -q 'libvulkan\.so\.1' ||

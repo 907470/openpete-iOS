@@ -50,6 +50,7 @@ cd "$(dirname "$0")/../.."
 source scripts/lib/game.sh
 
 OUT="" EACH=0 REASONS=0 ONLY="" REF="" ARGS=()
+pg_only "--game: --game= --out: --each --reasons --only: --ref-bin:" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
