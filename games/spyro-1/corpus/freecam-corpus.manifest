@@ -348,3 +348,7 @@ misty_bog@bilinear | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | --texture
 # The same view with the ground drawn by the CPU walk, as on a software renderer and with the terrain cache off:
 # there the filter stops at a tile's edge, where the retained ground reads the tile beside it.
 misty_bog@bilinear-walk | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | --texture-filter bilinear --terrain-cache 0
+# Two scaled mobys (class 271, m_ScaleOverride 26) at the right edge, past the
+# cull's 4:3 cone: the view reveals both. Without the scale byte they stand
+# 32/26 as far away and draw smaller than the queue draws them at yaw 388.
+alpine_ridge | pos=(95053, 98006, 32592) yaw=400 pitch=160
