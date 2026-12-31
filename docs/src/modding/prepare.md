@@ -321,8 +321,8 @@ and `total` are in any unit; with a total of 0 the bar shows no end. `label` is
 a short text such as `"reading the models"`, or NULL.
 
 Before the game starts, the progress screen shows **Preparing**, the mod's name
-and the label. In a running game the bar is at the mod in the Mods tab, and the
-settings menu has the row **MOD FILES**. The player can stop the step in each of
+and the label. In a running game the bar is at the right end of the mod's row in
+the Mods tab, with the label in its tooltip, and the settings menu has the row **MOD FILES**. The player can stop the step in each of
 these places.
 
 `cancelled` then returns 1, and the step has 2 seconds to return. Ask at least

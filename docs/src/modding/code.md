@@ -270,9 +270,9 @@ run while the mod's own override is parked on the stack; the override
 resumes after the hook returns, with the mod disabled. A hot reload of
 that mod waits instead: it applies at the first tick boundary at which
 none of the mod's overrides or bus handlers is parked. The log names the
-parked override's address once, and the mod's node in the Mods tab of the
-[dev overlay](glossary.md#dev-overlay) shows
-**reload pending: override of 0x... on the stack** until it applies. An override of a function that is on
+parked override's address once, and the mod's row in the Mods tab of the
+[dev overlay](glossary.md#dev-overlay) shows **Reload pending** until it
+applies, with the address in the tooltip. An override of a function that is on
 the stack at every boundary never unwinds; a restart applies the reload.
 
 ## Threads

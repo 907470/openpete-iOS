@@ -267,9 +267,12 @@ first custom level in name order <!-- id: knob:custom_level -->. See
 ### Files a mod makes
 
 A mod can make files from your own disc, such as models or sounds, once for
-each game. While it does, its row reads **Making files** and has a bar and a **Cancel** button in place of the checkbox. The game
-goes on. The mod is switched on, or its changed setting is saved, when the
-files are ready. When they cannot be made, the row says why.
+each game. While it does, the right end of its row has a bar that reads
+**Making files**, and a **Cancel** button; the tooltip of the bar says more. The
+game goes on. The mod is switched on, or its changed setting is saved, when the
+files are ready. When they cannot be made, a line below the row says why.
+
+The same place shows **Compiling shaders** while a mod's shaders are compiled.
 
 Under the mod's name stand the size of its files and three buttons:
 

@@ -216,6 +216,7 @@ typedef struct openpete_mods_files {
     int                  prepares;    /**< It has a step that makes files. */
     openpete_mods_step_t step;
     int                  cancellable; /**< openpete_mods_prepare_cancel ends it; 0 while only another mod waits for these files. */
+    int                  enabling;    /**< The step is for the mod's start: it is on once that has ended well. */
     int                  stuck;       /**< It waits for a step that was given up and has not ended. */
     uint64_t             done, total; /**< How far the step is; total 0 when that is unknown. */
     char                 label[96];   /**< The mod's own text for what it does, "" for none. */

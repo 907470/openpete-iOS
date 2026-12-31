@@ -9469,6 +9469,7 @@ static mod_ask_t files_describe(struct openpete_mod* mod, openpete_mods_files_t*
     if (at) files_of_task(mod, at, out);
     else if (ask != MOD_ASK_NONE) out->step = mod->prep ? OPENPETE_MODS_STEP_COMPILING : OPENPETE_MODS_STEP_CHECKING;
     out->cancellable = ask != MOD_ASK_NONE;
+    out->enabling = ask == MOD_ASK_ENABLE;
     return ask;
 }
 

@@ -1424,8 +1424,41 @@ static void knob_widget_enum(knob_desc_t *k)
                    (idx >= 0 && idx < k->enum_count) ? k->enum_values[idx] : "?");
 }
 
-/** @brief Draw a choice knob as a drop-down of the values it offers now, applied on each pick, and under it what there is to say of the value in force, with a button where that value waits for one.
+/** @brief Draw a text in one line, cut with an ellipsis at a width; nothing is submitted.
  *
+ * @param at The text's top left corner, in screen coordinates.
+ * @param width The width it may take.
+ * @param text The text. */
+static void text_in(const ImVec2 &at, float width, const char *text)
+{
+    const ImVec2 to(at.x + std::max(width, 0.0f), at.y + ImGui::GetFontSize() + ImGui::GetStyle().FramePadding.y);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, to, to.x, text, nullptr, nullptr);
+}
+
+/** @brief Draw a choice knob's value and its note over the closed drop-down: the value from the left, cut before the note at the right end.
+ *
+ * @param at The drop-down's top left corner, in screen coordinates.
+ * @param width The room for both, the arrow left out.
+ * @param shown The value.
+ * @param note The note, "" for none. */
+static void choice_preview(const ImVec2 &at, float width, const char *shown, const char *note)
+{
+    const ImGuiStyle &st = ImGui::GetStyle();
+    const float taken = note[0] ? ImGui::CalcTextSize(note).x + st.ItemSpacing.x : 0.0f;
+    const ImVec2 text(at.x + st.FramePadding.x, at.y + st.FramePadding.y);
+    const float room = width - 2.0f * st.FramePadding.x;
+    text_in(text, room - taken, shown);
+    if (!note[0]) return;
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    text_in(ImVec2(text.x + room - taken + st.ItemSpacing.x, text.y), taken, note);
+    ImGui::PopStyleColor();
+}
+
+/** @brief Draw a choice knob as a drop-down of the values it offers now, applied on each pick, with what there is to say of the value in force.
+ *
+ * A note that takes at most half the drop-down stands in it at the right end,
+ * so one that comes and goes moves nothing. A longer one stands below, and so
+ * does one whose value waits for the button beside it.
  * A queued write that is not yet drained shows as the value. */
 // host-control: drawer
 static void knob_widget_choice(knob_desc_t *k)
@@ -1435,7 +1468,13 @@ static void knob_widget_choice(knob_desc_t *k)
     snprintf(shown, sizeof shown, "%s", now);
     for (int i = 0; knob_choice_at(k, i, v, sizeof v, caption, sizeof caption); i++)
         if (strcmp(v, now) == 0) snprintf(shown, sizeof shown, "%s", caption);
-    if (ImGui::BeginCombo("##v", shown)) {
+    char note[KNOB_STR_MAX] = "";
+    if (k->note) k->note(note, sizeof note);
+    const bool waits = k->confirm && k->confirm(0);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float width = ImGui::CalcItemWidth() - ImGui::GetFrameHeight();
+    const bool within = !waits && ImGui::CalcTextSize(note).x <= width * 0.5f;
+    if (ImGui::BeginCombo("##v", "")) {
         for (int i = 0; knob_choice_at(k, i, v, sizeof v, caption, sizeof caption); i++) {
             const bool on = strcmp(v, now) == 0;
             ImGui::PushID(i);
@@ -1446,11 +1485,10 @@ static void knob_widget_choice(knob_desc_t *k)
         }
         ImGui::EndCombo();
     }
-    char note[KNOB_STR_MAX] = "";
-    if (k->note) k->note(note, sizeof note);
-    const bool waits = k->confirm && k->confirm(0);
+    choice_preview(at, width, shown, within ? note : "");
+    if (within) return;
     if (waits) ImGui::AlignTextToFramePadding();
-    if (note[0]) ImGui::TextDisabled("%s", note);
+    ImGui::TextDisabled("%s", note);
     if (!waits) return;
     ImGui::SameLine();
     if (ImGui::Button("Try it") && k->confirm(1)) OPL_INFO_F("devui", "%s = %s: tried", k->id, now);
@@ -1939,6 +1977,7 @@ static void mod_row_tooltip(const openpete_mods_menu_info_t *mi)
     if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
     ImGui::BeginTooltip();
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+    if (strcmp(mi->name, mi->id) != 0) ImGui::TextUnformatted(mi->name);
     ImGui::Text("%s v%s", mi->id, mi->version);
     if (!mi->entered)
         ImGui::TextDisabled("%s", k_mod_notes[MOD_NOTE_NOT_STARTED]);
@@ -2339,25 +2378,6 @@ static void draw_mod_links(const openpete_mods_snap_t *snap, const char *mod_id)
     if (nv > k_mod_links_shown) ImGui::TextDisabled("%d more exports", nv - k_mod_links_shown);
 }
 
-/** @brief Draw the line under a mod's row that names a pending deferred hot reload, while one waits.
- *
- * @param mi The mod's menu info, whose reload fields the sim thread
- *        publishes as one atomic word. */
-static void draw_mod_reload_pending(const openpete_mods_menu_info_t &mi)
-{
-    if (!mi.reload_deferred) return;
-    char line[160];
-    if (mi.reload_deferred == 1)
-        snprintf(line, sizeof line, "reload pending: override of 0x%08X on the stack",
-                 (unsigned)mi.reload_addr);
-    else
-        snprintf(line, sizeof line, "reload pending: a level-ready hook walk is parked");
-    ImGui::Indent();
-    ImGui::TextDisabled("%s", line);
-    ImGui::Unindent();
-    devui_census((std::string("mod ") + mi.id + " " + line).c_str(), "Mods");
-}
-
 /** @brief Draw the reason a loaded mod may not enter, or runs without its prepared files, below its row while there is one.
  *
  * @param mi The mod's menu info. */
@@ -2373,17 +2393,26 @@ static void draw_mod_held(const openpete_mods_menu_info_t &mi)
     devui_census((std::string("mod ") + mi.id + (mi.held[0] ? " held: " : ": ") + text).c_str(), "Mods");
 }
 
-/** @brief Draw a mod's enable checkbox, which queues the toggle; disabled while the mod owns the level being played.
+/** @brief Report whether a mod's row has Cancel, which stands there disabled while a cancelled step ends. */
+static bool mod_has_cancel(const openpete_mods_files_t &f)
+{
+    return f.cancellable || f.step == OPENPETE_MODS_STEP_STOPPING;
+}
+
+/** @brief Draw a mod's enable checkbox, which queues the toggle; disabled while the mod owns the level being played or something is done for its files.
  *
  * The loader applies the toggle at the next tick boundary and the row reads
  * the applied state back, so no local shadow goes stale. A disable while the
  * mod owns the level would strand the player; the loader would defer it.
- * @param mi The mod's menu info. */
-static void draw_mod_enable_box(const openpete_mods_menu_info_t &mi)
+ * While Cancel stands in the row the box shows the state the mod will have.
+ * @param mi The mod's menu info.
+ * @param f The mod's files. */
+static void draw_mod_enable_box(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f)
 {
-    const bool busy =
-        mi.enabled && openpete_mods_registry_owner_busy(mi.id) != 0;
-    bool on = mi.enabled != 0;
+    const bool working = mod_has_cancel(f);
+    const bool busy = working || (mi.enabled && openpete_mods_registry_owner_busy(mi.id) != 0);
+    bool on = mi.enabled || f.enabling;
+    mod_census(mi.id, !working ? "checkbox" : on ? "checkbox off, set" : "checkbox off, clear");
     if (busy) ImGui::BeginDisabled();
     // host-control: exempt: the enabled mod set
     if (ImGui::Checkbox("##en", &on)) {
@@ -2427,43 +2456,131 @@ static std::string mod_step_text(const openpete_mods_files_t &f)
     }
 }
 
-/** @brief Draw what is being done for a mod's files below its row: a line of text and a bar, which moves to and fro while the end is unknown.
- *
- * A step that waits has no bar.
- * @param mi The mod's menu info.
- * @param f The mod's files. */
-static void draw_mod_step(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f)
+/** @brief Name what is being done for a mod's files in the few words that fit its row, with how far it is where that is known. */
+static std::string mod_step_word(const openpete_mods_files_t &f)
 {
-    if (f.step == OPENPETE_MODS_STEP_NONE) return;
-    const std::string text = mod_step_text(f);
-    ImGui::Indent();
-    ImGui::TextWrapped("%s", text.c_str());
-    mod_census(mi.id, "step: " + text);
-    if (f.step != OPENPETE_MODS_STEP_WAITING) {
-        const ImVec2 size(ImGui::GetFontSize() * 20.0f, 0.0f);
-        if (f.total) {
-            const float part = f.done >= f.total ? 1.0f : (float)((double)f.done / (double)f.total);
-            ImGui::ProgressBar(part, size);
-            mod_census(mi.id, "bar: " + std::to_string((int)(part * 4.0f) * 25) + "%");
-        } else {
-            ImGui::ProgressBar(-1.0f * (float)ImGui::GetTime(), size, "");
-            mod_census(mi.id, "bar: no end known");
-        }
-    }
-    ImGui::Unindent();
+    static const char *const k_word[] = {"", "Checking", "Waiting", "Making files", "Compiling shaders", "Stopping"};
+    if (f.step == OPENPETE_MODS_STEP_WAITING) return f.stuck ? "Restart needed" : k_word[f.step];
+    if (!f.total || f.step == OPENPETE_MODS_STEP_STOPPING) return k_word[f.step];
+    const int percent = f.done >= f.total ? 100 : (int)((double)f.done * 100.0 / (double)f.total);
+    return std::string(k_word[f.step]) + " " + std::to_string(percent) + "%";
 }
 
-/** @brief Draw the lines below a mod's row about settings that wait for its files, and about a change that was dropped.
+/* What stands at the right end of a mod's title row. */
+struct mod_mark {
+    std::string text;          /* "" for nothing */
+    std::string whole;         /* the tooltip */
+    bool        bar  = false;  /* the text stands in a bar */
+    float       part = 0.0f;   /* its filled part; below 0 it moves to and fro */
+};
+
+/* The colour of a bar's filled part: the light text on it stays readable, which it does not on the histogram's yellow. */
+static constexpr ImGuiCol k_mark_fill = ImGuiCol_SliderGrab;
+
+/** @brief Describe the step of a mod's files for its title row, with the settings that wait for them in the tooltip.
+ *
+ * @param mi The mod's menu info.
+ * @param f The mod's files, with a step. */
+static mod_mark mod_step_mark(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f)
+{
+    mod_mark m = { mod_step_word(f), mod_step_text(f), true, 0.0f };
+    mod_census(mi.id, "step: " + m.whole);
+    if (f.step == OPENPETE_MODS_STEP_WAITING) {
+        /* An empty bar: nothing of its own runs. */
+    } else if (f.total) {
+        m.part = f.done >= f.total ? 1.0f : (float)((double)f.done / (double)f.total);
+        mod_census(mi.id, "bar: " + std::to_string((int)(m.part * 4.0f) * 25) + "%");
+    } else {
+        m.part = -1.0f;
+        mod_census(mi.id, "bar: no end known");
+    }
+    if (!f.pending) return m;
+    const std::string line = f.pending == 1 ? std::string("1 setting is saved when the files are ready")
+                                            : std::to_string(f.pending) + " settings are saved when the files are ready";
+    mod_census(mi.id, "change: " + line);
+    m.whole += "\n" + line;
+    return m;
+}
+
+/** @brief Describe a deferred hot reload for the title row of the mod that waits for it.
+ *
+ * @param mi The mod's menu info, whose reload fields the sim thread
+ *        publishes as one atomic word. */
+static mod_mark mod_reload_mark(const openpete_mods_menu_info_t &mi)
+{
+    char line[160] = "reload pending: a level-ready hook walk is parked";
+    if (mi.reload_deferred == 1)
+        snprintf(line, sizeof line, "reload pending: override of 0x%08X on the stack", (unsigned)mi.reload_addr);
+    mod_census(mi.id, line);
+    return { "Reload pending", line, false, 0.0f };
+}
+
+/** @brief Choose what stands at the right end of a mod's title row: the step of its files, else a reload that waits, else nothing. */
+static mod_mark mod_mark_of(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f)
+{
+    if (f.step != OPENPETE_MODS_STEP_NONE) return mod_step_mark(mi, f);
+    if (mi.reload_deferred) return mod_reload_mark(mi);
+    return {};
+}
+
+/** @brief Return the width of a mod's mark in its title row.
+ *
+ * Every bar has the width of the longest text a bar holds, so it stays as it
+ * is from one step to the next, and gives way only after the name has shrunk
+ * to four letters' width. A mark without a bar takes what the name leaves, at least
+ * half the room.
+ * @param m The mark.
+ * @param room The room for the name and the mark, the space between them left out.
+ * @param name The whole name's width. */
+static float mod_mark_width(const mod_mark &m, float room, float name)
+{
+    if (m.text.empty()) return 0.0f;
+    if (!m.bar) return std::min(ImGui::CalcTextSize(m.text.c_str()).x, std::max(room - name, room * 0.5f));
+    const float longest = std::max(ImGui::CalcTextSize("Compiling shaders").x, ImGui::CalcTextSize("Making files 100%").x);
+    const float least = 4.0f * ImGui::GetFontSize();
+    return std::clamp(longest + 2.0f * ImGui::GetStyle().FramePadding.x, 0.0f, std::max(room - least, 0.0f));
+}
+
+/** @brief Draw a mod's mark on the line of its title: the bar with its text, or the text alone, and the tooltip with the whole of it.
+ *
+ * @param mi The mod's menu info.
+ * @param m The mark, with a text.
+ * @param x Its left edge in window coordinates.
+ * @param width Its width. */
+static void draw_mod_mark(const openpete_mods_menu_info_t &mi, const mod_mark &m, float x, float width)
+{
+    ImGui::SameLine(x);
+    const ImVec2 pad = ImGui::GetStyle().FramePadding, size(width, ImGui::GetFrameHeight());
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    at.y += pad.y;
+    if (m.bar) {
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImGui::GetStyleColorVec4(k_mark_fill));
+        ImGui::ProgressBar(m.part < 0.0f ? -1.0f * (float)ImGui::GetTime() : m.part, size, "");
+        ImGui::PopStyleColor();
+        text_in(ImVec2(at.x + pad.x, at.y), width - 2.0f * pad.x, m.text.c_str());
+    } else {
+        ImGui::Dummy(size);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        text_in(at, width, m.text.c_str());
+        ImGui::PopStyleColor();
+    }
+    mod_census(mi.id, "mark: " + m.text);
+    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) return;
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+    ImGui::TextUnformatted(m.whole.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+/** @brief Draw the line below a mod's row about a change that was dropped, which stands until the next try.
  *
  * @param mi The mod's menu info.
  * @param f The mod's files. */
-static void draw_mod_change(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f)
+static void draw_mod_dropped(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f)
 {
-    std::string text;
-    if (f.pending == 1) text = "1 setting is saved when the files are ready";
-    else if (f.pending) text = std::to_string(f.pending) + " settings are saved when the files are ready";
-    else if (f.dropped[0]) text = std::string("The last change was not made: ") + f.dropped;
-    if (text.empty()) return;
+    if (f.pending || !f.dropped[0]) return;
+    const std::string text = std::string("The last change was not made: ") + f.dropped;
     ImGui::Indent();
     ImGui::TextWrapped("%s", text.c_str());
     ImGui::Unindent();
@@ -2532,12 +2649,69 @@ static void draw_mod_node(int i, const openpete_mods_menu_info_t &mi, const open
     if (mi.enabled) draw_mod_links(snap, mi.id);
 }
 
-/** @brief Draw one mod's row: the enable checkbox, or Cancel while its files are made, then its name or, when it has controls, a tree node holding them (draw_mod_node).
+/** @brief Draw a mod's name in its title row, cut with an ellipsis at a width; a tree node when it has controls.
+ *
+ * The name starts at the same place with and without the node's arrow. The node
+ * spans the row and lets what is drawn over it take the click.
+ * @param mi The mod's menu info.
+ * @param node It is a tree node.
+ * @param width The width the name may take.
+ * @return Whether the node is open; the caller pops it. */
+static bool draw_mod_name(const openpete_mods_menu_info_t &mi, bool node, float width)
+{
+    const float arrow = ImGui::GetTreeNodeToLabelSpacing();
+    const ImVec2 at = ImGui::GetCursorScreenPos(), from = ImGui::GetWindowPos();
+    const ImVec2 text(at.x + arrow, at.y + ImGui::GetStyle().FramePadding.y);
+    mod_census(mi.id, "title at " + std::to_string((int)(text.x - from.x)) + "," + std::to_string((int)(at.y - from.y)));
+    bool open = false;
+    if (node) {
+        if (s_boot_reveal) ImGui::SetNextItemOpen(true);
+        open = ImGui::TreeNodeEx(mi.name, ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_AllowOverlap, "%s", "");
+    } else {
+        ImGui::Dummy(ImVec2(arrow + width, ImGui::GetFrameHeight()));
+    }
+    if (!mi.enabled) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    text_in(text, width, mi.name);
+    if (!mi.enabled) ImGui::PopStyleColor();
+    return open;
+}
+
+/** @brief Draw a mod's title row: the enable checkbox, its name, and at the right end what is being done for it, with Cancel while that can be cancelled.
+ *
+ * The row has one height, and the checkbox and the name one place, whatever
+ * stands at the right end; the name is cut where that begins.
+ * @param mi The mod's menu info.
+ * @param f The mod's files.
+ * @param node The name is a tree node.
+ * @return Whether the node is open; the caller pops it. */
+static bool draw_mod_title(const openpete_mods_menu_info_t &mi, const openpete_mods_files_t &f, bool node)
+{
+    const ImGuiStyle &st = ImGui::GetStyle();
+    const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    draw_mod_enable_box(mi, f);
+    ImGui::SameLine();
+    const bool cancel = mod_has_cancel(f);
+    const float button = cancel ? ImGui::CalcTextSize("Cancel").x + 2.0f * st.FramePadding.x + st.ItemInnerSpacing.x : 0.0f;
+    const float room = right - button - ImGui::GetCursorPosX() - ImGui::GetTreeNodeToLabelSpacing();
+    const mod_mark m = mod_mark_of(mi, f);
+    const float mark = mod_mark_width(m, room - st.ItemSpacing.x, ImGui::CalcTextSize(mi.name).x);
+    const float x = right - button - mark;
+    const bool over_mark = ImGui::GetIO().MousePos.x >= ImGui::GetWindowPos().x + x;
+    const bool open = draw_mod_name(mi, node, mark > 0.0f ? room - mark - st.ItemSpacing.x : room);
+    if (!over_mark) mod_row_tooltip(&mi);
+    if (mark > 0.0f) draw_mod_mark(mi, m, x, mark);
+    if (!cancel) return open;
+    ImGui::SameLine(right - button + st.ItemInnerSpacing.x);
+    if (mod_button(mi.id, "Cancel", f.cancellable && f.step != OPENPETE_MODS_STEP_STOPPING))
+        (void)openpete_mods_prepare_cancel(mi.id);
+    return open;
+}
+
+/** @brief Draw one mod: its title row, below it what its node holds while that is open (draw_mod_node), and the reasons that stay.
  *
  * A mod that is off has a node only when it makes files, since a setting can be
- * what keeps it off. The boot reveal opens the node. What is done for its files, a
- * change, a pending deferred reload and the reason a mod may not enter add
- * lines under the row.
+ * what keeps it off. The boot reveal opens the node. A dropped change and the
+ * reason a mod may not enter add lines under the row.
  * @param i The mod's loader index.
  * @param mi The mod's menu info.
  * @param stored What is stored, or NULL before it is counted.
@@ -2547,38 +2721,15 @@ static void draw_mod_row(int i, const openpete_mods_menu_info_t &mi,
 {
     openpete_mods_files_t f = {};
     (void)openpete_mods_files(i, &f);
-    if (f.cancellable || f.step == OPENPETE_MODS_STEP_STOPPING) {
-        if (mod_button(mi.id, "Cancel", f.cancellable && f.step != OPENPETE_MODS_STEP_STOPPING))
-            (void)openpete_mods_prepare_cancel(mi.id);
-    } else {
-        draw_mod_enable_box(mi);
-        mod_census(mi.id, "checkbox");
-    }
-    ImGui::SameLine();
-
     const bool has_links = openpete_mods_snap_bus_links(snap, mi.id, nullptr, 0) +
                            openpete_mods_snap_svc_links(snap, mi.id, nullptr, 0) > 0;
     const bool controls = mi.enabled && (mi.has_ui || mi.has_cfg || has_links || mod_owns_custom_levels(mi.id));
-    if (!mi.enabled) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    bool open = false;
-    if (controls || f.prepares) {
-        if (s_boot_reveal) ImGui::SetNextItemOpen(true);
-        open = ImGui::TreeNodeEx(mi.name, ImGuiTreeNodeFlags_SpanAvailWidth);
-    } else {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(mi.name);
-    }
-    if (!mi.enabled) ImGui::PopStyleColor();
-    mod_row_tooltip(&mi);
-    if (f.prepares || f.step != OPENPETE_MODS_STEP_NONE) {
-        draw_mod_step(mi, f);
-        draw_mod_change(mi, f);
-    }
+    const bool open = draw_mod_title(mi, f, controls || f.prepares);
+    draw_mod_dropped(mi, f);
     if (open) {
         draw_mod_node(i, mi, f, stored, snap);
         ImGui::TreePop();
     }
-    draw_mod_reload_pending(mi);
     draw_mod_held(mi);
 }
 
@@ -2646,6 +2797,7 @@ static void draw_refused_mod_rows(const ImGuiTextFilter &filter)
         ImGui::Checkbox("##en", &off);
         ImGui::EndDisabled();
         ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetTreeNodeToLabelSpacing());   /* below the names of the others */
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%s - not loaded: %s", id, why);
         ImGui::PopID();
@@ -2717,8 +2869,8 @@ static bool stored_read(std::vector<openpete_mods_stored_t> &rows)
  * enabled mod with a UI section, config rows, custom levels, bus handlers or
  * service exports gets a tree node holding its config rows, its bracketed UI
  * body, its level rows and one line per bus and export, read from the
- * membership snapshot loaded once for the pass; a pending deferred reload
- * adds a line under its row.
+ * membership snapshot loaded once for the pass; the right end of the row says
+ * what is being done for the mod.
  * Mods refused at load follow, each with its reason, then the stored files no
  * row shows, the material overlaps and the memory summary while no filter hides every mod. With no
  * mod installed or refused only the status line and the stored files draw. */

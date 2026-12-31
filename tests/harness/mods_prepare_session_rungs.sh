@@ -685,15 +685,30 @@ pss_first() {
     if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then ok "$1"; else bad "$1: lines ${a:-none} and ${b:-none}"; fi
 }
 
+# pss_still <label> <mod>...: the tab drew the title of each mod at one place, whatever its row showed.
+pss_still() {
+    local label="$1" m all; shift
+    for m in "$@"; do
+        all="$(sed -nE "s/.*row census: mod $m title at ([0-9]+,[0-9]+) drawn in Mods.*/\1/p" "$PSL" | sort -u)"
+        if [ "$(grep -c . <<< "$all")" = 1 ]; then ok "$label: the title of $m stays at $all"
+        else bad "$label: the title of $m stood at $(tr '\n' ' ' <<< "${all:-nothing}")"; fi
+    done
+}
+
 say "prepare step in the Mods tab: a step with an end, and its files"
 pss_mods menu-ready; pss_disc
+mkdir "$PSM/row-below"; printf '[mod]\nid = "row-below"\nversion = "1"\n' > "$PSM/row-below/mod.toml"
 rm -rf "$(ps_store)"
-( ps_wait "$PS_HOLD/half-started-*"; sleep 2; touch "$PS_HOLD/go" ) &
+( ps_wait "$PS_HOLD/half-started-*"; ps_line 'mod prepare-probe bar: 50%' 1; ps_line 'mod prepare-probe Made from your disc: none' 1; touch "$PS_HOLD/go" ) &
 PREPARE_PROBE_HOLD="half:$PS_HOLD" OPENPETE_MODS_TOGGLE=20:prepare-probe:p pss_tab 700 "60:mod prepare-probe button Delete off"
 ps_want "one step" runs=1 records=1
 pss_row "the bar stands at the half" 'bar: 50%'
 pss_row "the line has the mod's own words" 'step: Making files: reading the disc'
-pss_first "Cancel stands where the checkbox was" 'prepare-probe checkbox drawn' 'prepare-probe button Cancel drawn'
+pss_row "the row has its checkbox" 'checkbox'
+pss_row "and Cancel during the step" 'button Cancel'
+pss_row "beside Cancel it stands switched off, with the state to come" 'checkbox off, set'
+pss_row "the bar says how far it is" 'mark: Making files [0-9]+%'
+pss_still "over a whole step" prepare-probe row-below
 pss_row "nothing is stored before" 'Made from your disc: none'
 pss_row "the size is there after" 'Made from your disc: (less than 1|[0-9]+) MB'
 pss_row "files in use cannot be deleted" 'button Delete off'
@@ -737,6 +752,7 @@ ps_boot
 pss_go 2
 PREPARE_PROBE_HOLD="step:$PS_HOLD" \
     OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.fail=1:p,300:prepare-probe:gen.scale=5:p,320:prepare-probe:gen.fail=0:p pss_tab 900 ""
+pss_still "over a change" prepare-probe
 pss_row "it says that a setting waits" 'change: 1 setting is saved when the files are ready'
 pss_row "a dropped one leaves its reason" 'change: The last change was not made: the probe was told to fail'
 pss_row "the row of a setting is marked" 'setting gen.scale waits for its files'
