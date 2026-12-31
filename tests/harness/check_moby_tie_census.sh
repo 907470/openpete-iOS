@@ -49,8 +49,8 @@ while (( $# )); do
     --out=*) OUT="${1#--out=}"; shift;;
     --bound) BOUND="$2"; shift 2;;
     --bound=*) BOUND="${1#--bound=}"; shift;;
-    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 64;;
-    *) echo "check_moby_tie_census: unknown argument '$1'" >&2; exit 64;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 2;;
+    *) echo "check_moby_tie_census: unknown argument '$1'" >&2; exit 2;;
   esac
 done
 mkdir -p "$OUT"

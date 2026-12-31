@@ -1626,6 +1626,13 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME harness_verdicts_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_harness_verdicts.py)
     set_tests_properties(harness_verdicts_selftest PROPERTIES LABELS "fence")
+    # A harness whose row reads Skipped on 64 does not end with it over an
+    # argument or a game it does not know: such a row would never run again
+    # and never be red. The harnesses are called in a copy without a build
+    # or a disc; no game runs.
+    add_test(NAME wrong_calls
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_wrong_calls.py ${CMAKE_BINARY_DIR})
+    set_tests_properties(wrong_calls PROPERTIES LABELS "fence" TIMEOUT 900)
     # The capture helper: a run that exits nonzero, writes no picture or lacks
     # the renderer's bound-words line is refused by pg_capture and by the
     # material fog, solid, odd-tile and texel-bound harnesses, over a used --out

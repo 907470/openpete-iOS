@@ -46,12 +46,12 @@ while [[ $# -gt 0 ]]; do
         --game=*) games+=("${1#--game=}");;
         --build-dir=*) PG_BUILD_DIR="${1#--build-dir=}";;
         --row=*) only="${1#--row=}";;
-        *) echo "check_demo_press: unknown argument $1" >&2; exit 64;;
+        *) echo "check_demo_press: unknown argument $1" >&2; exit 2;;
     esac
     shift
 done
 [[ ${#games[@]} -eq 0 ]] && games=(spyro-1 spyro-2 spyro-3)
-case "$only" in ""|hold|tap) ;; *) echo "check_demo_press: no row $only" >&2; exit 64;; esac
+case "$only" in ""|hold|tap) ;; *) echo "check_demo_press: no row $only" >&2; exit 2;; esac
 
 ROOT="${PG_BUILD_DIR:-build/linux-release}/demo-press"
 mkdir -p "$ROOT"
@@ -115,7 +115,7 @@ for g in "${games[@]}"; do
         spyro-1) WATCH=gs=0x800757D8,demo=0x80075714,end=0x80075884 KEY=frame AT=3700 TITLE=13 STORED=0;;
         spyro-2) WATCH=gs=0x800681C8,demo=0x80067024,end=0x80067178 KEY=vbl AT=3700 TITLE=11 STORED=1;;
         spyro-3) WATCH=gs=0x8006E344,demo=0x8006C658,end=0x8006C7E4 KEY=vbl AT=2700 TITLE=11 STORED=1;;
-        *) echo "check_demo_press: no row for $g" >&2; exit 64;;
+        *) echo "check_demo_press: no row for $g" >&2; exit 2;;
     esac
     pg_resolve "$g"
     [[ -x "$PG_BIN" ]] || { echo "check_demo_press: SKIP, no binary $PG_BIN" >&2; exit 64; }

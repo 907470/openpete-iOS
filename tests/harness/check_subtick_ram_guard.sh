@@ -57,7 +57,7 @@ for _a in "$@"; do
     elif (( _sep ));            then PASSTHRU+=("$_a")
     elif [[ "$_a" == "--" ]];   then _sep=1
     elif [[ "$_a" == "--game" ]]; then _game_next=1
-    else echo "[ram-guard] unknown argument: $_a" >&2; exit 64
+    else echo "[ram-guard] unknown argument: $_a" >&2; exit 2
     fi
 done
 

@@ -79,7 +79,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 # Per game: the bk2 and the VBL window its camera swings terrain across the

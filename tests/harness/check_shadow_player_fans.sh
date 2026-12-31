@@ -36,7 +36,7 @@ source scripts/lib/game.sh
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
-        *) echo "usage: $0 [--build-dir=DIR]" >&2; exit 64;;
+        *) echo "usage: $0 [--build-dir=DIR]" >&2; exit 2;;
     esac
 done
 pg_resolve spyro-1

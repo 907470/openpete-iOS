@@ -57,7 +57,7 @@ for a in "$@"; do
 done
 [[ "$LEG" == load || "$LEG" == attract ]] || { echo "heavy-fog-scan: --leg load|attract" >&2; exit 64; }
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 # The level each game loads and the last VBL. Spyro 1's load into artisans

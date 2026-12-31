@@ -73,7 +73,7 @@ TIER_B=0
 LATE_PER_1000=15
 
 # Read before the loop consumes the argument list.
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -86,7 +86,7 @@ while [ $# -gt 0 ]; do
     --late-per-1000) LATE_PER_1000="$2"; shift 2 ;;
     --game)     shift 2 ;;   # consumed by pg_parse_game above
     --game=*)   shift ;;
-    *) echo "unknown argument: $1" >&2; exit 64 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 

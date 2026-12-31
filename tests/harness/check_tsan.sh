@@ -122,7 +122,7 @@ if [[ "$BUILD_ONLY" == 1 ]]; then
     exit 0
 fi
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 PG_BUILD_DIR="$BUILD_DIR"
 pg_resolve "$GAME" || exit 64
 [[ -x "$PG_BIN"  ]] || { echo "$TAG: SKIP (no binary at $PG_BIN; run --build-only)"; exit 64; }

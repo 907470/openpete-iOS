@@ -51,6 +51,6 @@ export PRESENTATION_TIER=dragons
 export OPENPETE_CAP_LODS=original
 export PRESENTATION_LEG_TIMEOUT="${PRESENTATION_LEG_TIMEOUT:-900}"
 for a in "$@"; do
-  case "$a" in --game|--game=*) echo "check_dragon_golden: the tier is Spyro 1 only; --game is not accepted" >&2; exit 64;; esac
+  case "$a" in --game|--game=*) echo "check_dragon_golden: the tier is Spyro 1 only; --game is not accepted" >&2; exit 2;; esac
 done
 exec tests/harness/check_presentation_golden.sh "$@" --game=spyro-1

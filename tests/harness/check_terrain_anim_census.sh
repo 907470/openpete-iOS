@@ -55,7 +55,7 @@ for a in "$@"; do
     --build-dir=*) BUILD_DIR="${a#*=}" ;;
     --out=*)       OUT="${a#*=}" ;;
     --only=*)      ONLY="${a#*=}" ;;
-    *) echo "check_terrain_anim_census: unknown argument '$a'" >&2; exit 64 ;;
+    *) echo "check_terrain_anim_census: unknown argument '$a'" >&2; exit 2 ;;
   esac
 done
 [[ -n "$OUT" ]] || OUT="$BUILD_DIR/terrain-anim-census"

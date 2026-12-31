@@ -18,7 +18,7 @@ for a in "$@"; do
         --build-dir=*) BUILD_DIR="${a#--build-dir=}" ;;
         --cc=*)        CC_BIN="${a#--cc=}" ;;
         -h|--help)     sed -n 's/^# //p' "$0" | head -12; exit 0 ;;
-        *) echo "[recomp-gte] unknown arg: $a" >&2; exit 64 ;;
+        *) echo "[recomp-gte] unknown arg: $a" >&2; exit 2 ;;
     esac
 done
 

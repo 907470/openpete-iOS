@@ -20,8 +20,9 @@
 # fog harness must refuse two as well.
 #
 # Usage: tests/harness/check_capture_selftest.sh
-# Exit: 0 pass, 1 failures, 64 skip (no PIL).
+# Exit: 0 pass, 1 failures, 2 an argument, 64 skip (no PIL).
 set -uo pipefail
+[[ $# -eq 0 ]] || { echo "[capture] unknown argument $1" >&2; exit 2; }
 
 cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh

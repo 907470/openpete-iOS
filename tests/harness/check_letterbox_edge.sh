@@ -40,7 +40,7 @@ while (( $# )); do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --row) ROWS+=("$2"); shift 2 ;;
-        *) echo "[letterbox-edge] unknown argument: $1" >&2; exit 64 ;;
+        *) echo "[letterbox-edge] unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 (( ${#ROWS[@]} )) || ROWS=("641x600:auto" "1280x720:4:3")

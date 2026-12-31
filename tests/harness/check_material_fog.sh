@@ -58,7 +58,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --game) GAMES=("$2"); shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
-        *) echo "usage: $0 [--game G] [--out DIR]"; exit 64 ;;
+        *) echo "usage: $0 [--game G] [--out DIR]"; exit 2 ;;
     esac
 done
 python3 -c "import PIL, numpy" 2>/dev/null || { echo "[matfog] SKIP: PIL or numpy unavailable"; exit 64; }

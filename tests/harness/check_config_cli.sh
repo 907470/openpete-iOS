@@ -57,7 +57,7 @@ done
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-GAME="$(pg_parse_game ${ARGS[@]+"${ARGS[@]}"})" || exit 64
+GAME="$(pg_parse_game ${ARGS[@]+"${ARGS[@]}"})" || exit 2
 pg_resolve "$GAME" || exit 64
 [[ -x "$PG_BIN" ]] || { echo "[config-cli] SKIP: no binary $PG_BIN"; exit 64; }
 

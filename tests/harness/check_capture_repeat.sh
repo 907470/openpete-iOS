@@ -35,7 +35,7 @@ for a in "$@"; do
     prev="$a"
 done
 # --game defaults to spyro-3, the game the row is defined on.
-GAME="$(pg_parse_game --game spyro-3 "$@")" || exit 64
+GAME="$(pg_parse_game --game spyro-3 "$@")" || exit 2
 pg_resolve "$GAME"
 [[ -n "$EXE" ]] && PG_BIN="$EXE"
 [[ -x "$PG_BIN" ]] || { echo "capture-repeat: SKIP (no binary at $PG_BIN)"; exit 64; }

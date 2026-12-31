@@ -76,7 +76,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$PLANT" in ""|outer|inner|noring) ;; *) echo "[walk-filter] no plant $PLANT"; exit 64 ;; esac
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 PG_BUILD_DIR="$BUILD_DIR"
 pg_resolve "$GAME" || exit 64
 [ -x "$PG_BIN" ] || { echo "[walk-filter] SKIP: no binary at $PG_BIN"; exit 64; }

@@ -44,7 +44,7 @@ source scripts/lib/game.sh
 for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
-        *) echo "check_audio_feed_slip: unknown argument $a" >&2; exit 64;;
+        *) echo "check_audio_feed_slip: unknown argument $a" >&2; exit 2;;
     esac
 done
 

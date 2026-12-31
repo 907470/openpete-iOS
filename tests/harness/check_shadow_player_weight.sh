@@ -28,7 +28,7 @@ source scripts/lib/game.sh
 for a in "$@"; do
     case "$a" in --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";; esac
 done
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 FLOOR=20000 LEAST=0.7 MOST=1.4

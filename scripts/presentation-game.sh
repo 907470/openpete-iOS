@@ -10,7 +10,7 @@
 #
 # Usage:
 #   source scripts/presentation-game.sh
-#   GAME="$(pg_parse_game "$@")" || exit 64     # --game SLUG / --game=SLUG
+#   GAME="$(pg_parse_game "$@")" || exit 2      # --game SLUG / --game=SLUG
 #   pg_resolve "$GAME"           || exit 64     # sets the PG_* variables
 #
 # pg_resolve sets:
@@ -52,8 +52,8 @@ pg_parse_game() {
   for a in "$@"; do
     if [[ "$a" == "--help" || "$a" == "-h" ]]; then
       # Every harness that shares this parser prints its usage header and
-      # exits 64 instead of starting a run; the caller treats the failed
-      # parse as exit 64.
+      # exits 2 instead of starting a run; the caller treats the failed
+      # parse as a wrong call, never as 64, which ctest reads as skipped.
       sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2
       return 1
     fi

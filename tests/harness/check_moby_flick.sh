@@ -64,7 +64,7 @@ for a in "$@"; do
     esac
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 MANIFEST="$(pg_corpus_manifest "$GAME" moby-flick-corpus.manifest)"

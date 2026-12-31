@@ -78,7 +78,7 @@ while [ $# -gt 0 ]; do
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 [ "$GAME" = spyro-1 ] || { echo "[matruns] SKIP: no view for $GAME"; exit 64; }
 pg_resolve "$GAME"
 [ -x "$PG_BIN" ] || { echo "[matruns] SKIP: no binary at $PG_BIN"; exit 64; }

@@ -31,7 +31,7 @@
 #
 # Usage: tests/harness/check_canim_bounds.sh [--game SLUG] [--calibrate]
 #        [--build-dir=DIR] [--out DIR]
-# Exit 0 PASS, 1 FAIL, 2 VACUOUS, 64 SKIP or bad usage.
+# Exit 0 PASS, 1 FAIL, 2 VACUOUS or bad usage, 64 SKIP.
 set -u
 
 export OPENPETE_VIBRATION=0
@@ -56,9 +56,9 @@ for a in "$@"; do
         --game=*)      GAMES="${a#*=}";;
         --calibrate)   CAL=1;;
         --out|--game)  ;;
-        -h|--help)     sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64;;
+        -h|--help)     sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2;;
         *) [[ "$prev" == --out || "$prev" == --game ]] ||
-               { echo "canim-bounds: unknown argument $a" >&2; exit 64; };;
+               { echo "canim-bounds: unknown argument $a" >&2; exit 2; };;
     esac
     prev="$a"
 done
@@ -108,7 +108,7 @@ for g in $GAMES; do
         spyro-2) run_row "$g" 2973 --skip-to-level summer_forest --lod extended;;
         spyro-3) run_row "$g" 2973 --skip-to-level evening_lake --lod original \
                          --freecam-pose "pos=(36800, 70400, 40000) yaw=0 pitch=992";;
-        *) echo "canim-bounds: unknown game $g" >&2; exit 64;;
+        *) echo "canim-bounds: unknown game $g" >&2; exit 2;;
     esac
     if (( CAL )); then
         if (( ! ROW_CRASH )); then

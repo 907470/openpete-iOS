@@ -36,7 +36,7 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME" || exit 64
 # Hold the build directory against a build for the whole run (build_lock.sh).
 # shellcheck source=scripts/lib/build_lock.sh

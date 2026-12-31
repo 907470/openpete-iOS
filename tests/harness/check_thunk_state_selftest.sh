@@ -28,7 +28,7 @@ for a in "$@"; do
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}" ;;
     esac
 done
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME" || exit 64
 # shellcheck source=scripts/lib/build_lock.sh
 source scripts/lib/build_lock.sh

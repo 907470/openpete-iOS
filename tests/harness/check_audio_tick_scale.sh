@@ -39,7 +39,7 @@ for a in "$@"; do
     case "$a" in
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
         --game=*) only_game="${a#--game=}";;
-        *) echo "check_audio_tick_scale: unknown argument $a" >&2; exit 64;;
+        *) echo "check_audio_tick_scale: unknown argument $a" >&2; exit 2;;
     esac
 done
 

@@ -137,7 +137,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 PG_BUILD_DIR="$BUILD_DIR"
 pg_resolve "$GAME" || exit 64
 [[ -x "$PG_BIN"  ]] || { echo "pose-cache: SKIP (no binary at $PG_BIN)"; exit 64; }

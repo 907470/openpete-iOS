@@ -227,10 +227,10 @@ for a in "$@"; do
   --verdict-only=*) VERDICT_ONLY="${a#--verdict-only=}";;
   --game=*) ;;        # read by pg_parse_game below
   --filter|--freecam-filter|--repeat|--build-dir|--environment-accept|--game|--env) pending="$a";;
-  *) echo "[presentation-golden] FAIL: unknown argument '$a' (an ignored --filter would capture the whole corpus)"; exit 64;;
+  *) echo "[presentation-golden] FAIL: unknown argument '$a' (an ignored --filter would capture the whole corpus)"; exit 2;;
 esac; done
 if [[ -n "$pending" ]]; then
-  echo "[presentation-golden] FAIL: $pending takes a value"; exit 64
+  echo "[presentation-golden] FAIL: $pending takes a value"; exit 2
 fi
 if (( next_verdict )) || [[ "$*" == *--verdict-only* && -z "$VERDICT_ONLY" ]]; then
   echo "[presentation-golden] FAIL: --verdict-only takes a candidate directory"; exit 1
@@ -263,7 +263,7 @@ if [[ -n "$REPEAT" ]]; then
 fi
 export PRESENTATION_REPEAT="$REPEAT"
 pg_repeat
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 BUILD_DIR="build/linux-release"
 [[ -n "$BUILD_ARG" ]] && BUILD_DIR="${BUILD_ARG#--build-dir=}"
 PG_BUILD_DIR="$BUILD_DIR" pg_resolve "$GAME" || exit 64

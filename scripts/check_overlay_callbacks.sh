@@ -55,7 +55,7 @@ for game in "${GAMES[@]}"; do
     # authority for either (games/<slug>/oracle.conf). The resolver's
     # single-binary overrides are blanked for the same reason the loop exists:
     # one row per game, each with its own binary and its own disc.
-    game="$(pg_parse_game --game "$game")" || exit 64
+    game="$(pg_parse_game --game "$game")" || exit 2
     OPENPETE_BIN= OPENPETE_DISC= PG_BUILD_DIR="$BUILD" pg_resolve "$game" || exit 64
     exe="$PG_BIN"
     disc="$PG_DISC"

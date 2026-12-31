@@ -145,7 +145,7 @@ for a in "$@"; do
     prev="$a"
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 [[ -n "$EXE" ]] || EXE="$PG_BIN"
 [[ -x "$EXE" ]] || { echo "tercache-growth: SKIP (no binary at $EXE)"; exit 64; }

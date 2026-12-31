@@ -63,7 +63,7 @@ while [[ $# -gt 0 ]]; do
         --game)        GAMES=("${1:?}"); shift;;
         --build-dir=*) PG_BUILD_DIR="${a#--build-dir=}";;
         --out=*)       OUT="${a#--out=}";;
-        *) echo "$T: unknown argument $a" >&2; exit 64;;
+        *) echo "$T: unknown argument $a" >&2; exit 2;;
     esac
 done
 python3 -c "import PIL, numpy" 2>/dev/null || { echo "$T: SKIP (no PIL or numpy)"; exit 64; }

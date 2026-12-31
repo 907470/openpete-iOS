@@ -66,10 +66,10 @@ while [ $# -gt 0 ]; do
         --out) OUT="$2"; shift 2 ;;
         --case) CASES=("$2"); shift 2 ;;
         --game) ARGS=(--game "$2"); shift 2 ;;
-        *) echo "usage: $0 [--game spyro-2] [--case NAME] [--out DIR]"; exit 64 ;;
+        *) echo "usage: $0 [--game spyro-2] [--case NAME] [--out DIR]"; exit 2 ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]}")" || exit 2
 [ "$GAME" = spyro-2 ] || { echo "[matsolid] SKIP: no view for $GAME"; exit 64; }
 pg_resolve "$GAME"
 [ -x "$PG_BIN" ] || { echo "[matsolid] SKIP: no binary at $PG_BIN"; exit 64; }

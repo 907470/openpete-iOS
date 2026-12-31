@@ -38,7 +38,7 @@ while [[ $# -gt 0 ]]; do
         -h|--help)   sed -n '/^# Usage:/,/^set -euo/p' "${BASH_SOURCE[0]}" \
                          | sed '$d;s/^# \{0,1\}//'; exit 0 ;;
         *)           echo "check-sdk-windows-include: unknown option: $1" >&2
-                     exit 64 ;;
+                     exit 2 ;;
     esac
 done
 

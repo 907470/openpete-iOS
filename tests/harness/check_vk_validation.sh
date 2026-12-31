@@ -172,7 +172,7 @@ done
 [[ "$LEG" == cache || "$LEG" == filter ]] && CACHED=1
 case "$LEG" in live|eager|record) LIVE=1;; esac
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 
 # The level each game loads and the VBL the screenshot is taken at. The boot

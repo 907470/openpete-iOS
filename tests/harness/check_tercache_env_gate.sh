@@ -60,7 +60,7 @@ while [ $# -gt 0 ]; do
         *) ARGS+=("$1"); shift ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]+"${ARGS[@]}"}")" || exit 2
 pg_resolve "$GAME"
 case "$GAME" in
     spyro-1) LEVEL=dream_weavers POSE="pos=(78707, 18103, 11657) yaw=291 pitch=86" ;;

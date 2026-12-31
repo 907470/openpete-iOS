@@ -86,7 +86,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     esac
 done
 
-GAME="$(pg_parse_game "$@")" || exit 64
+GAME="$(pg_parse_game "$@")" || exit 2
 pg_resolve "$GAME"
 MANIFEST="games/$GAME/corpus/moby-occlusion-corpus.manifest"
 PAN_MANIFEST="games/$GAME/corpus/moby-occlusion-pan.manifest"

@@ -81,7 +81,7 @@ STRIDE_K=0
 LODS="original extended"
 CAL=0
 GAMES=()
-usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
+usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 prev=""
 for a in "$@"; do
     case "$prev" in
@@ -100,25 +100,25 @@ for a in "$@"; do
         --stride=*)
             s="${a#*=}"
             [[ "$s" =~ ^([1-9][0-9]*)(:([0-9]+))?$ ]] ||
-                { echo "terrain-claims: --stride expects N or N:K, got '$s'" >&2; exit 64; }
+                { echo "terrain-claims: --stride expects N or N:K, got '$s'" >&2; exit 2; }
             STRIDE="${BASH_REMATCH[1]}"; STRIDE_K="${BASH_REMATCH[3]:-0}"
             (( STRIDE_K < STRIDE )) ||
-                { echo "terrain-claims: --stride N:K needs K < N, got '$s'" >&2; exit 64; };;
+                { echo "terrain-claims: --stride N:K needs K < N, got '$s'" >&2; exit 2; };;
         --lod=*)
             case "${a#*=}" in
                 original|extended) LODS="${a#*=}";;
                 both)              LODS="original extended";;
-                *) echo "terrain-claims: --lod expects original, extended or both" >&2; exit 64;;
+                *) echo "terrain-claims: --lod expects original, extended or both" >&2; exit 2;;
             esac;;
         --calibrate)   CAL=1;;
         --build-dir|--out|--filter|--stride|--lod|--game) ;;
         -h|--help)     usage;;
-        *) echo "terrain-claims: unknown argument $a" >&2; exit 64;;
+        *) echo "terrain-claims: unknown argument $a" >&2; exit 2;;
     esac
     prev="$a"
 done
 [[ -z "$prev" || "$prev" != --* || "$prev" == --calibrate || "$prev" == *=* ]] ||
-    { echo "terrain-claims: $prev needs a value" >&2; exit 64; }
+    { echo "terrain-claims: $prev needs a value" >&2; exit 2; }
 (( ${#GAMES[@]} )) || GAMES=(spyro-1 spyro-2 spyro-3)
 [[ -n "$OUT" ]] || OUT="$BUILD_DIR/terrain-claims$( (( CAL )) && echo -calibrate)"
 

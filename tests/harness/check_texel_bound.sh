@@ -39,10 +39,10 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --game) ARGS=(--game "$2"); shift 2 ;;
-        *) echo "usage: $0 [--game spyro-3] [--out DIR]"; exit 64 ;;
+        *) echo "usage: $0 [--game spyro-3] [--out DIR]"; exit 2 ;;
     esac
 done
-GAME="$(pg_parse_game "${ARGS[@]}")" || exit 64
+GAME="$(pg_parse_game "${ARGS[@]}")" || exit 2
 [ "$GAME" = spyro-3 ] || { echo "[texbound] SKIP: no view for $GAME"; exit 64; }
 pg_resolve "$GAME"
 [ -x "$PG_BIN" ] || { echo "[texbound] SKIP: no binary at $PG_BIN"; exit 64; }
