@@ -809,7 +809,9 @@ def check_stop(run):
 # The windowed row runs against the wall clock. This one warning says that the loop came late, not whether the machine or openpete itself held it up;
 # the ticks are as many and the same. Once at the start is the rule, 339 ms at most; with others on 7 of 16 cores it was five times and 421 ms.
 # More than LATE_LOOPS, or a longer one, is a FAIL, or, where the threads waited for a core as long as WAITED says, a run that decided nothing.
-LATE_LOOP = re.compile(r"pacer: sim slip: host stalled (\d+\.\d) ms \(dropped \d+ VBL period\(s\) of wall time\)")
+# What openpete says of all of them at its end has to be what the lines come to, or some are missing.
+LATE_LOOP = re.compile(r"pacer: sim slip: host stalled (\d+\.\d) ms \(dropped (\d+) VBL period\(s\) of wall time\)")
+LATE_TOTALS = re.compile(r"\[info \] pacer: slip totals: sim (\d+) event\(s\) / (\d+) period\(s\) discarded; ")
 LATE_LOOPS, LATE_MS = 10, 1000
 
 
@@ -822,6 +824,17 @@ def late_loops(run, late):
         return []
     beyond = f"windowed: {text}: more than {LATE_LOOPS} times or {LATE_MS} ms"
     return [vacuous(f"too-few-cores: {beyond}", "too-few-cores") if share is not None and share >= WAITED else fail(beyond)]
+
+
+def late_totals(run, periods):
+    """Return the finding when openpete's own totals are not those of the lines, one a late loop, whose dropped PERIODS are given: a line is missing or cut.
+
+    A run in which nothing came late, the loop or a picture, has no totals."""
+    here, said = (len(periods), sum(periods)), [(int(events), int(dropped)) for events, dropped in LATE_TOTALS.findall(run.log)]
+    if said == [here] or not said and not periods:
+        return []
+    return [fail(f"windowed: {here[0]} line(s) of a late loop with {here[1]} dropped period(s); openpete's totals at its end: "
+                 + (", ".join(f"{events} with {dropped}" for events, dropped in said) or "none"))]
 
 
 # What openpete says of a mod that runs as it asked to: advice to its author, or a time by the wall clock. A run that was given mods may say it.
@@ -877,7 +890,8 @@ def check_complaints(run):
     if run.want["windowed"]:
         late = [x for x in lines if x[0] == "warn" and LATE_LOOP.fullmatch(x[1])]
         lines = [x for x in lines if x not in late]
-        out += late_loops(run, [float(LATE_LOOP.fullmatch(text)[1]) for _, text in late])
+        late = [LATE_LOOP.fullmatch(text) for _, text in late]
+        out += late_loops(run, [float(m[1]) for m in late]) + late_totals(run, [int(m[2]) for m in late])
     if run.want["mods"]:
         lines = mod_advice(run, lines)
     allowed, seen = stop_lines(run), {}
