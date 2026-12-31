@@ -141,11 +141,13 @@ static int descs_for(int contract, int profile, rhi_pipeline_desc* d) {
     };
     if (contract == 1) { d[0] = k_decal; return 1; }
     if (profile == 2) { d[0] = k_scene; d[0].uniform_set7 = true; return 1; }
-    if (profile == 3) {             /* the actor profile: opaque and its MARK twin */
-        d[0] = d[1] = k_scene;
-        d[0].ssbo_set7 = d[1].ssbo_set7 = true;  /* the moby snap table */
+    if (profile == 3) {             /* the actor profile: opaque, its MARK twin and a blended class */
+        d[0] = k_scene;
+        d[0].ssbo_set7 = true;      /* the portal planes and the moby snap table */
+        d[1] = d[2] = d[0];
         d[1].stencil = RHI_STENCIL_MARK;
-        return 2;
+        d[2].blend = RHI_BLEND_ALPHA; d[2].depth_write_off = true;
+        return 3;
     }
     if (profile == 1) {             /* openpete_tercache_material_pipe: each variant, slots 0 and 3 */
         for (int v = 0; v < TER_VARIANTS; v++) {

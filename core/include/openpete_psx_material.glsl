@@ -97,8 +97,11 @@
  * own actor stages do, so a moby face whose stored depth carries the tie
  * pull writes its true depth where the terrain key is in a strictly nearer
  * ordering-table slot, and a pickup sunk into the terrain it rests on
- * writes a depth in front of it. No profile adds anything the mod's source
- * sees or writes.
+ * writes a depth in front of it. The same module draws the blended faces of a
+ * moby while a pickup is sunk into the ground, under OP_ACTOR_BLEND: they take
+ * the snap and the preview's discard and no tie pull, and their key serves the
+ * snap alone, as in the engine's blended moby stages. No profile adds anything
+ * the mod's source sees or writes.
  *
  * Each of the three walked compiles is made once more with OP_SCENE_FILT
  * defined while a texture filter covers model faces: that module
@@ -388,10 +391,17 @@ layout(constant_id = 4) const bool OP_SLOT_CONTEST = false;
 #include "portal_cover_scene.glsl"
 #endif
 #ifdef OP_PROFILE_ACTOR
-/* The actor profile: the sunk-pickup snap's contact-plane table rides a
- * storage block at set 7, above the sets this half reserves
- * (psx_moby_snap.glsl). */
+/* The actor profile: the opening planes and the sunk-pickup snap's
+ * contact-plane table ride one storage block at set 7, above the sets this
+ * half reserves (psx_moby_snap.glsl). */
+#define OP_SNAP_COVER 1
 #include "psx_moby_snap.glsl"
+#define OP_COVER_BLOCK msnap.cover
+#include "portal_cover_scene.glsl"
+/* Whether the draw is of a blended class, which the preview hides and whose
+ * vertices carry a key for the snap alone, and not of the opaque group. The
+ * block says so: a specialization constant would take an id from the mods. */
+#define OP_ACTOR_BLEND (msnap.cover.cov_margin.y != 0.0)
 #endif
 
 layout(push_constant) uniform op_psx_material {
@@ -730,11 +740,12 @@ void main()
 #endif
 #ifdef OP_PROFILE_ACTOR
     /* The tie-pull depth export of the opaque actor group and the sunk-pickup
-     * snap, written before any discard; a discarded fragment writes
+     * snap of either, written before any discard; a discarded fragment writes
      * nothing. */
     {
         float tkey = op_key_from_stored(texelFetch(op_key_terrain, ivec2(gl_FragCoord.xy), 0).r);
-        float zout = op_actor_tie_depth(gl_FragCoord.z, vRank, vKoff, tkey,
+        float zout = OP_ACTOR_BLEND ? gl_FragCoord.z
+                   : op_actor_tie_depth(gl_FragCoord.z, vRank, vKoff, tkey,
                                         OP_SLOT_CONTEST, OP_DEPTH_REVERSED);
         gl_FragDepth = op_snap_depth(zout, vRank, vKoff, tkey,
             texelFetch(op_key_terrain_attr, ivec2(gl_FragCoord.xy), 0), OP_DEPTH_REVERSED);
@@ -745,12 +756,18 @@ void main()
 #ifdef OP_PROFILE_PORTAL
     if (op_portal_cover_frag(OP_DEPTH_REVERSED)) discard;
 #endif
+#ifdef OP_PROFILE_ACTOR
+    if (OP_ACTOR_BLEND && op_portal_cover_frag(OP_DEPTH_REVERSED)) discard;
+    float key = OP_ACTOR_BLEND ? op_snapb_contest_koff(vKoff, vRank) : vKoff;
+#else
+    float key = vKoff;
+#endif
     bool ranked = vRank.x > 0.5;
     float own = op_vz_from_depth(gl_FragCoord.z, OP_DEPTH_REVERSED);
     if (ranked &&
         op_rank_loses(texelFetch(op_moby_rank, ivec2(gl_FragCoord.xy), 0), vRank, own))
         discard;
-    float koff = op_drain_koff(vKoff, vRank.y, op_uv(), op_drain_records);
+    float koff = op_drain_koff(key, vRank.y, op_uv(), op_drain_records);
     if (op_drain_discards(koff)) discard;   /* a sub-cell the drain skips */
     if (!ranked && abs(koff) > 0.25) {
         /* The additive glow fan (rank -2) runs the aura contest instead -

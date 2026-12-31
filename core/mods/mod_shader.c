@@ -144,8 +144,8 @@ typedef struct {
     uint32_t*   spv_portal;
     size_t      spv_portal_words;
     /* The same source compiled with OP_PROFILE_ACTOR, the walked scene half
-     * the opaque ACTOR group draws (the tie-pull depth export). NULL like
-     * spv_ter. */
+     * whose main() writes the depth of the opaque ACTOR group and of the blended
+     * faces the sunk-pickup snap reaches. NULL like spv_ter. */
     uint32_t*   spv_actor;
     size_t      spv_actor_words;
     /* OPENPETE_MATERIAL_CONTRACT_* of the stock profile, read from its
@@ -611,7 +611,8 @@ static size_t compile_cached(const cache_slot_t* s, const openpete_mod_glsl_inpu
  * The retained terrain pipelines take flat per-face varyings instead of a
  * per-draw push block (OP_PROFILE_TERRAIN); terrain that yields to a portal
  * preview draws through the portal profile (OP_PROFILE_PORTAL); the opaque
- * ACTOR group draws through the actor profile (OP_PROFILE_ACTOR). The source
+ * ACTOR group, and a blended moby face while the sunk-pickup snap holds an
+ * entry, draw through the actor profile (OP_PROFILE_ACTOR). The source
  * is the same source: only the profile define differs. Anything that is not
  * a material fragment (postfx, decal, mesh vertex stages) has one profile
  * and gets neither. A failed profile is logged and left NULL; its draws stay
@@ -1638,7 +1639,7 @@ const uint32_t* openpete_mods_shader_spv_portal(int handle, size_t* words) {
     return sh->spv_portal;
 }
 
-/** @brief Return the actor profile of a material fragment (OP_PROFILE_ACTOR), the walked scene half the opaque ACTOR group draws.
+/** @brief Return the actor profile of a material fragment (OP_PROFILE_ACTOR), the walked scene half with a depth export, for moby faces.
  *
  * @param handle Shader handle.
  * @param words Receives the word count.

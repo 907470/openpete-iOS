@@ -40,7 +40,7 @@ static const struct {
       "f3a06b35afbd16a8b4f28fb2f74ea547e5dd0f6067181e705cee6bdf7801642c" },
     { "v0.5.1", OPENPETE_MOD_IFACE_MATERIAL,
       "e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7",
-      "a847131fb07cdb24df842eae1cd360bad941c8b842d85d5202ded4e65e4c9614" },
+      "6ffc955b00d646f552579313b93822ec4b6eca23ad3ce6dfc9128edf20fc2c95" },
     { "v0.5.1", OPENPETE_MOD_IFACE_DECAL,
       "e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7",
       "2015115b6e846fa84829d73d8a948ad9f7c11b00c9b524d41a72c5afcec901f8" },

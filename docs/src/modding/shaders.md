@@ -87,6 +87,11 @@ compiles a module of its own from the source for the ground it retains
 names the two ways terrain is drawn). The log warns of such a material when it
 loads.
 
+Ship a material for mobys with its source too. A prebuilt module leaves the
+textured see-through faces of a moby as the game draws them. It colours the
+untextured ones, such as the faces of a gem, but a gem that is sunk into the
+ground then ends where the ground begins.
+
 A module is held to the contract file it was built against and to every
 file that one includes: `openpete_shader_api.glsl`,
 `openpete_psx_material.glsl` or `openpete_psx_decal.glsl`, each with its
@@ -166,7 +171,8 @@ It reaches the faces of every blend mode: opaque, (B+F)/2, B+F, B-F and
 B+F/4, where B is the picture behind the face and F the face's colour. On a
 B+F/4 face, such as the glass of Spyro 3's butterfly bottles, a quarter of
 the output is added, so white brightens the picture by at most a quarter.
-Versions up to v0.5.1 draw a model's B+F/4 faces without the material.
+Versions up to v0.5.1 draw a model's B+F/4 faces, and its untextured B-F
+faces, without the material.
 
 ### Declare a material in the manifest
 
