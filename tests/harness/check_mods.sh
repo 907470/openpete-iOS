@@ -61,6 +61,8 @@
 #             (tests/harness/mods_filter_rungs.sh) over boot, first enable,
 #             reload and a mod without C, and the choice while its mod is
 #             off, missing, of another game or has a mistake.
+#   memory    runs on every game: a picture drawn from mobys and models that
+#             a mod keeps in its own memory (tests/harness/mods_memory_rungs.sh).
 #   prepare_step  a mod's prepare step at boot
 #             (tests/harness/mods_prepare_rungs.sh): cold and warm boots,
 #             each input of the key, a killed run and two cold processes on
@@ -104,10 +106,10 @@ for _a in "$@"; do
     fi
 done
 case "$SECTION" in
-    ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare|filters) ;;
+    ""|games|debugflags|matrix|timeline|frames|bus|services|hostctl|prepare|filters|memory) ;;
     prepare_step|prepare_step.boot|prepare_step.store|prepare_step.files|prepare_step.tool|prepare_step.launcher) ;;
     prepare_session|prepare_session.enable|prepare_session.apply|prepare_session.waits|prepare_session.files|prepare_session.edits|prepare_session.optional|prepare_session.menu|prepare_session.kept) ;;
-    *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl, prepare, filters," \
+    *) echo "unknown --section '$SECTION' (expected games, debugflags, matrix, timeline, frames, bus, services, hostctl, prepare, filters, memory," \
             "prepare_step[.boot|.store|.files|.tool|.launcher] or prepare_session[.enable|.apply|.waits|.files|.edits|.optional|.menu|.kept])" >&2
        exit 64 ;;
 esac
@@ -2146,6 +2148,12 @@ if section_on filters; then
 # shellcheck source=tests/harness/mods_filter_rungs.sh
 source tests/harness/mods_filter_rungs.sh
 fi # section filters
+
+# ══ section memory: mobys and models in mod memory ═══════════════════
+if section_on memory; then
+# shellcheck source=tests/harness/mods_memory_rungs.sh
+source tests/harness/mods_memory_rungs.sh
+fi # section memory
 
 if section_on games; then
 

@@ -39,6 +39,7 @@
 #include "renderer/shadow.h"        /* shared prim capture, projection, decal params */
 #include "renderer/player.h"        /* per-call records of the player hooks */
 #include "renderer/native_gte.h"    /* shared GTE float-mirror math */
+#include "openpete_psx.h"           /* openpete_psx_readable */
 #include "psx_runtime_internal.h"
 #include "openpete_native_render.h"
 #include "renderer/render_paths.h"  /* --render-paths isolation */
@@ -126,12 +127,12 @@ static uint32_t plsh_word(const uint8_t* b, uint32_t off) {
  * @param anim_shift The shift of the animation index byte.
  * @param frame_shift The shift of the frame index byte.
  * @param out Receives the eight bytes.
- * @return 1 when read; 0 when the animation pointer is outside main RAM. */
+ * @return 1 when read; 0 when the animation pointer names no readable frame. */
 static int plsh_frame_bytes(CPUState* cpu, uint32_t table, uint32_t anim_sel,
                             int anim_shift, int frame_shift, uint8_t out[PLSH_SIL_N]) {
     uint32_t a = cpu->read_word(table + (((anim_sel >> anim_shift) & 0xFFu) << 2));
-    if (a < 0x80000000u || a >= 0x80800000u) return 0;
     uint32_t f = a + PLSH_ANIM_HDR + ((anim_sel >> frame_shift) & 0xFFu) * PLSH_FRAME_LEN;
+    if (!openpete_psx_readable(a, 4u) || !openpete_psx_readable(f, PLSH_SIL_N)) return 0;
     for (int i = 0; i < PLSH_SIL_N; i++) out[i] = cpu->read_byte(f + (uint32_t)i);
     return 1;
 }
@@ -153,7 +154,7 @@ static int plsh_radii(CPUState* cpu, uint32_t sel, uint8_t blend, int shrunk, do
     const uint32_t tabp = game_layout.shadow.player.anim_table;
     if (!tabp) return 0;
     const uint32_t table = cpu->read_word(tabp);
-    if (table < 0x80000000u || table >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(table, 4u)) return 0;
     const int w = (int)cpu->read_byte(game_layout.shadow.player.blend_table + (uint32_t)blend) << 4;
 
     uint8_t silA[PLSH_SIL_N], silB[PLSH_SIL_N];

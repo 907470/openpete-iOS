@@ -816,9 +816,9 @@ static void hex_dump(CPUState* cpu, uint32_t start, uint32_t end) {
         fprintf(stderr, "  R=[%d %d %d | %d %d %d | %d %d %d]\n",
                 M[0][0],M[0][1],M[0][2], M[1][0],M[1][1],M[1][2], M[2][0],M[2][1],M[2][2]);
         ngte_dump_words(cpu, "record", rec, 14);
-        if (frame_p >= 0x80000000u && frame_p < 0x80800000u) ngte_dump_words(cpu, "->frame", frame_p, 12);
-        if (faces_p >= 0x80000000u && faces_p < 0x80800000u) ngte_dump_words(cpu, "->faces", faces_p, 12);
-        if (color_p >= 0x80000000u && color_p < 0x80800000u) ngte_dump_words(cpu, "->color", color_p, 8);
+        if (openpete_psx_readable(frame_p, 4u)) ngte_dump_words(cpu, "->frame", frame_p, 12);
+        if (openpete_psx_readable(faces_p, 4u)) ngte_dump_words(cpu, "->faces", faces_p, 12);
+        if (openpete_psx_readable(color_p, 4u)) ngte_dump_words(cpu, "->color", color_p, 8);
     }
 
     /* Prims: first 10 raw, with code/len. */

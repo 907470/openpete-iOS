@@ -32,6 +32,7 @@
 #include "renderer/shadow.h"
 #include "renderer/shadow_ground.h"
 #include "renderer/native_gte.h"    /* shared GTE float-mirror math */
+#include "openpete_psx.h"           /* openpete_psx_readable */
 #include "psx_runtime_internal.h"   /* full CPUState (gte_data, read_word, ..) */
 #include "openpete_native_render.h"
 #include "openpete_recomp_module.h" /* the game's own shadow draw, through the module dispatch */
@@ -263,11 +264,11 @@ static int shadow_synth_record(CPUState* cpu, const ngte_view* v, uint32_t mob, 
     if (mac3 >= SHADOW_LIST_VIEWZ_MAX) return 0;
     const uint32_t cls = cpu->read_half(mob + game_layout.moby.class_off);
     const uint32_t model = cpu->read_word(game_layout.moby.model_table + cls * 4u);
-    if (model < 0x80000000u || model >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(model, 4u)) return 0;
     const uint32_t st = mob + game_layout.moby.anim_state_off;
     const uint32_t hdr = cpu->read_word(model + game_layout.moby.model_anims_off +
                                         (uint32_t)cpu->read_byte(st + 0) * 4u);
-    if (hdr < 0x80000000u || hdr >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(hdr, 4u)) return 0;
     const uint32_t frame = cpu->read_byte(st + 2);
     out->moby = mob;
     out->size = cpu->read_byte(hdr + game_layout.moby.anim_frames +
@@ -286,7 +287,7 @@ static int shadow_synth_record(CPUState* cpu, const ngte_view* v, uint32_t mob, 
 static void shadow_synth_offer(CPUState* cpu, const ngte_view* v, const uint32_t* set, int n) {
     for (int i = 0; i < n && s_synth_n < SHADOW_SYNTH_MAX; i++) {
         const uint32_t mob = set[i];
-        if (mob < 0x80000000u || mob >= 0x80800000u) continue;
+        if (!openpete_psx_readable(mob, game_layout.moby.array_stride)) continue;
         if (shadow_list_has(s_list, s_list_game_n, mob) || shadow_list_has(s_synth, s_synth_n, mob)) continue;
         shadow_list_rec r;
         if (shadow_synth_record(cpu, v, mob, &r)) s_synth[s_synth_n++] = r;
@@ -332,7 +333,7 @@ static void shadow_list_append_synth(void) {
  *
  * The descriptor line decodes the tpage and its ABR from uv1's high half; each
  * list entry prints its moby's position and packed ground word (ground
- * height, idxB, idxA), or "bad ptr" for an entry outside main RAM. The list is
+ * height, idxB, idxA), or "bad ptr" for an entry that names no readable moby. The list is
  * read live from the latched base.
  * @param cpu The guest CPU state. */
 static void shadow_moby_dump(CPUState* cpu) {
@@ -354,7 +355,7 @@ static void shadow_moby_dump(CPUState* cpu) {
     for (uint32_t e = s_list_base; s_list_base && e < list_end && shown < 6; e += 8, shown++) {
         uint32_t mob = cpu->read_word(e + 0);
         uint32_t v1  = cpu->read_word(e + 4);
-        if (mob < 0x80000000u || mob >= 0x80800000u) { fprintf(stderr, "    [%d] mob=%08X v1=%08X (bad ptr)\n", shown, mob, v1); continue; }
+        if (!openpete_psx_readable(mob, game_layout.moby.array_stride)) { fprintf(stderr, "    [%d] mob=%08X v1=%08X (bad ptr)\n", shown, mob, v1); continue; }
         int px = (int)cpu->read_word(mob + game_layout.shadow.moby_pos + 0);
         int py = (int)cpu->read_word(mob + game_layout.shadow.moby_pos + 4);
         int pz = (int)cpu->read_word(mob + game_layout.shadow.moby_pos + 8);
@@ -1059,7 +1060,7 @@ static void shadow_slots_circle(int slot[4]) {
 
 /** @brief Admits one list record by the game's integer verdict and projects its drawn shadow in float.
  *
- * A record is rejected when its moby lies outside the first 8 MiB, when its
+ * A record is rejected when its address names no readable moby, when its
  * ground word is zero (shadow_entry_world), when shadow_record_verdict
  * rejects it, or when a late present's moby passes left its moby out
  * (moby_native_late_shadow_deferred, asked last so a deferral is counted
@@ -1074,7 +1075,7 @@ static void shadow_slots_circle(int slot[4]) {
 static int shadow_record_admit(CPUState* cpu, const shadow_walk* w, const shadow_list_rec* rec,
                                shadow_fan_pts* f) OP_REQUIRES(sim) {
     const uint32_t mob = rec->moby;
-    if (mob < 0x80000000u || mob >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(mob, game_layout.moby.array_stride)) return 0;
     shadow_entry_pose ep;
     if (!shadow_entry_world(cpu, w->v, mob, game_layout.shadow.moby_pos,
                             game_layout.shadow.moby_ground, &ep)) return 0;
@@ -1269,7 +1270,7 @@ static void shadow_admit_cal(CPUState* cpu, int have_prims) {
     int n = 0, admit = 0, float_diff = 0, int_tris = 0, float_tris = 0;
     for (int li = 0; li < s_list_game_n; li++) {
         const shadow_list_rec* rec = &s_list[li];
-        if (rec->moby < 0x80000000u || rec->moby >= 0x80800000u) continue;
+        if (!openpete_psx_readable(rec->moby, game_layout.moby.array_stride)) continue;
         const uint32_t sd = cpu->read_word(rec->moby + game_layout.shadow.moby_ground);
         shadow_int_pts ip;
         int fslot[4] = { 0, 0, 0, 0 };

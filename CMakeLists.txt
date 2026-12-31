@@ -412,10 +412,11 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # timeline 342 s, frames 82 s on an idle machine; bus 344 s at load 15;
     # services 6 s with the fixture objects cached, 60 s allowed for a cold
     # compile; prepare: the off-thread prepare of a live enable, one run;
-    # filters: a mod's texture filters, 183 s beside other work).
+    # filters: a mod's texture filters, 183 s beside other work; memory: two
+    # runs, on every game).
     # `ctest -L mods`, or tests/harness/check_mods.sh with no --section for
     # the whole ladder.
-    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370)
+    foreach(_sec_to games:570 matrix:970 timeline:690 frames:170 bus:690 services:60 prepare:120 filters:370 memory:600)
         string(REPLACE ":" ";" _sec_to "${_sec_to}")
         list(GET _sec_to 0 _sec)
         list(GET _sec_to 1 _to)
@@ -460,7 +461,8 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     # each run measures 4 s on an idle machine, and TIMEOUT 30 leaves room for
     # the mod compile under load. prepare_step: the boot legs, 25 s at load 50.
     openpete_game_bin(spyro-2 _spyro2_bin _spyro2_args)
-    foreach(_leg debugflags:spyro-2:30 debugflags:spyro-3:30 prepare_step:spyro-2:120 prepare_step:spyro-3:120
+    foreach(_leg debugflags:spyro-2:30 debugflags:spyro-3:30 memory:spyro-2:600 memory:spyro-3:600
+            prepare_step:spyro-2:120 prepare_step:spyro-3:120
             prepare_session:spyro-2:120 prepare_session:spyro-3:120)
         string(REPLACE ":" ";" _leg "${_leg}")
         list(GET _leg 0 _sec)

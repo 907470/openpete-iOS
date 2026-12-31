@@ -43,6 +43,7 @@
 #include "openpete_env_rows.h"
 #include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "renderer/native_gte.h"
+#include "openpete_psx.h"
 #include "renderer/render_paths.h"
 #include "renderer/hook_bracket.h"
 #include "renderer/env_knob.h"
@@ -1085,7 +1086,7 @@ static int part_synth_item(CPUState* cpu, const ngte_view* v, const part_gte* g,
         const uint32_t sel = cpu->read_half(rec + game_layout.particles.sel_off);
         const uint32_t list = game_layout.particles.type_table
             ? cpu->read_word(game_layout.particles.type_table + (sel & 0xFFu) * 4u) : 0u;
-        if (list < 0x80000000u || list >= 0x80800000u || nv != 4) return 0;
+        if (!openpete_psx_readable(list, 4u) || nv != 4) return 0;
         const uint32_t e = list + (uint32_t)cpu->read_byte(rec + 0x10u) * 8u;
         part_ft4_words(cpu->read_word(rec + 0x0Cu), cpu->read_word(e + 4u),
                        cpu->read_word(e + 8u), xy, w);
@@ -1162,10 +1163,10 @@ typedef struct {
  * @param cpu Reads the pool pointer.
  * @param v The tick's view; supplies the camera matrix.
  * @param w Receives the walk.
- * @return 0 when the pool pointer is outside RAM. */
+ * @return 0 when the pool pointer names no readable record. */
 static int part_walk_begin(CPUState* cpu, const ngte_view* v, part_walk* w) {
     w->rec = cpu->read_word(game_layout.particles.array_ptr);
-    if (w->rec < 0x80000000u || w->rec >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(w->rec, game_layout.particles.rec_stride)) return 0;
     w->stride = game_layout.particles.rec_stride;
     w->left = (int)PART_SLOTS_MAX;
     memcpy(w->g.R, v->cam_M, sizeof w->g.R);
@@ -1408,7 +1409,7 @@ static void part_place_unreached(void) {
  * pool's end: an unstamped record goes to part_reveal_record under `reveal`,
  * and every record below fixed_layer_class to part_wide_census_record under
  * `census`. Synthetic items are appended past the captured ones and counted
- * into s_item_n at the end. Does nothing when the pool pointer is outside RAM.
+ * into s_item_n at the end. Does nothing when the pool pointer names no readable record.
  * @param cpu Reads the pool.
  * @param v The tick's view.
  * @param reveal Nonzero appends the records part_reveal_record reveals.
@@ -2382,7 +2383,7 @@ static int on_part_alloc(CPUState* cpu, uint32_t addr) {
     int moved = 0;
     if (base != s_slot_base) {
         memset(s_slot_serial, 0, sizeof s_slot_serial);
-        s_slot_base = (base >= 0x80000000u && base < 0x80800000u) ? base : 0u;
+        s_slot_base = openpete_psx_readable(base, game_layout.particles.rec_stride) ? base : 0u;
         moved = 1;
     }
     const int i = particles_slot(cpu->v0);

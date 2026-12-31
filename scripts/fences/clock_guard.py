@@ -33,6 +33,13 @@ leg runs the deterministic branch. So the rule becomes mechanical:
   integration, a diagnostic that prints both clocks), not an animation
   instant.
 
+The same files read guest pointers, and a constant address bound there is
+the second refusal: 0x80800000 as the end of memory (or 0x00800000, its
+physical form). A mod's memory runs from inside that range to 0x9F000000, so
+a reader with the bound leaves out every moby and model a mod keeps past it,
+which mod it hits depending on what other mods allocated first.
+openpete_psx_readable() is the test.
+
 Comment text is ignored (an explanation may name op_now() freely); only
 code is scanned.
 
@@ -40,8 +47,8 @@ A glob in the guarded list that matches no file is refused: a file moved
 without its glob would otherwise leave the guard silently unwired.
 
 Run: python3 scripts/fences/clock_guard.py [root]
-Exit: 0 clean, 66 a scene producer reads the wall clock without saying so,
-67 a guarded glob matches no file.
+Exit: 0 clean, 66 a scene producer reads the wall clock without saying so
+or bounds a guest address by a constant, 67 a guarded glob matches no file.
 
 rumble-guard: no-launch, wslenv-guard: no-launch
 """
@@ -54,6 +61,7 @@ WALL_CLOCK = re.compile(
     r"\b(op_now|SDL_GetTicks|SDL_GetTicksNS|SDL_GetPerformanceCounter|"
     r"clock_gettime)\s*\(")
 MARKER = "clock-guard: wall"
+ARENA_BOUND = re.compile(r"\b0x(?:80|00)?800000[uU]?\b", re.I)
 
 # The files that build the native scene for a display instant, plus the
 # interp core whose fallbacks define the clocks themselves.
@@ -103,12 +111,12 @@ def strip_comments(text):
 
 
 def offends(text):
-    """Returns [(line_no, source)] for unmarked wall-clock reads in `text`."""
+    """Returns [(line_no, source)] for unmarked wall-clock reads and constant address bounds in `text`."""
     raw_lines = text.splitlines()
     code_lines = strip_comments(text).splitlines()
     bad = []
     for i, code in enumerate(code_lines):
-        if WALL_CLOCK.search(code) and MARKER not in raw_lines[i]:
+        if (WALL_CLOCK.search(code) and MARKER not in raw_lines[i]) or ARENA_BOUND.search(code):
             bad.append((i + 1, raw_lines[i].strip()))
     return bad
 
@@ -160,15 +168,17 @@ def main():
     bad = scan(root)
     if not bad:
         return 0
-    print("clock_guard: a scene producer reads the WALL clock; the scene is "
-          "built for a present instant:", file=sys.stderr)
+    print("clock_guard: a scene producer reads the WALL clock (the scene is "
+          "built for a present instant) or bounds a guest address by a "
+          "constant:", file=sys.stderr)
     for rel, line, src in bad:
         print(f"  {rel}:{line}\n      {src}", file=sys.stderr)
     print("\nAn interpolation alpha is (openpete_interp_present_now() - "
           "openpete_interp_tick_stamp()) / period. A read that is genuinely "
           "about wall time (a timing span, input-rate integration, a "
           "diagnostic printing both clocks) says so on its line with "
-          f"`{MARKER}`.", file=sys.stderr)
+          f"`{MARKER}`. A guest pointer is tested with "
+          "openpete_psx_readable(), which takes a mod's memory.", file=sys.stderr)
     return 66
 
 

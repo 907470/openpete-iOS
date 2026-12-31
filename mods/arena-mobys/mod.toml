@@ -1,0 +1,40 @@
+# arena-mobys - CI fixture: the draw reads the mobys and the models from mod memory.
+#
+# After each game-state update it copies the level's moby array, the animated
+# models of its mobys and the player's model into guest_alloc memory above
+# 0x80800000 and points the game at the copies; before the next update it
+# points the game back and carries the bytes the draw wrote (the drawn
+# verdict among them) to the originals. The picture is the one without the
+# mod: a reader in the engine that refuses a moby or a model because of its
+# address leaves something out of it (tests/harness/check_mods.sh, section
+# arena-mobys). Mods that add a moby to the draw work this way.
+
+[mod]
+id      = "arena-mobys"
+name    = "Mobys in Mod Memory"
+version = "0.1.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 13
+state   = "none"
+sim_mutative = true
+
+[[config]]
+key = "list"
+type = "bool"
+default = true
+label = "Move the moby array"
+help = "The draw walks a copy of the level's moby array."
+
+[[config]]
+key = "models"
+type = "bool"
+default = true
+label = "Move the mobys' models"
+help = "The model table names copies of the animated models of the array's mobys."
+
+[[config]]
+key = "player"
+type = "bool"
+default = true
+label = "Move the player's model"
+help = "The player's model (Spyro 1) or animation table (Spyro 2 and 3) is a copy."

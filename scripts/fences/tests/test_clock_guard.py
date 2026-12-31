@@ -2,7 +2,8 @@
 """Tests of clock_guard.py on trees written here.
 
 Planted faults, each refused: a wall-clock read in native_render.c and in a
-producer the games share, a guarded file that is gone. The marker and a comment
+producer the games share, an address bound that leaves a mod's memory out, a
+guarded file that is gone. The marker and a comment
 pass.
 
 (rumble-guard: no-launch, wslenv-guard: no-launch)
@@ -65,6 +66,13 @@ class ClockGuard(unittest.TestCase):
     def test_read_in_a_common_producer(self):
         """The producers the games share are guarded as each game's own are."""
         self.put("games/common/renderer/x.c", READ)
+        self.refused(66, "games/common/renderer/x.c:1")
+
+    def test_address_bound(self):
+        """The end of the RAM mirrors is no bound of a guest pointer, in either form."""
+        self.put("games/common/renderer/x.c", "/* 0x80800000 */\nint f(unsigned a) { return a < 0x80800000u; }\n")
+        self.refused(66, "games/common/renderer/x.c:2")
+        self.put("games/common/renderer/x.c", "int f(unsigned a) { return (a & 0x7FFFFFFFu) < 0x00800000u; }\n")
         self.refused(66, "games/common/renderer/x.c:1")
 
     def test_guarded_file_gone(self):

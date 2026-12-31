@@ -22,6 +22,7 @@
 #include "reextract.h"  /* sub-tick re-extract entry */
 #include "renderer/player.h"           /* per-call records of the player hooks */
 #include "renderer/native_gte.h"    /* shared GTE float-mirror math */
+#include "openpete_psx.h"           /* openpete_psx_readable */
 #include "renderer/shadow.h"        /* shared prim capture, projection, decal params */
 #include "psx_runtime_internal.h"   /* full CPUState (gte_ctrl, read_word, a0..) */
 #include "openpete_native_render.h"
@@ -74,7 +75,7 @@ static void shadow_spyro_dump(CPUState* cpu) {
             (int)cpu->read_word(G_CAMERA+0x30));
 
     /* model navigation: keyframe A = (selX.lo submodel, selY.lo sub); B = (.hi,.hi) */
-    if (models0 >= 0x80000000u && models0 < 0x80800000u) {
+    if (openpete_psx_readable(models0, 4u)) {
         uint32_t subA = cpu->read_word(models0 + ((selX & 0xFF) << 2) + 0x38);
         uint32_t subB = cpu->read_word(models0 + (((selX >> 8) & 0xFF) << 2) + 0x38);
         uint32_t vdA = cpu->read_word(subA + ((selY & 0xFF) << 2) + 0x24);
@@ -153,7 +154,7 @@ static void spsh_frame_bytes(CPUState* cpu, uint32_t model, uint8_t anim, uint8_
 static int spsh_pose(CPUState* cpu, const uint8_t* sh, const uint8_t* sp, const uint8_t* sil,
                      int shrunk, shadow_pose* o) {
     const uint32_t model = cpu->read_word(G_MODELS);
-    if (model < 0x80000000u || model >= 0x80800000u) return 0;
+    if (!openpete_psx_readable(model, 4u)) return 0;
     uint8_t a[8], b[8];
     const float f = (float)sil[0x24] / 16.0f;
     spsh_frame_bytes(cpu, model, sil[0x18], sil[0x1E], a);
