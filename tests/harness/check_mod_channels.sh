@@ -641,14 +641,91 @@ PY
         fi
     done
 }
+# ── a material on see-through faces that show a texture-pack image ─────
+# base is what the engine draws, so a material that returns it leaves the
+# picture as it is, also where a texture pack replaces the texture of a
+# (B+F)/2 face: the image's own alpha sets how much shows through. The pack is
+# made here: the leg `dump` writes the names of the textures the scene draws,
+# and each gets a two-coloured checker of alpha 160, which is neither the 128
+# of the game's see-through texels nor solid. mods/model-texture-probe sets the
+# see-through model faces to (B+F)/2. Pass: mat-fx-fog returning base equals no
+# material at every pixel. Engagement: the pack repaints at least PACKFACE of
+# the pixels a flat colour on every moby reaches.
+# pack_leg <tag> <frame> <mode> <pack>: <mode> is mat-fx-fog's params.x, or -
+# for no material; <pack> is a folder, or - to write the names.
+PACKFACE=5000
+pack_leg() {
+    local tag="$1" frame="$2" mode="$3" pack="$4" md="$WORK/mods-$1"
+    local PG_CAPTURE_TIMEOUT=900
+    # Every image is uploaded at once: a headless run composes too few pictures
+    # for the default count a present.
+    local -a PG_CAPTURE_ENV=(OPENPETE_HD_CREATE_CAP=100000) args=(--texpack-dir "$pack")
+    rm -rf "${md:?}"
+    mkdir -p "$md"
+    cp -r mods/model-texture-probe "$md/"
+    rm -rf "${md:?}/model-texture-probe/.build"
+    printf 'reblend = 0\nregister = false\n' > "$md/model-texture-probe/config.toml"
+    echo model-texture-probe > "$md/enabled.txt"
+    if [ "$mode" != - ]; then
+        cp -r mods/mat-fx-fog "$md/"
+        rm -rf "${md:?}/mat-fx-fog/.build"
+        echo mat-fx-fog >> "$md/enabled.txt"
+        sed -i "s/^params  = .*/params  = [$mode.0, 0.78431, 0.23529, 0.47059]/" "$md/mat-fx-fog/mod.toml"
+    fi
+    if [ "$pack" = - ]; then
+        rm -rf "${WORK:?}/pack-names"
+        mkdir -p "$WORK/pack-names"
+        PG_CAPTURE_ENV=(OPENPETE_TEXPACK_DUMP_DIR="$WORK/pack-names") args=()
+    fi
+    pg_capture "$WORK/$tag.log" "$WORK/$tag-$frame-vk.png" -- \
+        --renderer vk --mute 1 --aspect 4:3 --lod original --no-card "${args[@]}" \
+        --screenshot-native-only --mods-dir "$md" --screenshot-on-frame "$frame" \
+        --screenshot-output "$WORK/$tag-{n}.png" --frame-limit $((frame + 2))
+}
+pack_rung() {  # pack_rung <frame of the attract demo>
+    local frame="$1" n reached
+    say "a material on see-through faces under a texture pack, attract $frame"
+    pack_leg pack-none "$frame" - - || { bad "pack: no capture without a pack (see $WORK/pack-none.log)"; return; }
+    rm -rf "${WORK:?}/pack"
+    python3 - "$WORK/pack-names" "$WORK/pack" <<'PY' || { bad "pack: no texture name was written"; return; }
+import os, sys
+from PIL import Image
+names, pack = sys.argv[1:3]
+files = [f for f in os.listdir(names) if f.endswith(".png")]
+os.makedirs(pack)
+for f in files:
+    w, h = Image.open(os.path.join(names, f)).size
+    img = Image.new("RGBA", (w, h))
+    img.putdata([((220, 60, 200, 160), (60, 200, 90, 160))[(x // 8 + y // 8) & 1] for y in range(h) for x in range(w)])
+    img.save(os.path.join(pack, f))
+sys.exit(not files)
+PY
+    pack_leg pack-stock "$frame" - "$WORK/pack" && pack_leg pack-base "$frame" 0 "$WORK/pack" &&
+        pack_leg pack-flat "$frame" 2 "$WORK/pack" || { bad "pack: a leg gave no capture (logs in $WORK)"; return; }
+    reached=$(python3 - "$WORK/pack-"{none,stock,flat}"-$frame-vk.png" <<'PY'
+import sys
+from PIL import Image
+none, stock, flat = (Image.open(a).convert("RGB").getdata() for a in sys.argv[1:4])
+print(sum(s != f and s != n for n, s, f in zip(none, stock, flat)))
+PY
+)
+    [ "${reached:-0}" -ge "$PACKFACE" ] || { bad "pack: VACUOUS: the pack repaints ${reached:-?} px of the mobys, expected >= $PACKFACE"; return; }
+    n=$(diffpx "$WORK/pack-stock-$frame-vk.png" "$WORK/pack-base-$frame-vk.png")
+    if [ "${n:-1}" -eq 0 ]; then ok "pack: a material that returns base is the stock picture, $reached px of mobys under the pack"
+    else bad "pack: a material that returns base changes ${n:-?} px"; fi
+}
+# Spyro 2's orb, whose glass is untextured (B+F)/2 faces, from a distance and
+# with the camera inside the glass.
+ORB="summer_forest@pos=(52127, 49180, 45249) yaw=-946 pitch=303"
+ORB_NEAR="summer_forest@pos=(52301, 47195, 44105) yaw=-946 pitch=303"
 SUNK_GEM="midnight_mountain@pos=(108418, 95872, 10261) yaw=-1196 pitch=205"
 # Untextured additive faces of a moby that others hide, so nothing of it shows:
 # a material that draws them out of the game's order brings them out.
 HIDDEN_FACES="sunrise_spring@pos=(26335, 48384, 20634) yaw=1422 pitch=0"
 
 # MODCHAN_ONLY="<rung>..." runs only the named rungs (chain, ter_chain,
-# dt_chain, hold, twin, the hold rung with the texture filter, and on Spyro 3
-# modules) at this game's pins, then exits.
+# dt_chain, hold, twin, the hold rung with the texture filter, on Spyro 2 pack
+# and on Spyro 3 modules) at this game's pins, then exits.
 if [ -n "${MODCHAN_ONLY:-}" ]; then
     diffpx() {
         python3 - "$1" "$2" <<'PY'
@@ -673,6 +750,7 @@ PY
             hold) hold_rung "$cs" $((cf + 700)) 150 ;;
             twin) hold_rung "$cs" $((cf + 700)) 150 bilinear ;;
             modules) modules_rung "$SUNK_GEM" 2473 ;;
+            pack) pack_rung 4040 ;;
             *) bad "MODCHAN_ONLY: no rung \"$r\"" ;;
         esac
     done
@@ -881,7 +959,8 @@ PY
     dt_chain_rung "$delay_scene" "$delay_frame" "$shadow_scene" "$shadow_frame"
     hold_rung "$delay_scene" $((delay_frame + 700)) 150
     case "$PG_GAME" in
-        spyro-2) env_split_rung "crushs_dungeon@pos=(3080, 30039, 31217) yaw=29 pitch=548" 2473 ;;
+        spyro-2) env_split_rung "crushs_dungeon@pos=(3080, 30039, 31217) yaw=29 pitch=548" 2473
+                 pack_rung 4040 ;;
         spyro-3) env_split_rung "sunny_villa@pos=(79168, 34297, 14796) yaw=867 pitch=197" 2473
                  modules_rung "$SUNK_GEM" 2473 ;;
     esac
@@ -918,7 +997,11 @@ PY
 25|attract|14575|60|
 26|attract|13875|3000|
 27|hurricos@|1500|120|
-27|hurricos@|1500|0|gallery.strength = 0.0"
+27|hurricos@|1500|0|gallery.strength = 0.0
+2|$ORB|1900|1000|
+2|$ORB|1900|0|gallery.strength = 0.0
+2|$ORB_NEAR|1900|200000|
+2|$ORB_NEAR|1900|0|gallery.strength = 0.0"
             GALLERY_CENSUS="shady-oasis-flame|1421|583|0" ;;
         spyro-3) GALLERY_TABLE="
 0|crystal-islands-flame|1653|100000|

@@ -26,7 +26,8 @@
  * base carries: the perspective divide, the 4/8/16bpp VRAM decode through
  * the CLUT, the texel * vertexColour / 128 modulation, and the active HD
  * texture-pack replacement with its fog. Untextured draws arrive as the
- * interpolated vertex colour, so one op_material serves both paths.
+ * interpolated vertex colour, so one op_material serves both paths; their
+ * alpha is 128/255 on a (B+F)/2 draw, whose blend reads it, and 1 on any other.
  *
  * Texture filter. A material needs nothing to be filtered. Where the channel
  * being drawn has a filter, op_material() runs once per filter tap, on that
@@ -129,6 +130,14 @@ vec4 op_cover_scale_(vec4 c, float cov, bool by_alpha)
     return by_alpha ? vec4(c.rgb, c.a * cov) : vec4(c.rgb * cov, c.a);
 }
 
+/* The alpha of an untextured face of blend class cls: the half a (B+F)/2 draw
+ * blends by, and 1 on every other, whose blend reads no alpha. Never 0, which
+ * main() discards. */
+float op_flat_alpha_(uint cls)
+{
+    return cls == 1u ? 128.0 / 255.0 : 1.0;
+}
+
 /* The terrain source tint diagnostic (psx_src_tint.glsl), applied by the
  * engine half after op_material(). */
 #include "psx_src_tint.glsl"
@@ -195,11 +204,12 @@ vec4 op_psx_texel(ivec2 uv)
 }
 
 /* The stock result for this fragment from VRAM alone, without the texture
- * pack. Untextured faces are the vertex colour. */
+ * pack. Untextured faces are the vertex colour, at the alpha ter_stock_shade
+ * gives them. */
 vec4 op_psx_shade()
 {
     vec4 col = op_color();
-    if ((op_run_mat_.x & (1u << 23)) == 0u) return vec4(col.rgb, 1.0);
+    if ((op_run_mat_.x & (1u << 23)) == 0u) return vec4(col.rgb, op_flat_alpha_((op_run_mat_.x >> 21) & 3u));
     vec4 c = op_psx_texel(ivec2(op_uv()));
     return vec4(op_psx_modulate(c.rgb, col.rgb), c.a);
 }
@@ -418,6 +428,8 @@ layout(push_constant) uniform op_psx_material {
     vec2 fade_ramp;         /* the fade weight at true view-Z vz: vz * x + y  */
     uint hq_a, hq_b;        /* the draw's texel fade words (psx_hq_fog.glsl)  */
     vec2 lad;               /* the CLUT-ladder ramp the words read: ts, tb    */
+    uint cls;               /* blend class: 0 opaque, 1 (B+F)/2, 2 B+F, 3 B-F, */
+                            /*   4 B+F/4                                      */
 } op_pc;
 
 /* The vertex stage emits UV and colour multiplied by the perspective ratio
@@ -591,7 +603,8 @@ vec3 op_band_mix_(vec3 rgb, vec4 col, ivec2 ti)
 
 /* The stock result for this fragment from VRAM alone, as psx_scene.frag
  * computes it, with the distance fade taken out. An untextured draw (bpp 0)
- * is the vertex colour, with no texel fetch and no modulation. A textured
+ * is the vertex colour at the alpha of its blend class (op_flat_alpha_), with
+ * no texel fetch and no modulation. A textured
  * face reads its texel through the per-pixel CLUT ladder when the fade words
  * select it, takes the texel fade, and on the moby fog band between two
  * ticks blends in its second fogged-CLUT row after the modulation
@@ -599,7 +612,7 @@ vec3 op_band_mix_(vec3 rgb, vec4 col, ivec2 ti)
 vec4 op_psx_shade()
 {
     vec4 col = op_color();
-    if (op_pc.bpp == 0) return vec4(col.rgb, 1.0);
+    if (op_pc.bpp == 0) return vec4(col.rgb, op_flat_alpha_(op_pc.cls));
     vec2 uvf = op_uv();
     ivec2 ti = op_texel(uvf, op_texel_grad(uvf));
     float vz = op_vz_from_depth(gl_FragCoord.z, OP_DEPTH_REVERSED);
@@ -644,14 +657,17 @@ vec4 op_pack_texel(vec2 page_uv)
 
 /* The stock result with the active texture pack: what the player sees
  * without this material, and the value passed to op_material(). Falls
- * back to op_psx_shade() when no replacement covers the draw. */
+ * back to op_psx_shade() when no replacement covers the draw. As the engine's
+ * own replacement draws (hd_tex_cutout.frag, hd_tex.frag), an opaque draw cuts
+ * the file out below alpha 0.5 and is solid; a blended one keeps the file's
+ * alpha, by which (B+F)/2 blends, and drops a texel below 1/255. */
 vec4 op_pack_shade()
 {
     if (op_pc.hd == 0) return op_psx_shade();
     vec4 c = op_pack_texel(op_uv());
-    if (c.a < 0.5) return vec4(0.0);
+    if (c.a < (op_pc.cls != 0u ? 0.004 : 0.5)) return vec4(0.0);
     c.rgb = clamp(c.rgb * op_pc.hd_fog_a.rgb + op_pc.hd_fog_b.rgb, 0.0, 1.0);
-    return vec4(op_modulate_drawn_(c.rgb, op_color().rgb), 1.0);
+    return vec4(op_modulate_drawn_(c.rgb, op_color().rgb), op_pc.cls != 0u ? c.a : 1.0);
 }
 
 /* ---- the mod's half --------------------------------------------------

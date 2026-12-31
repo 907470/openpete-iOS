@@ -19,6 +19,9 @@
  * auxiliary VRAM bank into the first bank, as it did in that release, and is
  * cured by a rebuild. So is a material's pick of the texel past the border in the
  * last pixels of a tile seen from very close (psx_texel.glsl OP_TEXEL_FLAT).
+ * So is a material's base on two kinds of see-through face, which it holds
+ * opaque: an untextured (B+F)/2 face, and one that shows a texture-pack image
+ * (op_flat_alpha_ and op_pack_shade in openpete_psx_material.glsl).
  *
  * tools/shader_release.py adds a release's rows and its record in
  * core/mods/sdk/shader_releases/. */
@@ -40,7 +43,7 @@ static const struct {
       "f3a06b35afbd16a8b4f28fb2f74ea547e5dd0f6067181e705cee6bdf7801642c" },
     { "v0.5.1", OPENPETE_MOD_IFACE_MATERIAL,
       "e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7",
-      "6ffc955b00d646f552579313b93822ec4b6eca23ad3ce6dfc9128edf20fc2c95" },
+      "58639d439a87426200d804d4227333e95d348b6e8dceff008c19a91a15c09068" },
     { "v0.5.1", OPENPETE_MOD_IFACE_DECAL,
       "e5293f9f49309cee2697a428a475c2b70ad981ba78c2c863d0322aa42b2d5cb7",
       "2015115b6e846fa84829d73d8a948ad9f7c11b00c9b524d41a72c5afcec901f8" },

@@ -297,7 +297,8 @@ typedef struct {
  * to the material's result (material_fade_fill): the target (rgb 0..1, a = 1
  * when the run's triangles take the fade, 0 for none) and its depth ramp.
  * hq_a, hq_b and lad are the run's texel fade words and the ladder ramp they
- * read (tex_run_material), so base takes the stock texel fade. */
+ * read (tex_run_material), so base takes the stock texel fade. cls is the
+ * draw's NR_BLEND_* class: base's alpha on an untextured face follows it. */
 typedef struct {
     int32_t tpage_x, tpage_y;
     int32_t clut_x, clut_y;
@@ -311,7 +312,9 @@ typedef struct {
     float   fade_ramp[2];
     uint32_t hq_a, hq_b;
     float   lad[2];
+    uint32_t cls;
 } psx_material_hd;
+_Static_assert(sizeof(psx_material_hd) <= 128, "within the guaranteed maxPushConstantsSize");
 
 /* How many panels the window shows (VRAM + reference). */
 #define NR_PANELS 2
@@ -14238,6 +14241,7 @@ static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark,
     mh.bpp = r->m.bpp;
     mh.hq_a = r->m.hqfog_a; mh.hq_b = r->m.hqfog_b;
     mh.lad[0] = r->m.lad_ts; mh.lad[1] = r->m.lad_tb;
+    mh.cls = (uint32_t)blend_class;
     material_fade_fill(&mh, s0->fog_target);
     /* Not for bpp-32 runs: mod-registered textures have no registry
      * identity. */
