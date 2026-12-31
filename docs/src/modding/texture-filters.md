@@ -472,6 +472,10 @@ with JINC2, just over.
 
 - Alone, your own arithmetic is what costs; the number of picks matters
   little.
+- A filter that reads `params` takes 3 to 5 % longer for a picture than the
+  same text with the numbers written in: 0.3 ms in Spyro 1 and 0.4 ms in
+  Spyro 3, measured like the table above. With eight numbers it was as much as
+  with one. Make a slider of what a player should turn, and write the rest in.
 - Where another mod's material covers the surface, that material runs once for
   every pick, and with `"nothing"` for each of the four texels round the
   pixel, however few you pick. Few picks then count most.
