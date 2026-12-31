@@ -8,7 +8,8 @@
 # beside the golden and moved into place with its manifest
 # (tools/reference/golden_manifest.py) once complete, so a stopped capture
 # leaves no golden. An existing golden is never replaced: --out names a file in
-# a new folder. A golden that lies where the recipe names it, under this checkout's
+# a new folder. A finished folder may be made read-only (chmod u-w), so that no file in
+# it is replaced or deleted by mistake; a capture into it is refused. A golden that lies where the recipe names it, under this checkout's
 # tests/golden, gets its line in baselines/oracle/goldens.sha256, to be reviewed with
 # the change that needed the capture; the gate takes no other recording. One made
 # elsewhere, for a comparison, leaves the list alone.
@@ -48,6 +49,7 @@ exec 7< "$(dirname "$OUT")"
 flock -n 7 || refuse "another capture into $(dirname "$OUT") is running"
 [[ ! -e "$OUT" ]] || refuse "$OUT exists and is never replaced; name a file in a new folder with --out"
 [[ -z "$(compgen -G "$OUT.*")" ]] || refuse "$OUT is gone but its sidecars are there, and none is replaced; name a file in a new folder with --out"
+[[ -w "$(dirname "$OUT")" ]] || refuse "$(dirname "$OUT") is read-only, which keeps its goldens from being replaced; to add this one, chmod u+w the folder and chmod u-w it afterwards, or name a file in a new folder with --out"
 BIN=third_party/reference/build/reference-capture
 [[ -x "$BIN" ]] || refuse "$BIN is not built (scripts/setup_reference.sh)"
 [[ "$("$BIN" --id)" == "$REF_ID" ]] || refuse "$BIN was built from other sources (id $("$BIN" --id), tree $REF_ID); run scripts/setup_reference.sh"

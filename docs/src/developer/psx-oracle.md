@@ -623,7 +623,9 @@ tests/harness/check_psx_oracle.sh --game spyro-1
 
 `capture_golden.sh` writes into a scratch directory and moves the golden into
 place when it is complete, one capture into a folder at a time. It never replaces one: `--out` names a file in a new
-folder for another capture. A recording does not depend on the machine:
+folder for another capture. A folder whose goldens are finished can be made read-only (`chmod u-w`): then
+nothing in it is replaced or deleted by mistake, though a write into an existing file still goes through. A capture
+into it is refused until `chmod u+w`. A recording does not depend on the machine:
 two sessions recorded on two machines with other processors and systems were equal in all 40 files. No manifest is written, and the golden is not kept, over a console image
 other than SCPH-1001's (its SHA-256 stands in `golden_manifest.py`; `OPENPETE_BIOS_SHA256` names another), a
 sidecar of another build, a recipe that names one of the recorder's own options (`--disc`, `--bios`), or a movie

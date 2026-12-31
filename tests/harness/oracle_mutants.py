@@ -432,6 +432,7 @@ BY_HAND = [
     ("a copy's numbers go by its folder", GATE, 'replay.txt}:$REFERENCE/$(basename "$TRACE" .bin)', 'replay.txt}:$(basename "$(dirname "$TRACE")")/$(basename "$TRACE" .bin)'),
     ("a recipe may name any reference", "scripts/lib/reference.sh", '[[ "$1" == ares ]] ||', 'true ||'),
     ("a capture replaces sidecars", CAPTURE, '[[ -z "$(compgen -G "$OUT.*")" ]] ||', "true ||"),
+    ("a capture does not say that the folder is read-only", CAPTURE, '[[ -w "$(dirname "$OUT")" ]] ||', "true ||"),
     ("a capture mixes with another", CAPTURE, 'flock -n 7 ||', "true ||"),
     ("a capture reads the files themselves", CAPTURE, '    RUN_WITH[i + 1]="$COPY"\n', ""),
     ("the manifest reads the files themselves", CAPTURE, '"${TAKEN[@]}" ', ""),

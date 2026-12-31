@@ -409,6 +409,16 @@ echo other > {card}; rm -f {movie}
         run = self.capture(plays + "exit 3", inputs, "never/g.bin")
         self.assertEqual((run.returncode, len((self.dir / "passes").read_text().split()), list((self.dir / "never").iterdir())), (1, 8, []), run.stdout)
 
+    @unittest.skipIf(os.geteuid() == 0, "root writes into a read-only folder")
+    def test_a_capture_into_a_read_only_folder(self) -> None:
+        """A capture into a folder that cannot be written is refused before the recorder starts, and says what opens the folder."""
+        kept = self.dir / "kept"
+        kept.mkdir(mode=0o555)
+        self.addCleanup(kept.chmod, 0o755)
+        run = self.capture("", "--vsync-pc 1", "kept/g.bin")
+        self.assertEqual((run.returncode, f"{kept} is read-only" in run.stdout, "chmod u+w" in run.stdout), (64, True, True), run.stdout)
+        self.assertEqual((list(kept.iterdir()), (self.dir / "passes").exists()), ([], False))
+
     def test_a_capture_that_lacks_a_file(self) -> None:
         """A capture whose recorder wrote less than its options owe leaves no golden."""
         run = self.capture("", "--vsync-pc 1 --srand-pc 2")
