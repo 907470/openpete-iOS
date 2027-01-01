@@ -1826,6 +1826,12 @@ int           rhi_tex_filter_terrain_wanted(void);
  * stages and under a filter that does not cover model faces.
  * @return 1 the census, 2 its control, 0 off. */
 int           rhi_scene_holecensus(void);
+/** @brief Return the words of a module embedded in the binary.
+ *
+ * @param name The .spv name.
+ * @param n Receives their count, 0 when there is none.
+ * @return The words, which live as long as the program, or NULL. */
+const uint32_t *rhi_embedded_words(const char *name, size_t *n);
 /** @brief Report whether a pipeline stage of this .spv name can be loaded: a readable file under OPENPETE_SHADER_DIR or a blob embedded in the binary.
  *
  * Logs nothing; for a caller that refuses a feature whose stage a build

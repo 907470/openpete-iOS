@@ -348,6 +348,10 @@ misty_bog@bilinear | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | --texture
 # The same view with the ground drawn by the CPU walk, as on a software renderer and with the terrain cache off:
 # there the filter stops at a tile's edge, where the retained ground reads the tile beside it.
 misty_bog@bilinear-walk | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | --texture-filter bilinear --terrain-cache 0
+# The same pose under two of the engine's other filters, whose modules come with the
+# program: jinc2 (sixteen texels, negative weights) and sharp-bilinear (four).
+misty_bog@jinc2 | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | --texture-filter jinc2 OPENPETE_TERRAIN_CACHE_FORCE=1
+misty_bog@sharp-bilinear | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | --texture-filter sharp-bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
 # Two scaled mobys (class 271, m_ScaleOverride 26) at the right edge, past the
 # cull's 4:3 cone: the view reveals both. Without the scale byte they stand
 # 32/26 as far away and draw smaller than the queue draws them at yaw 388.

@@ -9141,6 +9141,14 @@ static const void *stage_bytes(const uint32_t *words, size_t nw, const char *nam
     return spv;
 }
 
+const uint32_t *rhi_embedded_words(const char *name, size_t *n)
+{
+    size_t bytes = 0;
+    const void *data = find_embedded_shader(name, &bytes);
+    *n = bytes / 4u;
+    return (const uint32_t *)data;
+}
+
 bool rhi_shader_available(const char *name)
 {
     if (!name) return false;

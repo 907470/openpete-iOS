@@ -77,12 +77,13 @@ A filter can also compile by itself and fail together with one material of
 another mod: then the surfaces of that material alone stay in hard squares,
 and the log names both mods.
 
-Three examples come with the mod SDK, each a manifest and one short file:
+Four examples come with the mod SDK, each a manifest and one short file:
 
 - `filter-example`: the plain mix of four texels, the same picture as the
   engine's own `bilinear`. Copy it to begin a filter of your own.
 - `n64-three-point`: three texels instead of four, as on the Nintendo 64.
-- `sharp-bilinear`: flat squares with edges one pixel wide, by `px`.
+- `sharp-bilinear`: flat squares with edges one pixel wide, by `px`; the same as
+  the engine's own `sharp-bilinear`.
 - `filter-options`: three looks to choose from, ground and characters apart,
   and a slider; see [Give your filter options](#give-your-filter-options).
 
@@ -442,6 +443,10 @@ below holds its full speed for half a minute only. Two filters on a handheld
 with Intel graphics, 1080p, on mains with the power profile at power saver,
 the whole picture in the fifth minute, at the dearest of five places in the
 games. 60 pictures a second leave 16.7 ms.
+
+The two and `sharp-bilinear` below are built in by now. They were measured as
+mods, and a built-in filter takes the same time as its text in a mod: within
+0.4% for each of the three on that handheld.
 
 | filter | alone | with another mod's material on the ground |
 |---|---|---|

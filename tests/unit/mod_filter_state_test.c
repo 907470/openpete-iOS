@@ -8,6 +8,7 @@
  * texel. */
 #include "mod_filter_state.h"
 
+#include "mod_filter_builtin.h"
 #include "mod_filter_mark.h"
 #include "mod_glsl.h"
 #include "mod_filter_store.h"
@@ -742,7 +743,7 @@ static const char* offers(void) {
     openpete_texture_filter_offer_t o;
     size_t n = 0;
     all[0] = '\0';
-    for (int i = 2; openpete_texture_filter_offer(i, &o); i++) n += (size_t)snprintf(all + n, sizeof all - n, "%s%s/%s", i > 2 ? " " : "", o.choice, o.label);
+    for (int i = OPENPETE_TEXTURE_FILTER_BUILTINS; openpete_texture_filter_offer(i, &o); i++) n += (size_t)snprintf(all + n, sizeof all - n, "%s%s/%s", n ? " " : "", o.choice, o.label);
     return all;
 }
 #define OFFERS(want) \
@@ -789,6 +790,64 @@ static void offered(void) {
     CHECK(strcmp(openpete_texture_filter_standing(label, sizeof label), "NO FILTER") == 0, "no table: %s", label);
 }
 
+/* What each of the engine's own filters draws every channel with, in the order the menus show them. */
+static const struct { const char *choice, *label, *line; } k_own[] = {
+    { "sharp-bilinear", "SHARP BILINEAR", "0.4 0.4 0.4 0.4 0.4 0.4 0.4" },
+    { "jinc2", "JINC2", "1.16 1.16 1.16 1.16 1.16 1.16 1.16" },
+    { "xbr", "xBR", "2.3 2.3 2.3 2.3 2.3 2.3 2.3" },
+};
+
+/** @brief The engine's own filters: words of their own that need no mod, draw every channel, stand behind nearest and bilinear in the menus and stay apart from a mod of the same name. */
+static void builtins(void) {
+    openpete_texture_filter_table_t t;
+    openpete_texture_filter_offer_t o;
+    char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
+    const int there = s_mod[A].there, other = s_mod[B].there;
+    s_mod[A].there = s_mod[B].there = 0;
+    for (int i = 0; i < 3; i++) {
+        const int calls = s_native_calls;
+        const uint32_t before = t.serial = openpete_texture_filter_serial();
+        CHECK(openpete_texture_filter_choose(k_own[i].choice) == 0 && s_native_calls == calls, "%s is a choice and no affair of the renderer's own stages", k_own[i].choice);
+        TICK(k_own[i].line);
+        CHECK(t.serial == before + 1 && s_told == t.serial && t.filters == 1 && t.filter[0] == openpete_mod_filter_builtin(k_own[i].choice) && !t.mod && !t.dir[0], "%s: its table", k_own[i].choice);
+        CHECK(!openpete_texture_filter_standing(label, sizeof label)[0] || s_compiling, "%s stands", k_own[i].choice);
+        CHECK(strcmp(label, k_own[i].label) == 0, "%s is shown as %s", k_own[i].choice, label);
+        CHECK(openpete_texture_filter_offer(2 + i, &o) && strcmp(o.choice, k_own[i].choice) == 0 && strcmp(o.label, k_own[i].label) == 0, "offer %d is %s", 2 + i, o.choice);
+        (void)tick(&t);
+        CHECK(t.serial == before + 1, "%s: another table after a tick without news", k_own[i].choice);
+    }
+    CHECK(!openpete_texture_filter_offer(5, &o), "a sixth offer without a mod: %s", o.choice);
+    CHECK(!openpete_mod_filter_builtin("nearest") && !openpete_mod_filter_builtin("bilinear") && !openpete_mod_filter_builtin("mod:xbr") && !openpete_mod_filter_builtin_at(3) && !openpete_mod_filter_builtin_at(-1), "what is none of them");
+    /* A mod that has the same name and the same label. */
+    const char* const id = s_mod[A].id;
+    s_mod[A].id = "xbr";
+    files(A);
+    load(A, WIDE TABLE "terrain = 'wide'\n");
+    OFFERS("mod:xbr/mod:xbr");
+    CHECK(strcmp(t.id, "built-in:xbr") == 0 && !t.mod, "the mod took the built-in's word: %s", t.id);
+    (void)openpete_texture_filter_choose("mod:xbr");
+    TICK("1.2 - - - - - -");
+    CHECK(t.mod == &s_mod[A] && strcmp(t.id, "xbr") == 0, "the mod of that name: %s", t.id);
+    load(A, WIDE "[texture_filter]\nlabel = 'jinc2'\n");
+    OFFERS("mod:xbr/mod:xbr");
+    s_mod[A].there = 0;
+    openpete_texture_filter_touch();
+    OFFERS("mod:xbr/mod:xbr");
+    CHECK(strcmp(openpete_texture_filter_standing(label, sizeof label), "NOT INSTALLED") == 0, "gone: %s", label);
+    /* A driver that refuses one. */
+    (void)openpete_texture_filter_choose("jinc2");
+    (void)tick(&t);
+    openpete_texture_filter_refused(t.filter[0]->key, "a test");
+    TICK("- - - - - - -");
+    CHECK(strcmp(openpete_texture_filter_standing(label, sizeof label), "SHADER ERROR") == 0, "refused: %s", label);
+    openpete_mods_filters_free(&s_mod[A].own);
+    s_mod[A].id = id;
+    s_mod[A].there = there;
+    s_mod[B].there = other;
+    (void)openpete_texture_filter_choose("nearest");
+    (void)tick(&t);
+}
+
 /** @brief What the options hold is the choice a run starts with. */
 static void at_the_start(void) {
     openpete_texture_filter_table_t t;
@@ -805,6 +864,10 @@ static void at_the_start(void) {
     char now[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
     openpete_texture_filter_chosen(now, sizeof now);
     CHECK(strcmp(now, "bilinear") == 0, "the start's choice is \"%s\"", now);
+    o.texture_filter_mod = "xbr";
+    o.texture_filter = OPENPETE_TEXTURE_FILTER_NEAREST;
+    openpete_texture_filter_boot(&o);
+    TICK(k_own[2].line);
 }
 
 /** @brief A table is one line of the log, however many ticks pass and however often something is touched that leaves it as it is. */
@@ -1616,6 +1679,26 @@ static void marked(void) {
     openpete_mod_filter_mark_boot(NULL);
 }
 
+/** @brief The engine's own filters under the mark: one that stopped a game is held until the player lets it draw, and a mod of its name has no part in that. */
+static void builtin_marked(void) {
+    openpete_texture_filter_table_t t;
+    const game_t killed = { "killed at once", 1, 0, 0, KILLED, 1, 0 };
+    char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
+    remove(mark_path());
+    play(&killed, "xbr");
+    (void)start("xbr", &t);
+    CHECK(is_held(&t) && openpete_texture_filter_held(), "xbr is not held after it stopped a game");
+    CHECK(strcmp(openpete_texture_filter_standing(label, sizeof label), "STOPPED THE GAME") == 0, "it says so");
+    CHECK(strcmp(start("sharp-bilinear", &t), k_own[0].line) == 0, "the others draw");
+    (void)start("xbr", &t);
+    CHECK(openpete_texture_filter_try(1) == 1, "the press");
+    TICK(k_own[2].line);
+    CHECK(!openpete_mod_filter_mark_tried("xbr") && openpete_mod_filter_mark_tried("built-in:xbr"), "the press let a mod of its name draw");
+    remove(mark_path());
+    openpete_mod_filter_mark_boot(NULL);
+    (void)openpete_texture_filter_choose("nearest");
+}
+
 /** @brief Write a mark's file that holds one filter. */
 static void f_hold(const openpete_filter_t* f) {
     FILE* m = fopen(mark_path(), "w");
@@ -2245,6 +2328,7 @@ int main(int argc, char** argv) {
     old_api();
     told();
     offered();
+    builtins();
     one_line();
     from_code();
 #ifndef _WIN32
@@ -2261,6 +2345,7 @@ int main(int argc, char** argv) {
     full_list();
     late_pairs();
     marked();
+    builtin_marked();
     number_marked();
     number_waits();
     number_kept();

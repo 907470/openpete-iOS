@@ -359,6 +359,10 @@ skelos_badlands@staffparts | pos=(103834, 70051, 31763) yaw=-866 pitch=67
 winter_tundra@bilinear | pos=(62567, 63592, 27636) yaw=756 pitch=97 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
 # The same view with the ground drawn by the CPU walk: scrolling and additive tiles, each filtered inside its own edges.
 winter_tundra@bilinear-walk | pos=(62567, 63592, 27636) yaw=756 pitch=97 | | --texture-filter bilinear --terrain-cache 0
+# The same pose under two of the engine's other filters, whose modules come with the
+# program: jinc2 (sixteen texels, negative weights) and sharp-bilinear (four).
+winter_tundra@jinc2 | pos=(62567, 63592, 27636) yaw=756 pitch=97 | | --texture-filter jinc2 OPENPETE_TERRAIN_CACHE_FORCE=1
+winter_tundra@sharp-bilinear | pos=(62567, 63592, 27636) yaw=756 pitch=97 | | --texture-filter sharp-bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
 # A wide view with mobys in the distance fog, whose palettes carry the fog.
 mystic_marsh@bilinear | pos=(69053, 80629, 20029) yaw=-1425 pitch=28 | | --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
 # A bird's wing whose outline is transparent texels: the silhouette stays at the nearest texel, the art inside is filtered.

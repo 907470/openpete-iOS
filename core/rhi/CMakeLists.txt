@@ -30,6 +30,9 @@ list(APPEND RHI_SHADERS launcher_sky.vert launcher_sky.frag)
 # on all of them: the set is tiny, and a per-shader dependency scan would be
 # one more thing to keep in sync with the #include lines.
 set(RHI_SHADER_INCLUDES ${RHI_SHADER_SRC_DIR}/psx_clut.glsl
+                        ${RHI_SHADER_SRC_DIR}/openpete_filter_sharp_bilinear.glsl
+                        ${RHI_SHADER_SRC_DIR}/openpete_filter_jinc2.glsl
+                        ${RHI_SHADER_SRC_DIR}/openpete_filter_xbr.glsl
                         ${RHI_SHADER_SRC_DIR}/hd_bilinear.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_texel.glsl
                         ${RHI_SHADER_SRC_DIR}/psx_hq_fog.glsl
@@ -285,6 +288,52 @@ rhi_scene_filt(psx_scene_key_shell_snap frag psx_scene_key.frag OP_ACTOR_TIE OP_
 rhi_scene_filt(psx_scene_key_snapb frag psx_scene_key.frag OP_MOBY_SNAP OP_PORTAL_COVER)
 rhi_scene_filt(shadow_decal_tex vert shadow_decal_tex.vert)
 rhi_scene_filt(shadow_decal_tex frag shadow_decal_tex.frag)
+# flt-<filter>-<stage>: every stage that a mod's texture filter is compiled into
+# (core/mods/mod_filter_stages.c, whose defines stand here once more), with each
+# of the filters the engine brings beside bilinear (core/mods/mod_filter_builtin.c,
+# whose values are the OP_* ones here; test_builtin_filters.py compares both). A
+# filter's text is included under the name psx_tap_form_text.glsl reads.
+function(rhi_filter_stages name)
+    set(text_dir ${RHI_SHADER_OUT_DIR}/filter-${name})
+    string(REPLACE - _ file openpete_filter_${name}.glsl)
+    file(GENERATE OUTPUT ${text_dir}/openpete_filter_text.glsl CONTENT "#include \"${file}\"\n")
+    set(defs --define-macro OP_FILTER_FORM=1 --define-macro OP_FORM_STOCK=1)
+    foreach(d IN LISTS ARGN ITEMS OP_FILTER_LIGHT=0 OP_FILTER_TURNED=0 OP_FORM_ALPHA_KEPT=0 OP_FORM_LOOPS=0)
+        list(APPEND defs --define-macro ${d})
+    endforeach()
+    foreach(row IN LISTS RHI_FILTER_STAGES)
+        separate_arguments(row)
+        list(POP_FRONT row stem src)
+        list(TRANSFORM row APPEND =1)
+        list(TRANSFORM row PREPEND "--define-macro;")
+        set(out ${RHI_SHADER_OUT_DIR}/flt-${name}-${stem}.frag.spv)
+        add_custom_command(
+            OUTPUT ${out}
+            COMMAND ${GLSLANG_VALIDATOR} -V -I${text_dir} -I${RHI_SHADER_SRC_DIR} ${defs} ${row} ${RHI_SHADER_SRC_DIR}/${src} -o ${out}
+            DEPENDS ${RHI_SHADER_SRC_DIR}/${src} ${RHI_SHADER_INCLUDES} ${text_dir}/openpete_filter_text.glsl
+            COMMENT "glslangValidator ${src} (filter ${name}) -> flt-${name}-${stem}.frag.spv"
+            VERBATIM)
+        list(APPEND RHI_SHADER_SPV ${out})
+    endforeach()
+    set(RHI_SHADER_SPV ${RHI_SHADER_SPV} PARENT_SCOPE)
+endfunction()
+set(RHI_FILTER_STAGES
+    "terrain terrain.frag"
+    "terrain_nofold terrain.frag TERRAIN_NOFOLD"
+    "psx_scene psx_scene.frag OP_SCENE_FILT"
+    "psx_scene_cover psx_scene.frag OP_SCENE_FILT OP_PORTAL_COVER"
+    "psx_scene_key psx_scene_key.frag OP_SCENE_FILT"
+    "psx_scene_key_cover psx_scene_key.frag OP_SCENE_FILT OP_PORTAL_COVER"
+    "psx_scene_key_rim psx_scene_key.frag OP_SCENE_FILT OP_PORTAL_COVER OP_PORTAL_RIM"
+    "psx_scene_key_actor psx_scene_key.frag OP_SCENE_FILT OP_ACTOR_TIE"
+    "psx_scene_key_shell psx_scene_key.frag OP_SCENE_FILT OP_ACTOR_TIE OP_MOBY_SHELL"
+    "psx_scene_key_actor_snap psx_scene_key.frag OP_SCENE_FILT OP_ACTOR_TIE OP_MOBY_SNAP"
+    "psx_scene_key_shell_snap psx_scene_key.frag OP_SCENE_FILT OP_ACTOR_TIE OP_MOBY_SNAP OP_MOBY_SHELL"
+    "psx_scene_key_snapb psx_scene_key.frag OP_SCENE_FILT OP_MOBY_SNAP OP_PORTAL_COVER"
+    "shadow_decal_tex shadow_decal_tex.frag OP_SCENE_FILT")
+rhi_filter_stages(sharp-bilinear OP_FILTER_FOOTPRINT=0 OP_FILTER_SEES=0 OP_PICKS=4)
+rhi_filter_stages(jinc2 OP_FILTER_FOOTPRINT=1 OP_FILTER_SEES=1 OP_PICKS=16 OP_FILTER_HOLD=0.800000012)
+rhi_filter_stages(xbr OP_FILTER_FOOTPRINT=2 OP_FILTER_SEES=1 OP_PICKS=3)
 # terrain_anim.vert: terrain.vert recompiled with the poly-anim vertex-lerp
 # path (second vertex binding = previous-tick positions/corners).
 add_custom_command(

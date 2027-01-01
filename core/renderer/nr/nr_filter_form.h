@@ -53,9 +53,9 @@ int nr_twins_of(rhi_device *dev, struct openpete_mod_twin *t, unsigned profiles,
  * @param p The plan. */
 void nr_forms_note(const openpete_filter_t *last[NR_FORMS_KEPT], const nr_filter_plan *p);
 
-/** @brief Hand the device the engine's part of a plan: for each filter of a mod, a module of every engine stage that draws a surface with it.
+/** @brief Hand the device the engine's part of a plan: for each filter of a table, a module of every engine stage that draws a surface with it.
  *
- * Builds what is missing. A filter that draws the ground alone needs the
+ * Builds what is missing of a mod's; a built-in's are in the binary. A filter that draws the ground alone needs the
  * ground's stages as well as the scene's, which draw the ground where it is
  * walked.
  * @param dev The device.

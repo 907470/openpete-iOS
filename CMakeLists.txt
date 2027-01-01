@@ -641,6 +641,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
         add_test(NAME filter_mod_${_fdtag}
                  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_mod.sh --game ${_fdg})
         list(APPEND _fdtests filter_mod_${_fdtag})
+        # The engine's own sharp-bilinear, jinc2 and xbr against their files as mods' filters, six runs a view.
+        add_test(NAME filter_builtin_${_fdtag}
+                 COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/check_filter_mod.sh --game ${_fdg} --builtin)
+        list(APPEND _fdtests filter_builtin_${_fdtag})
     endforeach()
     # switch: the player steps through the filters faster than the driver
     # compiles, one windowed run on a private Xvfb a game. refused: a filter that
@@ -1204,6 +1208,10 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
     add_test(NAME glslang_hash_selftest
              COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_glslang_hash.py)
     set_tests_properties(glslang_hash_selftest PROPERTIES LABELS "mods")
+    # The engine's own texture filters: their stages and values, which the build and the program each have a list of.
+    add_test(NAME builtin_filters_lists
+             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/harness/test_builtin_filters.py ${CMAKE_BINARY_DIR})
+    set_tests_properties(builtin_filters_lists PROPERTIES LABELS "mods")
 
     # The gate's verdict program on made-up runs, each with one fault, and the
     # same faults through the gate and its callers: a red run stays red, and a

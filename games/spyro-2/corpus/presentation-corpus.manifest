@@ -57,6 +57,9 @@ attract-demo@ladderbank|3000|2||3000|--fog per-pixel
 # ground drawn by the CPU walk: a filtered texel between two rows of the palette
 # for the pixel's depth, in the auxiliary VRAM bank.
 attract-demo@ladderbank-bilinear|3000|2||3000|--fog per-pixel --texture-filter bilinear --terrain-cache 0
+# attract-demo@ladderbank-xbr: the same moment under xbr, whose modules come with the program, so the
+# texels of every kind of surface in the picture decide on the edges drawn.
+attract-demo@ladderbank-xbr|3000|2||3000|--fog per-pixel --texture-filter xbr --terrain-cache 0
 #
 # autumn-plains-skelos-badlands-portal-entry: a portal entry from the home
 # world, the in-gameplay level change. 1723 is the portal transition, 1823 and

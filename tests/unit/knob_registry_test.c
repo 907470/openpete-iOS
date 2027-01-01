@@ -549,12 +549,12 @@ static int texfilter_mods(knob_desc_t *tf) {
     char now[KNOB_STR_MAX], label[80];
     int rc = 0;
     openpete_texture_filter_offers_put(&o);
-    if (strcmp(offered(tf), "nearest/nearest bilinear/bilinear mod:one/Soft mod:two/two"))
+    if (strcmp(offered(tf), "nearest/nearest bilinear/bilinear sharp-bilinear/sharp-bilinear jinc2/jinc2 xbr/xbr mod:one/Soft mod:two/two"))
         rc |= fail("texture_filter does not offer the mods that are on");
     if (tf->set_str(tf, "bilinear") != 0 || tf->set_str(tf, "mod:gone") != 0) rc |= fail("texture_filter refused a mod");
     tf->get_str(tf, now, sizeof now);
     if (strcmp(now, "mod:gone") || !s_native_texfilter) rc |= fail("texture_filter lost the id of a mod that is not there");
-    if (strcmp(offered(tf), "nearest/nearest bilinear/bilinear mod:one/Soft mod:two/two mod:gone/mod:gone"))
+    if (strcmp(offered(tf), "nearest/nearest bilinear/bilinear sharp-bilinear/sharp-bilinear jinc2/jinc2 xbr/xbr mod:one/Soft mod:two/two mod:gone/mod:gone"))
         rc |= fail("texture_filter does not offer the value in force");
     if (*openpete_texture_filter_standing(label, sizeof label)) rc |= fail("a choice no sync has looked at has a hint");
     snprintf(o.now.choice, sizeof o.now.choice, "mod:gone");
@@ -565,7 +565,7 @@ static int texfilter_mods(knob_desc_t *tf) {
         rc |= fail("a mod that is not there has no hint");
     if (tf->set_str(tf, "mod:two") != 0 || *openpete_texture_filter_standing(label, sizeof label) || strcmp(label, "two"))
         rc |= fail("the hint of the choice before stands beside the next one");
-    if (strcmp(offered(tf), "nearest/nearest bilinear/bilinear mod:one/Soft mod:two/two"))
+    if (strcmp(offered(tf), "nearest/nearest bilinear/bilinear sharp-bilinear/sharp-bilinear jinc2/jinc2 xbr/xbr mod:one/Soft mod:two/two"))
         rc |= fail("texture_filter offers a mod twice");
     if (tf->set_str(tf, "mod:") != -1 || tf->set_str(tf, "mod:a:b") != -1) rc |= fail("texture_filter took a mod without a possible id");
     if (tf->set_str(tf, "nearest") != 0 || s_native_texfilter) rc |= fail("texture_filter does not come back from a mod");

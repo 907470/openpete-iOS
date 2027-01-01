@@ -2137,6 +2137,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_builtin.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_pick.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_result.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
@@ -3188,6 +3189,7 @@ endforeach()
 target_sources(nr_filter_twins_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_form.c
     ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_plan.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_builtin.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c

@@ -1476,10 +1476,10 @@ static int parse_one_flag(openpete_options_t* opts, int argc, char** argv,
     } else if (strcmp(a, "--texture-filter") == 0) {
         if (needs_value(a, argc, argv, i, &v) != 0) return OPENPETE_EXIT_SETUP_ERROR;
         if (!openpete_texture_filter_valid(v)) {
-            fprintf(stderr, "openpete: --texture-filter expects nearest|bilinear|mod:ID, got: %s\n", v);
+            fprintf(stderr, "openpete: --texture-filter expects nearest|bilinear|sharp-bilinear|jinc2|xbr|mod:ID, got: %s\n", v);
             return OPENPETE_EXIT_SETUP_ERROR;
         }
-        opts->texture_filter_mod = openpete_texture_filter_mod_of(v) ? v : NULL;
+        opts->texture_filter_mod = openpete_texture_filter_by_table(v) ? v : NULL;
         opts->texture_filter = strcmp(v, "bilinear") == 0 ? OPENPETE_TEXTURE_FILTER_BILINEAR : OPENPETE_TEXTURE_FILTER_NEAREST;
         i++;
     } else if (strcmp(a, "--shadow-quality") == 0) {

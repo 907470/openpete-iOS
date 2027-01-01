@@ -79,6 +79,9 @@ set(OPENPETE_MOD_SDK_SHADERS
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_scene.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_stage.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_tap_form_text.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/openpete_filter_sharp_bilinear.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/openpete_filter_jinc2.glsl
+    ${CMAKE_SOURCE_DIR}/core/rhi/shaders/openpete_filter_xbr.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/moby_shell.glsl
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/terrain.frag
     ${CMAKE_SOURCE_DIR}/core/rhi/shaders/psx_scene.frag

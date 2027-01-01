@@ -7,6 +7,7 @@
 #include "openpete_env_rows.h"
 #include "openpete_mod_api.h"   /* OP_CHAN_* */
 
+#include <stdio.h>
 #include <string.h>
 
 /** @brief Compile-pool task: build a claimed record of filtered modules (openpete_mods_form_build). */
@@ -140,6 +141,22 @@ const openpete_filter_t *nr_filter_planted(const nr_filter_plan *p, int f, const
     return p->of[f];
 }
 
+/** @brief Hand the device a stage of the engine with a filter in it that came with the program.
+ *
+ * @param dev The device.
+ * @param of The filter, one of the engine's own.
+ * @param own Its id.
+ * @param stock The stage's .spv name.
+ * @return 1, or 0 when there is none or memory ran out. */
+static int builtin_put(rhi_device *dev, const openpete_filter_t *of, uint64_t own, const char *stock)
+{
+    char name[96];
+    size_t n = 0;
+    snprintf(name, sizeof name, "flt-%s-%s", of->builtin, stock);
+    const uint32_t *words = rhi_embedded_words(name, &n);
+    return words && rhi_stage_twin_put(dev, rhi_stage_of_spv(stock), own, words, n, ~0u);
+}
+
 int nr_filter_engine_part(rhi_device *dev, const nr_filter_plan *p, const char *mod, const char *dir, int now)
 {
     int done = 1;
@@ -148,6 +165,7 @@ int nr_filter_engine_part(rhi_device *dev, const nr_filter_plan *p, const char *
         const unsigned channels = p->of[f] ? nr_filter_plan_channels(p, f) : 0u;
         for (int i = 0; channels && (row = openpete_mod_filter_stage(i)) != NULL; i++) {
             if (!stage_draws(row, channels)) continue;
+            if (p->of[f]->builtin) { done &= builtin_put(dev, nr_filter_planted(p, f, row->stock), p->tex.own[f], row->stock); continue; }
             struct openpete_mod_form *const form =
                 openpete_mods_twin_form(openpete_mods_stage_twin(row->stock), nr_filter_planted(p, f, row->stock), mod, dir);
             if (!nr_form_built(dev, form, p->table, now)) { done = 0; continue; }

@@ -26,7 +26,8 @@
 #                baked meshes.
 #   --leg=filter the cache leg with --texture-filter bilinear: the filtered
 #                specializations of the terrain stages and the _filt twins of
-#                the scene stages, programs no other leg creates.
+#                the scene stages, programs no other leg creates; then, in the
+#                same run, sharp-bilinear, jinc2 and xbr, each with a picture.
 #   --leg=numbers the cache leg with a mod's texture filters that read numbers
 #                from its settings: the uniform block beside the image at set 0,
 #                at an offset of its own for each of two filters of one text,
@@ -273,7 +274,16 @@ PG_CAPTURE_ENV=(OPENPETE_VK_VALIDATION=1 VK_LAYER_DUPLICATE_MESSAGE_LIMIT=214748
 [[ -z "$LAYER_PATH" ]] || PG_CAPTURE_ENV+=("VK_LAYER_PATH=$LAYER_PATH")
 ((CACHED)) && PG_CAPTURE_ENV+=(OPENPETE_TERRAIN_CACHE_FORCE=1)
 FILTER=() SHOTS="$VBL"
-[[ "$LEG" == filter ]] && FILTER=(--texture-filter bilinear)
+if [[ "$LEG" == filter ]]; then
+    # A headless run composes for its captures alone, so each filter has one. The
+    # switch counts VBLs, the captures the movie's key, which is ahead of them.
+    KEY0=573
+    [[ "$GAME" != spyro-1 ]] || KEY0=0
+    FILTER=(--texture-filter bilinear)
+    SHOTS="$((VBL - 120)),$((VBL - 80)),$((VBL - 40)),$VBL"
+    for v in ${SHOTS//,/ }; do rm -f "${OUT:?}/boot__$v-vk.png"; done
+    PG_CAPTURE_ENV+=("OPENPETE_LIVE_SWITCH=$((VBL - 110 - KEY0)):texture_filter=sharp-bilinear,$((VBL - 70 - KEY0)):texture_filter=jinc2,$((VBL - 30 - KEY0)):texture_filter=xbr")
+fi
 if [[ "$LEG" == numbers ]]; then
     # A float, an int and a bool of each filter; the first filter's change every
     # 20 ticks up to a tick behind the last picture, whatever the level's load takes.
@@ -516,7 +526,12 @@ if [[ "$LEG" == filter ]]; then
     # The filter is specialization constant 31 of the fragment stage.
     filt_terrain=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=terrain[^ ]* fs\.spec=([0-9:,]*,)?31:[1-9]')
     filt_scene=$(grep -aE '^\[rhi/vk\] pipe-create #' "$LOG" | grep -cE ' fs=psx_scene[^ ]* fs\.spec=([0-9:,]*,)?31:[1-9]')
-    head+=" filt_terrain=$filt_terrain filt_scene=$filt_scene"
+    # The engine's own filters that were drawn, by the change to each.
+    builtin=0
+    drawn="$(grep -aoE 'native: texture-filter -> mod filter [0-9a-f]{8}' "$LOG" | sed 's/.* //' | paste -sd' ')"
+    wanted="$(sed -nE 's/.*\.key = "([0-9a-f]{8}).*/\1/p' core/mods/mod_filter_builtin.c | paste -sd' ')"
+    [[ "$drawn" != "$wanted" ]] || for v in ${SHOTS//,/ }; do [[ "$v" == "${SHOTS%%,*}" || ! -s "$OUT/boot__$v-vk.png" ]] || builtin=$((builtin + 1)); done
+    head+=" filt_terrain=$filt_terrain filt_scene=$filt_scene builtin=$builtin"
 fi
 # How many filters read numbers, and how many sets of them the picture had.
 own=0 sets=0
@@ -575,6 +590,10 @@ elif ((!LIVE)) && [[ ! -f "$SHOT" ]]; then
 fi
 if ((CACHED)) && ! ((${bakes:-0})); then
     echo "$head verdict=VACUOUS: the terrain cache baked nothing, so no cache pipeline drew; see $LOG"
+    exit 3
+fi
+if [[ "$LEG" == filter ]] && ((builtin != 3)); then
+    echo "$head verdict=VACUOUS: wanted are the three filters of mod_filter_builtin.c in turn (${wanted:-none}), with a picture each; drawn: ${drawn:-none}; see $LOG"
     exit 3
 fi
 if [[ "$LEG" == filter ]] && ! ((filt_terrain && filt_scene)); then

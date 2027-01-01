@@ -23,6 +23,7 @@
 
 /* The setters' wanted filter, an RHI_TEX_FILTER_* value. */
 static _Atomic(int) s_texfilter_want = 0;
+static _Atomic(unsigned) s_named_over;   /* the count of choices at a start whose filter OPENPETE_TEXFILTER named, 0 for another start; thread-roles: written at start */
 
 /* The plans made of it or of a mod's table: the one queued by the latch, the
  * one asked for, whose pipelines may still compile, and the one drawn, whose
@@ -140,21 +141,22 @@ _Static_assert((int)OPENPETE_TEXTURE_FILTER_NUMBERS == (int)RHI_FILTER_NUMBERS, 
 
 /** @brief Return the one filter a run starts with where no table names more.
  * @param opts The parsed options.
+ * @param named Receives whether the harness variable named it, which a typed flag outranks; may be NULL.
  * @return An RHI_TEX_FILTER_* value. */
-static int tex_filter_boot(const openpete_options_t *opts)
+static int tex_filter_boot(const openpete_options_t *opts, bool *named)
 {
-    if (!openpete_config_knob_pinned("texture_filter")) {
-        const int named = tex_filter_from_env();
-        if (named >= 0) return named;
-    }
-    return tex_filter_of(opts->texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR);
+    const int f = openpete_config_knob_pinned("texture_filter") ? -1 : tex_filter_from_env();
+    if (named) *named = f >= 0;
+    return f >= 0 ? f : tex_filter_of(opts->texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR);
 }
 
-rhi_tex_forms nr_filter_of_options(const openpete_options_t *opts) { return plan_now(tex_filter_boot(opts), 0).tex; }
+rhi_tex_forms nr_filter_of_options(const openpete_options_t *opts) { return plan_now(tex_filter_boot(opts, NULL), 0).tex; }
 
 void nr_filter_boot(const openpete_options_t *opts)
 {
-    const int filter = tex_filter_boot(opts);
+    bool named;
+    const int filter = tex_filter_boot(opts, &named);
+    atomic_store(&s_named_over, named ? openpete_texture_filter_choices() : 0u);
     op_live_set(&s_texfilter_want, filter);
     const nr_filter_plan p = plan_now(filter, 0);
     for (int i = 0; i < PLANS; i++) plan_put(i, &p);
@@ -173,7 +175,13 @@ static OPENPETE_THREAD_LOCAL openpete_texture_filter_table_t t_table;
 
 const openpete_texture_filter_table_t *nr_filter_table(void) { return &t_table; }
 
+/** @brief Return whether the filter that the harness variable named at start still stands over the choice, which has not been made anew since. */
+static bool named_over(void) { return atomic_load(&s_named_over) == openpete_texture_filter_choices(); }
+
 /** @brief Return the plan to draw at this present: the harness table's, else that of the table in force where a mod is the choice, else the wanted filter's.
+ *
+ * A filter that the harness variable named at start is drawn over the choice of
+ * the file until another choice is made.
  *
  * A mod's plan is announced at each present, so that the model decodes build
  * their faces' bounds while its modules are still being made.
@@ -183,7 +191,7 @@ static nr_filter_plan plan_wanted(unsigned still)
 {
     if (!table_text()) {
         if (openpete_texture_filter_serial() != t_table.serial) openpete_texture_filter_table(&t_table);
-        if (t_table.by_mod) {
+        if (t_table.by_mod && !named_over()) {
             const nr_filter_plan p = nr_filter_plan_of_mod(&t_table);
             rhi_announce_tex_forms(p.tex);
             return p;
@@ -313,7 +321,7 @@ void openpete_native_set_texture_filter(int bilinear) {
 }
 
 void openpete_native_texture_filter_table(const openpete_texture_filter_table_t *t) {
-    if (t->by_mod && !table_text()) rhi_announce_tex_forms(nr_filter_plan_of_mod(t).tex);
+    if (t->by_mod && !table_text() && !named_over()) rhi_announce_tex_forms(nr_filter_plan_of_mod(t).tex);
 }
 
 int openpete_native_get_texture_filter(void) {

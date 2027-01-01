@@ -256,8 +256,8 @@ bytes, so a block of `vec4` members matches a C array of floats.
 ### texture filter
 
 How a textured face takes its colour between texels: from the one texel a
-pixel lies in, or blended from the four around it. The player sets it with
-`--texture-filter`: `nearest`, `bilinear`, or a mod that brings
+pixel lies in, or blended from several around it. The player sets it with
+`--texture-filter`: `nearest`, `bilinear`, `sharp-bilinear`, `jinc2`, `xbr`, or a mod that brings
 [filters of its own](texture-filters.md) (`mod:<id>`).
 
 ### tick

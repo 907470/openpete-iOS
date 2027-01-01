@@ -79,9 +79,15 @@ static int reads_same(const char* a, const char* b) {
     return !*a && !*b;
 }
 
+int openpete_mod_filter_reads_builtin(const char* label) {
+    for (int b = 0; b < OPENPETE_TEXTURE_FILTER_BUILTINS; b++)
+        if (reads_same(label, openpete_texture_filter_builtins()[b].label)) return 1;
+    return 0;
+}
+
 /** @brief Return whether an offer's label reads as a built-in's or as another offer's. */
 static int label_clashes(const openpete_texture_filter_offer_t* offers, int n, int i) {
-    if (reads_same(offers[i].label, "NEAREST") || reads_same(offers[i].label, "BILINEAR")) return 1;
+    if (openpete_mod_filter_reads_builtin(offers[i].label)) return 1;
     for (int j = 0; j < n; j++)
         if (j != i && reads_same(offers[i].label, offers[j].label)) return 1;
     return 0;

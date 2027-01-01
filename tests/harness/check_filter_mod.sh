@@ -30,10 +30,20 @@
 # Engagement: moved, and each stage's leg, differ from own. A stage without such
 # a pixel was not looked at, and the row is VACUOUS.
 #
+# --builtin looks at the engine's own sharp-bilinear, jinc2 and xbr in the same
+# rows, and at nothing else: each against its file in core/rhi/shaders as a mod's
+# filter. The one draws with the modules that were compiled with openpete, the
+# other with those its own glslang makes. Pass: equal to the byte; and where no
+# material stands in the row, no mod is on in the built-in's leg and no text was
+# compiled. Engagement: the three pictures differ from one another; each log
+# names the filter's key as the one drawn, a run that ended at its limit, the
+# ground baked where the row forces the retained ground, and the materials'
+# pipelines with the filter and the combined module where the row has them.
+#
 # The mods' folder is one for the whole check, so that the modules are compiled
 # once.
 #
-# Usage: tests/harness/check_filter_mod.sh [--game SLUG] [--row NAME]... [--out DIR] [--list]
+# Usage: tests/harness/check_filter_mod.sh [--game SLUG] [--row NAME]... [--builtin] [--out DIR] [--list]
 # Exit: 0 pass, 1 failures, 3 vacuous, 64 skip (no binary, disc or PIL).
 set -uo pipefail
 
@@ -41,13 +51,14 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-OUT="" LIST=0 ONLY=() ARGS=()
-pg_only "--game: --game= --out: --row: --list" "$@" || exit 2
+OUT="" LIST=0 BUILTIN=0 ONLY=() ARGS=()
+pg_only "--game: --game= --out: --row: --list --builtin" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --row) ONLY+=("$2"); shift 2 ;;
         --list) LIST=1; shift ;;
+        --builtin) BUILTIN=1; shift ;;
         *) ARGS+=("$1"); shift ;;
     esac
 done
@@ -168,7 +179,7 @@ leg() {
     local row="$1" tag="$2" filter="$3" mods="$4" vbl="$5" env="$6" args="$7"
     local -a argv=()
     eval "argv=($args)"
-    { echo filter-example; echo filter-moved; echo filter-both; echo filter-number; echo filter-literal; [ -z "$mods" ] || tr ' ' '\n' <<< "$mods"; } > "$MODS/enabled.txt"
+    { [ "$BUILTIN" = 1 ] || printf '%s\n' filter-example filter-moved filter-both filter-number filter-literal; [ -z "$mods" ] || tr ' ' '\n' <<< "$mods"; } > "$MODS/enabled.txt"
     # shellcheck disable=SC2206  # words of a table of this file
     local -a PG_CAPTURE_ENV=($env)
     local PG_CAPTURE_TIMEOUT=1800 mib="$MIB" rc=0
@@ -189,6 +200,58 @@ leg() {
     fi
 }
 
+# builtin_mod <filter> <footprint> <picks> <sees> [hold]: the mod own-<filter> of the engine's file of that filter, whose names lose the engine's prefix, which a mod's may not have.
+builtin_mod() {
+    local at="$MODS/own-$1"
+    mkdir -p "$at/shaders"
+    sed 's/\bop_flt_//g; s/\bOP_FLT_//g' "core/rhi/shaders/openpete_filter_${1//-/_}.glsl" > "$at/shaders/own.glsl"
+    { printf '[mod]\nid = "own-%s"\nname = "own-%s"\nversion = "1"\ngame = ["%s"]\napi = 14\nstate = "none"\nrunahead = "pure"\nsim_mutative = false\n' "$1" "$1" "$GAME"
+      printf '\n[[filter]]\nname = "own"\nshader = "shaders/own.glsl"\nfootprint = "%s"\npicks = %s\nsees = "%s"\n%s' "$2" "$3" "$4" "${5:+hold = $5
+}"
+      printf '\n[texture_filter]\nlabel = "own"\n\n[texture_filter.channels]\nany = "own"\n'; } > "$at/mod.toml"
+}
+
+# builtin_key <filter>: the first 8 digits of its key, by which a log names it.
+builtin_key() { sed -nE "/\.builtin = \"$1\"/,/\.key/s/.*\.key = \"([0-9a-f]{8}).*/\1/p" core/mods/mod_filter_builtin.c | head -1; }
+
+# engaged <name> <tag> <key or ""> <mods> <env>: whether the log of a leg shows the work its row is there for.
+engaged() {
+    local log="$WORK/$1.$2.log" why="" last
+    last="$(grep -oE 'texture-filter -> (\w+:)?mod filter [0-9a-f]{8}' "$log" | tail -1)"
+    [ -n "$last" ] && [[ -z "$3" || "$last" == *" $3" ]] || why="drawn last: ${last:-nothing}, not ${3:-the filter of a mod}"
+    grep -q '^openpete-exit: reason=frame-limit ' "$log" || why="the run did not end at its limit"
+    [[ "$5" != *CACHE_FORCE=1* ]] || grep -qE '^tercache: bakes=[1-9]' "$log" || why="the retained ground baked nothing"
+    if [ -n "$4" ]; then
+        grep -qE 'filtered materials at the end: [1-9][0-9]* form\(s\) of their pipelines draw the filter, 0 do not' "$log" || why="a material was drawn without the filter, or none was"
+        [[ "$4" != *mat-chain-b* ]] || grep -qE 'material composition: combined module [0-9]+ installed' "$log" || why="no combined material was made"
+    fi
+    [ -z "$why" ] || { echo "[filter-mod]   $1: $2: not engaged: $why (log $log)"; vacuous=1; }
+}
+
+# builtin_row <name> <VBL> <mods> <env> <args>: one row of --builtin.
+builtin_row() {
+    local name="$1" vbl="$2" mods="$3" env="$4" args="$5" f n say="" log
+    for f in sharp-bilinear jinc2 xbr; do
+        leg "$name" "$f" "$f" "$mods" "$vbl" "$env" "$args" && leg "$name" "own-$f" "mod:own-$f" "$mods own-$f" "$vbl" "$env" "$args" || return 1
+        log="$WORK/$name.$f.log"
+        engaged "$name" "$f" "$(builtin_key "$f")" "$mods" "$env"
+        engaged "$name" "own-$f" "" "$mods" "$env"
+        grep -qE "texture filter table [0-9]+: $f on every surface\$" "$log" ||
+            { echo "[filter-mod]   FAIL $name: $f was never drawn (log $log)"; fail=1; }
+        if [ -z "$mods" ] && grep -q 'shader .* compiled (' "$log"; then echo "[filter-mod]   FAIL $name: $f compiled a text in the game (log $log)"; fail=1; fi
+        n="$(px "$name" "$f" "own-$f")"
+        say+=", $f $n"
+        [ "$n" = 0 ] || { echo "[filter-mod]   FAIL $name: $f: $n px from its text as a mod's filter"; fail=1; }
+    done
+    for f in "sharp-bilinear jinc2" "sharp-bilinear xbr" "jinc2 xbr"; do
+        # shellcheck disable=SC2086  # two words
+        n="$(px "$name" $f)"
+        say+=", ${f/ //} $n"
+        [ "$n" -gt 0 ] || { say+=" (one picture)"; vacuous=1; }
+    done
+    echo "[filter-mod]        $name: px$say"
+}
+
 # px <row> <a> <b>: the pixels that differ.
 px() {
     python3 - "$WORK/$1.$2-vk.png" "$WORK/$1.$3-vk.png" <<'PY'
@@ -199,6 +262,23 @@ a, b = (np.asarray(Image.open(p).convert("RGB")).astype(int) for p in sys.argv[1
 print(int((np.abs(a - b).max(axis=2) > 0).sum()) if a.shape == b.shape else -1)
 PY
 }
+
+if [ "$BUILTIN" = 1 ]; then
+    builtin_mod sharp-bilinear 2x2 4 nothing
+    builtin_mod jinc2 4x4 16 texels 0.8
+    builtin_mod xbr 5x5 3 texels
+    for r in "${ROWS[@]}"; do
+        IFS='|' read -r name vbl stages mods env args <<< "$r"
+        if [ ${#ONLY[@]} -gt 0 ] && [[ " ${ONLY[*]} " != *" $name "* ]]; then continue; fi
+        rows=$((rows + 1))
+        builtin_row "$name" "$vbl" "$mods" "$env" "$args" || fail=1
+    done
+    [ "$rows" -gt 0 ] || { echo "[filter-mod] $GAME, built-in: VACUOUS: no row was run"; exit 3; }
+    [ "$fail" = 0 ] || { echo "[filter-mod] $GAME, built-in: FAIL"; exit 1; }
+    [ "$vacuous" = 0 ] || { echo "[filter-mod] $GAME, built-in: VACUOUS: two of the filters drew one picture, or a leg was not engaged"; exit 3; }
+    echo "[filter-mod] $GAME, built-in: PASS, $rows row(s)"
+    exit 0
+fi
 
 for r in "${ROWS[@]}"; do
     IFS='|' read -r name vbl stages mods env args <<< "$r"

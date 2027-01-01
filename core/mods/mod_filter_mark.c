@@ -20,6 +20,7 @@
  * not keep its filters new. */
 
 #include "mod_filter_mark.h"
+#include "mod_filter_builtin.h"
 
 #include "openpete_atomic_file.h"
 #include "openpete_log.h"
@@ -321,7 +322,7 @@ int openpete_texture_filter_try(int go) {
     char choice[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
     if (!openpete_texture_filter_held()) return 0;
     openpete_texture_filter_chosen(choice, sizeof choice);
-    const char* id = go ? openpete_texture_filter_mod_of(choice) : NULL;
+    const char* id = go ? openpete_mod_filter_choice_id(choice) : NULL;
     if (!id) return 1;
     mark_lock();
     (void)put(&s_tried, id);

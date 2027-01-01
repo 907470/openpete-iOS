@@ -35,7 +35,7 @@ void rhi_pcf_build_tag(const char *build, char out[9])
     for (unsigned i = 0; i < g_rhi_embedded_shader_count; i++) {
         const rhi_embedded_shader *e = &g_rhi_embedded_shaders[i];
         h = pcf_fnv32(h, e->name, strlen(e->name) + 1);
-        h = pcf_fnv32(h, e->data, e->size);
+        h = pcf_fnv32(h, &e->digest, sizeof e->digest);
     }
     snprintf(out, 9, "%08x", (unsigned)h);
 }

@@ -56,7 +56,7 @@ static void choice_put(const char* choice) {
 int openpete_texture_filter_choose(const char* choice) {
     if (!openpete_texture_filter_valid(choice)) return -1;
     choice_put(choice);
-    if (!openpete_texture_filter_mod_of(choice)) openpete_native_set_texture_filter(strcmp(choice, "bilinear") == 0);
+    if (!openpete_texture_filter_by_table(choice)) openpete_native_set_texture_filter(strcmp(choice, "bilinear") == 0);
     return 0;
 }
 
@@ -67,17 +67,15 @@ void openpete_texture_filter_chosen(char* out, size_t cap) {
 }
 
 void openpete_texture_filter_boot(const openpete_options_t* opts) {
-    const char* mod = opts ? opts->texture_filter_mod : NULL;
+    const char* table = opts ? opts->texture_filter_mod : NULL;
     const int bilinear = opts && opts->texture_filter == OPENPETE_TEXTURE_FILTER_BILINEAR;
-    choice_put(mod ? mod : bilinear ? "bilinear" : "nearest");
+    choice_put(table ? table : bilinear ? "bilinear" : "nearest");
 }
 
 /* ------------------------------------------------------------------ */
 /* what the menus are offered                                          */
 
-/* The values every game has. */
-static const openpete_texture_filter_offer_t k_builtin[] = { { "nearest", "NEAREST" }, { "bilinear", "BILINEAR" } };
-#define BUILTINS (int)(sizeof k_builtin / sizeof *k_builtin)
+#define BUILTINS OPENPETE_TEXTURE_FILTER_BUILTINS
 
 void openpete_texture_filter_offers_put(const openpete_texture_filter_offers_t* offers) {
     openpete_texture_filter_offer_t* mods =
@@ -99,7 +97,7 @@ void openpete_texture_filter_offers_put(const openpete_texture_filter_offers_t* 
 /** @brief Return the label of the choice in force: a built-in's, the last sync's, or the choice itself when no sync has looked at it. */
 static const char* now_label(void) OP_REQUIRES_CAP(s_choice_lock) {
     for (int i = 0; i < BUILTINS; i++)
-        if (strcmp(s_choice, k_builtin[i].choice) == 0) return k_builtin[i].label;
+        if (strcmp(s_choice, openpete_texture_filter_builtins()[i].choice) == 0) return openpete_texture_filter_builtins()[i].label;
     if (strcmp(s_choice, s_now.choice) == 0) return s_now.label;
     for (int i = 0; i < s_mods_n; i++)
         if (strcmp(s_choice, s_mods[i].choice) == 0) return s_mods[i].label;
@@ -109,7 +107,7 @@ static const char* now_label(void) OP_REQUIRES_CAP(s_choice_lock) {
 int openpete_texture_filter_offer(int i, openpete_texture_filter_offer_t* out) {
     if (i < 0) return 0;
     if (i < BUILTINS) {
-        *out = k_builtin[i];
+        *out = openpete_texture_filter_builtins()[i];
         return 1;
     }
     int there = 1;
@@ -128,7 +126,7 @@ int openpete_texture_filter_offer(int i, openpete_texture_filter_offer_t* out) {
     return there;
 }
 
-/** @brief Return whether the choice in force is a mod's that is drawn and not in the picture as a whole yet. */
+/** @brief Return whether the choice in force has a table that is drawn and not in the picture as a whole yet. */
 static int under_way(void) OP_REQUIRES_CAP(s_choice_lock) {
     return s_drawn && strcmp(s_choice, s_now.choice) == 0 && openpete_native_texture_filter_whole() != s_drawn;
 }
