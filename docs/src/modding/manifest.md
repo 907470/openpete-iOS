@@ -234,13 +234,13 @@ and a call of the step for anything else is refused and fails it.
 **`files`.** The list replaces the default: with `files = ["data/*.png"]` an
 edit to a source no longer makes the files again. The log warns when a compiled
 source matches no pattern. `*` and `?` stand for part of one name, `**` for any
-number of folders. `files = ["**"]` takes in `config.toml` and `mod.toml`, so
-that a change of any setting makes the files again.
+number of folders. `files = ["**"]` takes in `mod.toml`.
 
-No pattern matches a name that starts with a dot or ends in `~`, which editors
-use for files of their own (a name that ends in `.c` is matched all the same),
-or a file more than 16 folders deep. `file_read` refuses such a path, and a
-pattern that spells one fails the step.
+No pattern matches the mod's `config.toml`: name the settings that the step
+reads in `config`. Nor does one match a name that starts with a dot or ends in
+`~`, which editors use for files of their own (a name that ends in `.c` is
+matched all the same), or a file more than 16 folders deep. `file_read` refuses
+such a path, and a pattern that spells one fails the step.
 
 **`discs`.** Each name is the running game or stands in `requires_games` or
 `optional_games`. The list replaces the default, so a step that also reads the

@@ -34,6 +34,10 @@ modtest.toml schema (CI-side, next to mod.toml):
     [test.spyro-2]             # optional, per game slug: assertions
     expect_log = ["..."]       #   added when --game names that game
 
+Strings stand in "double" or 'single' quotes. Every mode also fails a run
+that did not load the mod; "skip" one that ended before its limit. A mod
+whose manifest does not name the game under `game` is skipped.
+
 The fixture is composed automatically: the mod + its hard-dependency
 closure (deps resolved as sibling directories), enabled in
 dependency-first order.
@@ -86,27 +90,46 @@ sys.path.insert(0, str(REPO / "scripts" / "lib"))
 from hostenv import mem_claim, sandbox, sandbox_own_cache, sandbox_run_root  # noqa: E402
 import build_lock  # noqa: E402
 
-ARR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+ARR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"|'"'([^']*)'")
+
+
+def strings(val: str):
+    """Return the strings of a TOML array, in either kind of quotes."""
+    return [m[1] if m[1] is not None else m[2] for m in ARR_RE.finditer(val)]
+
+
+def asserted(val: str):
+    """Return the strings of an array the verdict rests on, and end the program when it holds anything else."""
+    if ARR_RE.sub("", val).strip("[], \t"):
+        sys.exit(f"modtest: cannot read the list {val}")
+    return strings(val)
+
+
+def scalar(val: str) -> str:
+    """Return a string value without its quotes, of either kind."""
+    return val[1:-1] if len(val) > 1 and val[0] == val[-1] and val[0] in "\"'" else val
 
 
 def strip_comment(line: str) -> str:
     """Cut a trailing # comment, respecting quoted strings ('#' inside
     quotes is content - e.g. expect_log = ["call #1"])."""
     out = []
-    in_str = False
+    quote = ""
     escape = False
     for ch in line:
         if escape:
             out.append(ch)
             escape = False
             continue
-        if ch == "\\" and in_str:
+        if ch == "\\" and quote == '"':
             out.append(ch)
             escape = True
             continue
-        if ch == '"':
-            in_str = not in_str
-        elif ch == "#" and not in_str:
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#":
             break
         out.append(ch)
     return "".join(out).strip()
@@ -119,7 +142,7 @@ def parse_manifest(mod_dir: Path):
     if mt.exists():
         text += "\n" + mt.read_text(encoding="utf-8")
     section = None
-    m = {"id": mod_dir.name, "deps": [], "test": None, "test_game": {},
+    m = {"id": mod_dir.name, "deps": [], "game": [], "test": None, "test_game": {},
          "prepare": None}
     lines = []
     for line in text.splitlines():
@@ -149,26 +172,28 @@ def parse_manifest(mod_dir: Path):
         key, val = [x.strip() for x in line.split("=", 1)]
         if section == "mod":
             if key == "id":
-                m["id"] = val.strip('"')
+                m["id"] = scalar(val)
+            elif key == "game":
+                m["game"] = strings(val)
             elif key == "deps":
-                m["deps"] = ARR_RE.findall(val)
+                m["deps"] = strings(val)
         elif section == "prepare" and key in m["prepare"]:
-            m["prepare"][key] = ARR_RE.findall(val)
+            m["prepare"][key] = strings(val)
         elif section == "test" and m["test"] is not None:
             if key == "frames":
                 m["test"]["frames"] = int(val)
             elif key == "expect_oracle":
-                m["test"]["expect_oracle"] = val.strip('"')
+                m["test"]["expect_oracle"] = scalar(val)
             elif key == "expect_log":
-                m["test"]["expect_log"] = ARR_RE.findall(val)
+                m["test"]["expect_log"] = asserted(val)
             elif key == "input":
-                m["test"]["input"] = val.strip('"')
+                m["test"]["input"] = scalar(val)
             elif key == "args":
-                m["test"]["args"] = val.strip('"')
+                m["test"]["args"] = scalar(val)
             elif key == "requires":
-                m["test"]["requires"] = ARR_RE.findall(val)
+                m["test"]["requires"] = asserted(val)
         elif section and section.startswith("test.") and key == "expect_log":
-            m["test_game"][section[5:]]["expect_log"] = ARR_RE.findall(val)
+            m["test_game"][section[5:]]["expect_log"] = asserted(val)
     return m
 
 
@@ -185,7 +210,7 @@ def mod_games(mod_dir: Path):
     for line in text.splitlines():
         key = line.split("=", 1)[0].strip()
         if key in ("requires_games", "optional_games") and "=" in line:
-            games += [g for g in ARR_RE.findall(line.split("=", 1)[1]) if g not in games]
+            games += [g for g in strings(line.split("=", 1)[1]) if g not in games]
     return games
 
 
@@ -296,14 +321,34 @@ def oracle_mismatch(mode: str, code: int, result: Path) -> str:
 
     "pass" is the gate's exit 4 alone. "fail" is a divergence from the golden:
     exit 2 with a hard failure of the verifier's that names a record, not a
-    run that died, could not be judged or never engaged."""
+    run that died, could not be judged or never engaged, and not one that
+    left a check it owes undone."""
     if mode == "pass":
         return "" if code == 4 else f"oracle exit {code}, expected 4 (no difference in a short run)"
     try:
-        found = {f["kind"] for f in json.loads(result.read_text())["findings"]}
+        findings = json.loads(result.read_text())["findings"]
+        found = {f["kind"] for f in findings}
+        undone = [f["text"] for f in findings if f["check"] == "count"]
     except (OSError, ValueError, KeyError) as e:
         return f"oracle exit {code} and no verdict to read ({e})"
+    if undone:
+        return f"oracle exit {code}: {undone[0]}"
     return "" if code == 2 and "divergence" in found else f"oracle exit {code} without the divergence expected"
+
+
+def plain_fault(code: int, out: str, args: str) -> str:
+    """Why a plain run is no run to its end, or '' when it is.
+
+    It ends at its frame limit, at the end of its movie, or for a limit whose
+    flag (--max-runtime-seconds) stands in the test's own args."""
+    if code != 0:
+        return f"run exited {code}"
+    ends = re.findall(r"openpete-exit: reason=(\S+)", out)
+    if not ends:
+        return "run printed no openpete-exit line"
+    if ends[-1] in ("frame-limit", "bk2-end") or f"--{ends[-1]}" in args:
+        return ""
+    return f"run ended early: {ends[-1]}"
 
 
 def run_one(mod_dir: Path, game, verbose: bool, emit,
@@ -321,6 +366,10 @@ def run_one(mod_dir: Path, game, verbose: bool, emit,
     mid = man["id"]
     if test is None:
         reason = "no [test] block"
+        emit(f"[modtest] {mid}: SKIP - {reason}")
+        return "skip", reason
+    if man["game"] and slug not in man["game"]:
+        reason = f"not a mod for {slug}"
         emit(f"[modtest] {mid}: SKIP - {reason}")
         return "skip", reason
     expect_log = test["expect_log"] + \
@@ -341,6 +390,9 @@ def run_one(mod_dir: Path, game, verbose: bool, emit,
 
         frames = str(test["frames"])
         mode = test["expect_oracle"]
+        if mode not in ("pass", "fail", "skip"):
+            emit(f"[modtest] {mid}: FAIL - expect_oracle = {mode!r} is none of pass, fail and skip")
+            return "fail", ""
         # A sandbox root per mod run; the oracle harness keeps an inherited
         # root under the sandbox parent.
         sbroot = sandbox_run_root()
@@ -379,20 +431,17 @@ def run_one(mod_dir: Path, game, verbose: bool, emit,
             return "skip", reason
 
         ok = True
-        # Engagement floor for a plain run: a [test] block with no
-        # expect_log would otherwise report PASS for a run that crashed on
-        # startup. A clean run exits 0 and prints its own exit line. The
-        # oracle modes are excluded because their exit code IS the verdict
-        # (2 = divergence, which "fail" mode requires); the verdict-string
-        # checks below carry the engagement proof there.
-        if mode not in ("pass", "fail"):
-            if r.returncode != 0:
-                emit(f"[modtest] {mid}: FAIL - run exited {r.returncode}")
-                ok = False
-            elif "openpete-exit: reason=" not in out:
-                emit(f"[modtest] {mid}: FAIL - "
-                     "run printed no openpete-exit line")
-                ok = False
+        # Engagement floor: a [test] block with no expect_log would otherwise
+        # report PASS for a run that crashed on startup, ended early or left
+        # the mod out. The oracle modes' exit code IS the verdict on the run
+        # (2 = divergence, which "fail" mode requires).
+        fault = "" if mode in ("pass", "fail") else plain_fault(r.returncode, out, test["args"] or "")
+        if fault:
+            emit(f"[modtest] {mid}: FAIL - {fault}")
+            ok = False
+        if not re.search(rf"\bloaded {re.escape(mid)} v", out):
+            emit(f"[modtest] {mid}: FAIL - the game did not load the mod")
+            ok = False
         if mode in ("pass", "fail"):
             wrong = oracle_mismatch(mode, r.returncode, result)
             if wrong:
@@ -538,6 +587,8 @@ def boot_prepare(mod_dir: Path, mid: str, game, root: str, rebuild: bool) -> Pre
         p.why = f"the game did not load the mod: {p.last}" if p.last else \
             "the game did not load the mod; -v prints its log"
         p.warnings = compile_errors(mod_dir, game[0]) if "compile.log" in p.last else []
+    if not p.why and not p.dir.is_dir():
+        p.why = f"its directory is not there: {p.dir}"
     if not p.why:
         p.files = hash_files(p.dir)
     return p

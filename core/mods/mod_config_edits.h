@@ -13,7 +13,7 @@ typedef struct openpete_mod_edits {
     int                       n;
 } openpete_mod_edits_t;
 
-/** @brief Report whether two edits write the same text for the same key.
+/** @brief Report whether two edits write the same value for the same key.
  * @param a An edit.
  * @param b Another.
  * @return 1 when they do. */

@@ -756,7 +756,9 @@ int         openpete_mods_count(void);
 const char* openpete_mods_id(int i);
 /** @brief Report whether the loaded mod with an id is currently enabled.
  *
- * Reads the live-toggle flag by a linear scan of the mod table by id.
+ * Reads the live-toggle flag by a linear scan of the mod table by id. A mod
+ * whose last reload failed after its registrations were gone counts as
+ * disabled until a reload succeeds, so nothing serves its files.
  * @param id Mod id, non-NULL.
  * @return 1 when enabled, 0 when disabled or when no loaded mod has the id. */
 int         openpete_mods_is_enabled(const char* id);

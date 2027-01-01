@@ -169,6 +169,19 @@ static void check_results(void) {
     put(s_config, "n = 1\n");
 }
 
+/** @brief A float setting is another one exactly when config.toml would hold another value. */
+static void check_floats(void) {
+    static const struct { double a, b; int same; } k[] = {
+        { 1000000.0, 1000001.0, 0 }, { 0.1234567, 0.1234568, 0 }, { 0.1, (double)0.1f, 1 }, { 2.0, 2.0, 1 },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        const openpete_mods_cfg_edit_t a = { .key = "f", .type = 'd', .fval = k[i].a }, b = { .key = "f", .type = 'd', .fval = k[i].b };
+        char what[96];
+        snprintf(what, sizeof what, "%.9g and %.9g are %s", k[i].a, k[i].b, k[i].same ? "one value" : "two values");
+        check(openpete_mod_edit_same(&a, &b) == k[i].same, what);
+    }
+}
+
 /** @brief Cancel in the lookup, behind another step and in a step; then a step that does not stop. */
 static void check_cancel(void) {
     openpete_prep_found_t f;
@@ -236,6 +249,7 @@ int main(int argc, char** argv) {
     put(s_object, "object");
     put(s_config, "n = 1\n");
     check_results();
+    check_floats();
     check_cancel();
     printf("mod_prepare_task_test: %s\n", s_fail ? "FAILED" : "OK");
     fflush(NULL);

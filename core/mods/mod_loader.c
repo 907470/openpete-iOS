@@ -457,6 +457,7 @@ struct openpete_mod {
     char      staged_key[65];       /* the build key of its sources */
     char      src_stamp[65];        /* names, sizes and times of src/ when its object was chosen or compiled, "" to look again */
     char      poll_tried[65];       /* the inputs the hot-reload poll asked for last */
+    char      poll_toml[65];        /* mod.toml as that poll saw it last, "" before its first look */
     char      held[OPENPETE_PREP_WHY_MAX]; /* why the mod is loaded but may not
                           * enter: its files, or those of a mod it needs,
                           * are missing; "" for none */
@@ -506,6 +507,9 @@ struct openpete_mod {
     _Atomic int enabled;
     int   boot_on;       /* in the boot enabled set (vs a deferred-entry
                           * load-all row, which starts disabled) */
+    _Atomic int inert;   /* the last reload took the registrations away and
+                          * did not enter: nothing of the mod serves, and
+                          * switching it on reloads it */
     int   entered;       /* openpete_mod_entry has run; load-all rows
                           * defer it to their first enable so a
                           * boot-disabled mod runs zero code */
@@ -2233,6 +2237,7 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
     mod->staged[0] = 0;
     mod->obj_kind = obj_kind;
     mod->build_again = 0;
+    mod->inert = 0;   /* the entry may use the mod's files */
     s_toggle_epoch++;
     /* Drop every manifest row in place, keeping the storage: the rows
      * are re-parsed below, and appending to them would duplicate every
@@ -2244,6 +2249,8 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
     if (parse_manifest(dir_copy, mod, ident) != 0) {
         OPL_ERROR_F("mods", "%s: reload manifest parse failed - mod is "
                     "now INERT until the next successful reload", mod->id);
+        mod->inert = 1;
+        s_toggle_epoch++;
         return;
     }
     mod_register_key_defaults(mod, mod->enabled);   /* bindings re-parsed */
@@ -2255,11 +2262,13 @@ static void mod_reload_swap(struct openpete_mod* mod, mod_entry_fn entry, void* 
     mod->prep_next.state = MOD_PREP_NONE;   /* the next reload needs a change of its own */
     if (prepared || mod->prep_declared) mod_select_assets(mod);
     const int rc = prep_entry_check(mod) != 0 ? -1 : mod_call_entry(mod, entry, OPENPETE_MODS_CTX_RELOAD_ENTRY);
+    if (rc != 0) mod->inert = 1;
     if (mod->prep_declared) openpete_mods_shader_prepare_forget(mod->dir);   /* compiled before the swap, and not registered */
     /* Also when the entry failed: the roots, the result and the savestate tag
      * name the same files at every moment, and the next reload starts there. */
     mod_replace_assets(mod, &was);
     if (rc != 0) {
+        s_toggle_epoch++;   /* drops what the entry had looked up of its files */
         OPL_ERROR_F("mods", "%s: reload entry failed - mod is now INERT",
                     mod->id);
         return;
@@ -2590,7 +2599,7 @@ const char* openpete_mods_id(int i) {
 }
 int openpete_mods_is_enabled(const char* id) {
     for (int i = 0; i < mod_count(); i++)
-        if (strcmp(mod_at(i)->id, id) == 0) return mod_at(i)->enabled;
+        if (strcmp(mod_at(i)->id, id) == 0) return mod_at(i)->enabled && !mod_at(i)->inert;
     return 0;
 }
 
@@ -3601,6 +3610,7 @@ static int toggle_serve(toggle_req_t* cur, size_t* kept, CPUState* cpu, unsigned
         OPL_ERROR_F("mods", "live toggle: no loaded mod \"%s\"", id);
         return 0;
     }
+    if (on && mod->inert) mod->cfg_reload_pending = 1;
     if (mod->enabled == on) { /* no-op: don't bump the epoch */
         if (!on) *kept = toggle_cancel_pending(*kept, id, "cancelled by a disable");
         return 0;
@@ -9432,6 +9442,10 @@ static void change_poll_inputs(struct openpete_mod* mod, const char* seen, int q
     snprintf(mod->poll_tried, sizeof mod->poll_tried, "%s", now);
     if (c->restless ? moved || c->active : !moved) return;
     c->restless = 0;
+    /* A manifest holds more than the key does, such as a texture filter's channels. */
+    openpete_sha256_hex(manifest, now);
+    if (mod->poll_toml[0] && strcmp(now, mod->poll_toml) != 0) quiet = 0;
+    snprintf(mod->poll_toml, sizeof mod->poll_toml, "%s", now);
     if (quiet && !c->active && change_stands(mod)) return;
     if (c->active) c->tries++;   /* at the last one change_start gives the files up, once nothing works for them */
     change_begin(mod, CHANGE_MOVED | (quiet ? CHANGE_QUIET : 0u), 0);
