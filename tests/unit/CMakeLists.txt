@@ -772,6 +772,24 @@ if("spyro-2" IN_LIST OPENPETE_GAMES AND EXISTS ${_s2_generated})
     target_compile_definitions(s2_grid_relink_test_nomirror PRIVATE OPENPETE_PSX_RAM_MIRROR_END=0x00200000u)
 endif()
 
+# s2_boss_intro_test - Spyro 2's warp to a boss skips another boss's intro by
+# the guest's words alone, so also in a process that loaded a state saved
+# during the warp.
+if("spyro-2" IN_LIST OPENPETE_GAMES)
+    add_executable(s2_boss_intro_test
+        s2_boss_intro_test.c
+        ${CMAKE_SOURCE_DIR}/games/spyro-2/features/levelwarp.c)
+    target_include_directories(s2_boss_intro_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/games/common
+        ${CMAKE_SOURCE_DIR}/games
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+    target_link_libraries(s2_boss_intro_test PRIVATE SDL3::Headers)
+    set_target_properties(s2_boss_intro_test PROPERTIES C_STANDARD 11)
+    add_test(NAME s2_boss_intro_test COMMAND s2_boss_intro_test)
+    set_tests_properties(s2_boss_intro_test PROPERTIES TIMEOUT 30)
+endif()
+
 # div_semantics_test_<game> - the first div and divu statement of each
 # game's generated PSX.EXE_full.c, copied verbatim, run on R3000 results:
 # x/0 and 0x80000000 / -1 never trap and leave the hardware's LO and HI.

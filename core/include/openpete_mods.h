@@ -1528,9 +1528,9 @@ openpete_modset_verdict_t openpete_modset_compare(const char* saved,
 
 /** @brief Judge a stored modset tag against running members, leaving aside those a tag may lack.
  *
- * A tag may lack a member that is one for its level data files alone
- * (level_data_only): the v0.5 versions wrote no such mod into a tag, and a
- * savestate of theirs loads. The tag is compared with the members it names
+ * A tag of the v0.5 versions (may_lack) may lack a member that is one for its
+ * level data files alone (level_data_only): they wrote no such mod into a
+ * tag, and a savestate of theirs loads. The tag is compared with the members it names
  * and those it may not lack; the order events of the others are left out of
  * the order hash too. A tag that names such a member is compared with it,
  * so a state made with the mod does not load without it.
@@ -1539,19 +1539,22 @@ openpete_modset_verdict_t openpete_modset_compare(const char* saved,
  * @param n Their count.
  * @param ev Their order events, in session order.
  * @param ne The events' count.
+ * @param may_lack 1 for a tag whose writer left such members out, 0 to compare it with every member.
  * @param left_out Receives the ids of the members left aside, joined by ", "
  *        and truncated to @p cap; "" for none.
  * @param cap Size of @p left_out, at least 1.
  * @return The verdict; OPENPETE_MODSET_SET_DIFFERS when memory runs out. */
 openpete_modset_verdict_t openpete_modset_judge(const char* saved, const openpete_modset_member_t* m, int n,
-                                                const openpete_modset_event_t* ev, int ne, char* left_out, size_t cap);
+                                                const openpete_modset_event_t* ev, int ne, int may_lack,
+                                                char* left_out, size_t cap);
 
 /** @brief Judge a stored modset tag against the running modset through openpete_modset_judge.
  * @param saved The stored tag; NULL reads as "".
+ * @param may_lack As openpete_modset_judge's.
  * @param left_out Receives the ids of the running mods the tag lacks and may lack, "" for none.
  * @param cap Size of @p left_out, at least 1.
  * @return The verdict. */
-openpete_modset_verdict_t openpete_mods_modset_judge(const char* saved, char* left_out, size_t cap);
+openpete_modset_verdict_t openpete_mods_modset_judge(const char* saved, int may_lack, char* left_out, size_t cap);
 
 /* ── Draw service (core/mods/mod_draw.c) ───────────────────────────── */
 

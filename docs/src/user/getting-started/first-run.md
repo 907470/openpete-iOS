@@ -248,7 +248,7 @@ What carries over:
 
 | | Across an upgrade |
 | --- | --- |
-| Settings (`openpete.toml`) | Kept. On Windows, extracting the new zip over the old folder replaces the shipped `openpete.toml` next to the exe; your in-game saved settings live in the same file, so extract into a new folder and copy the file across, or re-save after the upgrade. |
+| Settings (`openpete.toml`) | Kept. On Windows, extracting the new zip over the old folder replaces the shipped `openpete.toml` next to the exe; your in-game saved settings live in the same file, so extract into a new folder and copy the file across, or re-save after the upgrade. Running an older release in between keeps the settings it does not know; v0.5.1 and earlier drop them at their first save. |
 | Memory cards | Kept. |
 | Savestates | Kept from v0.5.0 on, except where a release changes what a savestate holds; that release refuses the older ones, and the running game goes on untouched. They also load from a new folder, as on Windows, where cards and savestates stand in the program folder: move or copy `cards` and `states` across before you save in the new folder ([A savestate from another folder](../playing/saves.md#a-savestate-from-another-folder)). An older release may refuse the savestates of a newer one; v0.5.1 and earlier always do. |
 | Library | Kept. A release that changes how a game is compiled adds its own compiled build to the entry; any other goes on with the one that is there. |

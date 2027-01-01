@@ -157,9 +157,10 @@ EOF
 )"
 SPECS=()
 for i in "${!NAMES[@]}"; do SPECS+=("${NAMES[$i]}:${TRIGGERS[$i]}"); done
+# A row without a PASS line counts as failed: one that CLASSIFY died on has none.
 RESULT="$(python3 -c "$CLASSIFY" "$OUT" "${SPECS[@]}")"
 echo "$RESULT"
-fails="$(grep -Ec '^(FAIL|VACUOUS)' <<<"$RESULT")"
+fails=$(( ${#NAMES[@]} - $(grep -c '^PASS ' <<<"$RESULT") ))
 if (( fails )); then
     echo "check_levelwarp_progress: FAIL ($fails of ${#NAMES[@]} rows, $GAME)"; exit 1
 fi

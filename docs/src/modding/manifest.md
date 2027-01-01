@@ -109,11 +109,11 @@ the order). `~` and 16 more digits stand behind the order when a mutative mod
 runs with files its [`[prepare]`](#prepare) step made; a state saved with other
 files, or while a level data file of the mod's folder stood in place of a made
 one, is refused with `MODSET MISMATCH (generated files differ)`. A savestate written before the order was recorded carries a
-tag without the `v2:` prefix and loads under the same mods in any order. A
-savestate that does not name a mod which is mutative for its level data files
-alone still loads with the mod on, since v0.5.1 and older versions did not
-record such a mod; a log line names it. One made with the mod is refused
-without it. Asset replacements other than level data, shaders, `draw_text`,
+tag without the `v2:` prefix and loads under the same mods in any order. v0.5.1
+and older versions did not record a mod which is mutative for its level data
+files alone: a savestate of theirs loads with such a mod on, and a log line
+names it. Any other savestate is refused when it was made without the mod, and
+one made with the mod is refused without it. Asset replacements other than level data, shaders, `draw_text`,
 `ui_status`, and `notify` never write guest RAM. The obsolete key
 `sim_neutral` has the opposite sense; it is still read when `sim_mutative`
 is absent, and the load logs a warning naming the `sim_mutative` line to

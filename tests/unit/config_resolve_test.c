@@ -585,6 +585,92 @@ static void case_writer_round_trip(void) {
           "reset ate the hand-written zone");
 }
 
+/** @brief Load a settings file, save ssaa = 8 over it, check that every line of a list is in the result, and that the result loads.
+ * @param name The case's name.
+ * @param zone The text below the managed marker.
+ * @param want The lines that must be there, in this order, ended by NULL.
+ * @param got Receives the saved file. */
+static void saved_over(const char *name, const char *zone, const char *const *want, char got[4096]) {
+    char body[4096];
+    snprintf(body, sizeof body, "# >>> openpete managed settings - written by the in-game menus <<<\n%s", zone);
+    run_t r = run(name, body, NULL, 0);
+    CHECK(r.rc >= 0, "the fixture should load");
+    CHECK(openpete_config_save_knob("ssaa", "8") == 0 && openpete_config_save_flush() == 0, "the save failed");
+    read_toml(got, 4096);
+    const char *at = got;
+    for (; *want; want++) {
+        const char *hit = strstr(at, *want);
+        CHECK(hit != NULL, "'%s' is lost or out of its place:\n%s", *want, got);
+        if (hit) at = hit + 1;
+    }
+    snprintf(body, sizeof body, "%s", got);
+    r = run(name, body, NULL, 0);
+    CHECK(r.rc >= 0, "the saved file must load:\n%s", got);
+    expect_flag_value(&r, "--ssaa", "8");
+    char again[4096];
+    CHECK(openpete_config_save_flush() == 0, "the second save failed");
+    read_toml(again, sizeof again);
+    CHECK(!strcmp(got, again), "a second save changed the file:\n%s", again);
+}
+
+/** @brief Check that a save keeps what another version saved and this one does not know: keys with their values, in place, and tables. */
+static void case_writer_keeps_unknown(void) {
+    char got[4096];
+    static const char *const scalars[] = {
+        "[saved]\n", "ssaa = 8\n", "lod = \"extended\"\n", "zz_word = \"a \\\"b\\\" # c\"\n", "zz_on = true\n",
+        "zz_num = 0.10\n", "zz_day = 2027-01-02\n", "\"zz key\" = 'x'\n", NULL };
+    saved_over("writer: unknown keys",
+               "[saved]\nzz_word = \"a \\\"b\\\" # c\"   # a note\nssaa = 2\nzz_on = true\nzz_num = 0.10\n"
+               "zz_day = 2027-01-02\n\"zz key\" = 'x'\nlod = \"extended\"\n", scalars, got);
+
+    char zone[1024], longer[700];
+    memset(longer, 'x', sizeof longer);
+    snprintf(longer, sizeof longer, "zz_long = \"%0600d\"\n", 7);
+    snprintf(zone, sizeof zone, "[saved]\n%sssaa = 2\n", longer);
+    const char *const lengthy[] = { "ssaa = 8\n", longer, NULL };
+    saved_over("writer: a long unknown value", zone, lengthy, got);
+
+    static const char *const tables[] = {
+        "[saved]\n", "ssaa = 8\n", "zz_list = [1, \"two\", [3]]\n", "zz_none = []\n",
+        "zz_tab = { a = 1, b = [\"x\", [2, 3]], c = { \"d e\" = false } }\n",
+        "[saved.keys.pad]\n", NULL };
+    saved_over("writer: unknown lists and tables",
+               "[saved]\nssaa = 2\nzz_list = [ 1, \"two\", [3] ]\nzz_none = []\n[saved.zz_tab]\na = 1\nb = [\"x\", [2, 3]]\n[saved.zz_tab.c]\n\"d e\" = false\n"
+               "[saved.keys.pad]\njump = [\"space\"]\n[saved.keys.zz_pad]\njump = \"A\\nB\"\n", tables, got);
+
+    /* More unknown keys than there is room for, ahead of a known one. */
+    char many[8192];
+    size_t n = (size_t)snprintf(many, sizeof many, "[saved]\n");
+    for (int i = 0; i < 200; i++) n += (size_t)snprintf(many + n, sizeof many - n, "zz_%03d = %d\n", i, i);
+    snprintf(many + n, sizeof many - n, "ssaa = 2\nlod = \"extended\"\n");
+    static const char *const first[] = { "ssaa = 8\n", "lod = \"extended\"\n", "zz_000 = 0\n", NULL };
+    char kept[16384];
+    saved_over("writer: more unknown keys than room", many, first, kept);
+
+    /* A word that another version's vocabulary gives a knob that is a switch or a number here. */
+    static const char *const words[] = { "fullscreen = \"borderless\"\n", "fov = \"auto\"\n", "ssaa = 8\n", NULL };
+    saved_over("writer: unknown words of known keys",
+               "[saved]\nfullscreen = \"borderless\"\nfov = \"auto\"\nssaa = \"most\"\n", words, got);
+    CHECK(openpete_config_save_knob("fov", "70") == 0 && openpete_config_save_flush() == 0, "the save failed");
+    read_toml(got, sizeof got);
+    CHECK(strstr(got, "fov = 70\n") && !strstr(got, "auto"), "a new value must replace the kept word:\n%s", got);
+
+    /* The old and the new name of one setting. */
+    static const char *const renamed[] = { "sector_visibility = \"game\"\n", "ssaa = 8\n", NULL };
+    saved_over("writer: both names of a renamed key",
+               "[saved]\nterrain_visibility = \"frustum\"\nsector_visibility = \"game\"\n", renamed, got);
+    CHECK(!strstr(got, "frustum"), "the old name's value was written too:\n%s", got);
+
+    run_t r = run("writer: reset with unknown keys", "[saved]\n", NULL, 0);
+    CHECK(r.rc >= 0 && openpete_config_reset_saved() == -1, "a [saved] above the marker must refuse the reset");
+    (void)run("writer: reset with unknown keys",
+              "# >>> openpete managed settings - written by the in-game menus <<<\n[saved]\nzz_on = true\n[saved.zz_tab]\na = 1\n",
+              NULL, 0);
+    CHECK(openpete_config_reset_saved() == 0, "reset_saved failed");
+    read_toml(got, sizeof got);
+    CHECK(!strstr(got, "zz_"), "a reset leaves nothing saved:\n%s", got);
+}
+
 /** @brief Check that a UTF-8 byte order mark hides nothing of the first line from the reader or from the writer's search for a hand-written [saved] table. */
 static void case_byte_order_mark(void) {
     char got[1024];
@@ -1358,6 +1444,7 @@ int main(void) {
     case_scope_beats_file();
     case_unregistered_flags();
     case_writer_round_trip();
+    case_writer_keeps_unknown();
     case_byte_order_mark();
     case_nesting();
 #ifndef _WIN32

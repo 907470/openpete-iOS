@@ -3,7 +3,8 @@
 
 oracle_mutants.py on made-up tests, test_level_memory.py with a stand-in for
 the gate, check_vk_validation.sh with a stand-in for openpete and for the
-validation layer, and the texture filters' checks on made-up runs and pictures. No game runs."""
+validation layer, the texture filters' checks on made-up runs and pictures, and
+check_state_roundtrip.sh and check_levelwarp_progress.sh on made-up logs. No game runs."""
 # mem-claim-guard: no-launch, rumble-guard: no-launch, xvfb-guard: no-launch (a stub stands in for openpete)
 import contextlib
 import io
@@ -327,6 +328,66 @@ class CreateFailure(unittest.TestCase):
         self.assertEqual(self.surface(0, refused + end), "PASS")
         for code, log in ((1, "FATAL: device lost\nopenpete-exit: reason=device-lost code=1\n"), (124, ""), (137, ""), (0, ""), (1, end)):
             self.assertEqual(self.surface(code, log), "FAIL", (code, log))
+
+
+# A stand-in for openpete under check_state_roundtrip.sh: the hash log of 300
+# frames, and of a rewind leg what REWIND makes of them.
+HASH_GAME = """#!/usr/bin/env python3
+import sys
+rows = [(n, n + 500, f"{{n:016x}}") for n in range(1, 301)]
+if "--state-stress-rewind" in sys.argv: rows = {rewind}
+with open(sys.argv[sys.argv.index("--gameplay-hash-log") + 1], "w") as out:
+    for row in [("frame", "vbl", "fnv1a64"), *rows]: print(*row, sep=",", file=out)
+"""
+REPLAYED = "rows[:200] + rows[50:]"
+# The log of a warp that kept the player's progress.
+WARP = """levelwarp: harness: warp to level 11 at frame 900
+[state] vbl=1400 frame=899 lvl=10 gs=0 demo=0 gems=5 orbs=1 talismans=0 lives=4 levelgems=7 collected=8 orbmask=9 x=1 y=2 z=3
+levelwarp: leaving level 10 for 11
+levelwarp: arrived in level 11 at vbl=2000
+[state] vbl=2001 frame=1500 lvl=11 gs=0 demo=0 gems=5 orbs=1 talismans=0 lives=4 levelgems=7 collected=8 orbmask=9 x=1 y=2 z=3
+"""
+
+
+class CutShort(unittest.TestCase):
+    """check_state_roundtrip.sh and check_levelwarp_progress.sh on a run whose output is not whole."""
+
+    def run_on(self, stub, script, *args):
+        """Run a harness with STUB as its openpete; return the exit code and the output."""
+        with tempfile.TemporaryDirectory() as d:
+            here = Path(d)
+            (here / "disc.cue").touch()
+            (here / "openpete").write_text(stub)
+            (here / "openpete").chmod(0o755)
+            env = dict(os.environ, OPENPETE_BIN=str(here / "openpete"), OPENPETE_DISC=str(here / "disc.cue"), TMPDIR=d,
+                       LEVELWARP_PROGRESS_OUT=str(here / "warp"))
+            run = subprocess.run([ROOT / "tests/harness" / script, *args], cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, check=False)
+            return run.returncode, run.stdout
+
+    def test_a_rewind_log_without_the_run(self):
+        """A hash log of one row repeated, of frames the clean run has not, or cut short is red; a rewound one is green."""
+        row = ("check_state_roundtrip.sh", "--row", "artisans-lp-waterfall.bk2")
+        for rewind, want in ((REPLAYED, 0), ("rows[:1] * 101", 1), ("[(n + 300, v, h) for n, v, h in rows] * 2", 1),
+                             (f"({REPLAYED})[:-1]", 1)):
+            with self.subTest(rewind=rewind):
+                code, said = self.run_on(HASH_GAME.format(rewind=rewind), *row)
+                self.assertEqual((code, "-> PASS" in said), (want, want == 0), said)
+
+    def test_a_rewind_log_of_a_row_without_gameplay(self):
+        """A row that replays nothing still has to log every frame."""
+        for rewind, want in (("rows", True), ("[]", False)):
+            with self.subTest(rewind=rewind):
+                said = self.run_on(HASH_GAME.format(rewind=rewind), "check_state_roundtrip.sh", "--game", "spyro-2", "--row", "s2-format-card.bk2")[1]
+                self.assertEqual("none replayed PASS" in said, want, said)
+
+    def test_a_warp_log_that_cannot_be_read(self):
+        """A last state line cut inside a field, or without one, is red."""
+        for log, want in ((WARP, 0), (WARP[:WARP.rindex("=8")], 1), (WARP.replace("gems=5 ", ""), 1)):
+            with self.subTest(log=log[-60:]):
+                code, said = self.run_on(f"#!/usr/bin/env bash\ncat <<'EOF'\n{log}\nEOF\n", "check_levelwarp_progress.sh",
+                                         "--filter=sf_orb_to_idol_springs")
+                self.assertEqual((code, "PASS (1 rows" in said), (want, want == 0), said)
 
 
 if __name__ == "__main__":

@@ -314,21 +314,23 @@ for r in rows:
 clean = {r[0]: r[2] for r in csv.reader(open(clean_p)) if r and r[0] != 'frame'}
 shared = [f for f in first if f in clean]
 xm = sum(1 for f in shared if clean[f] != first[f])
-ok = mism == 0 and xm == 0
+# The leg ends where the movie does: its frames are the clean run's, each one.
+apart = len(first.keys() ^ clean.keys())
+ok = mism == 0 and xm == 0 and apart == 0 and bool(clean)
 # The rollback arms only in gameplay (game_is_gameplay_live): a row whose
 # movie never reaches gameplay replays nothing and declares so; on any other
 # row fewer than RW_FLOOR replayed ticks means the leg barely rolled back
 # (an intervention drops the rollback that spans it).
 if expect == 'no-gameplay':
-    verdict = ("no-gameplay row, none replayed PASS" if dup == 0 else
-               "FAIL: row marked no-gameplay replayed ticks; drop the marker")
+    verdict = ("FAIL: row marked no-gameplay replayed ticks; drop the marker" if dup else
+               "no-gameplay row, none replayed PASS" if ok else "FAIL")
     ok = ok and dup == 0
 elif dup < RW_FLOOR:
     verdict = f"VACUOUS FAIL (fewer than {RW_FLOOR} replayed ticks)"
     ok = False
 else:
     verdict = "PASS" if ok else "FAIL"
-print(f"  rewind(25): {dup} replayed, {mism} self-mism, {xm}/{len(shared)} vs clean, "
+print(f"  rewind(25): {dup} replayed, {mism} self-mism, {xm}/{len(shared)} vs clean, {apart} frame(s) in one run only, "
       f"{intervened} dropped at an intervention -> {verdict}")
 sys.exit(0 if ok else 1)
 EOF

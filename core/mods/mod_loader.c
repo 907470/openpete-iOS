@@ -3954,13 +3954,13 @@ static void modset_tags_build(void) {
 }
 
 /* Documented at the declaration in openpete_mods.h. */
-openpete_modset_verdict_t openpete_mods_modset_judge(const char* saved, char* left_out, size_t cap) {
+openpete_modset_verdict_t openpete_mods_modset_judge(const char* saved, int may_lack, char* left_out, size_t cap) {
     mod_fvec pick, ev;
     modset_members(&pick);
     modset_events(&ev);
     const openpete_modset_verdict_t v = openpete_modset_judge(
         saved, (const openpete_modset_member_t*)mod_fvec_data(&pick), (int)mod_fvec_count(&pick),
-        (const openpete_modset_event_t*)mod_fvec_data(&ev), (int)mod_fvec_count(&ev), left_out, cap);
+        (const openpete_modset_event_t*)mod_fvec_data(&ev), (int)mod_fvec_count(&ev), may_lack, left_out, cap);
     mod_fvec_free(&pick);
     mod_fvec_free(&ev);
     return v;

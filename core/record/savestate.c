@@ -163,6 +163,9 @@ extern int g_cdXaStartVBL;
 /* The oldest header version this build reads: v4, the v6 header without
  * the park site and the consume position. */
 #define OPENPETE_STATE_VERSION_MIN 4u
+/* The newest header version whose modset tag may lack a mod that counts for
+ * its level data alone: the one v0.5.0 and v0.5.1 write. */
+#define STATE_VERSION_TAG_LACKS 7u
 /* Bytes of the header's game id field; an id fills at most LEN - 1. */
 #define OPENPETE_STATE_GAME_LEN 12
 
@@ -1373,15 +1376,17 @@ static int state_card_admit(FILE* fp, const char* path, long body,
  * modset, or the same one in another order, restores a world the running
  * mods did not build. A file whose tag is in the set form (written before
  * the ordered form) is compared as a set and its order is not checked. A
- * file whose tag lacks only mods that count for their level data files alone
- * is admitted: the v0.5 versions did not write those into the tag.
+ * file of the v0.5 versions (STATE_VERSION_TAG_LACKS) whose tag lacks only mods
+ * that count for their level data files alone is admitted: they did not write
+ * those into the tag.
  * @param path The state file, for the log lines.
+ * @param version The file's header version.
  * @param tag The modset tag the state was saved under.
  * @return 0 when the modset admits the file, -1 otherwise. */
-static int state_modset_verdict(const char* path, const char* tag) {
+static int state_modset_verdict(const char* path, uint32_t version, const char* tag) {
     const char* now_order = openpete_mods_modset_order_tag();
     char left_out[1];
-    switch (openpete_mods_modset_judge(tag, left_out, sizeof left_out)) {
+    switch (openpete_mods_modset_judge(tag, version <= STATE_VERSION_TAG_LACKS, left_out, sizeof left_out)) {
     case OPENPETE_MODSET_MATCH:
     case OPENPETE_MODSET_SET_MATCH:
         return 0;
@@ -1423,13 +1428,14 @@ static int state_modset_verdict(const char* path, const char* tag) {
  * Logged by the attempt that applies the state: one that waits for the park
  * site is repeated at every final yield.
  * @param path The state file.
+ * @param version Its header version.
  * @param tag The modset tag the state was saved under. */
-static void state_modset_note(const char* path, const char* tag) {
+static void state_modset_note(const char* path, uint32_t version, const char* tag) {
     char left_out[512];
-    const openpete_modset_verdict_t v = openpete_mods_modset_judge(tag, left_out, sizeof left_out);
+    const openpete_modset_verdict_t v = openpete_mods_modset_judge(tag, version <= STATE_VERSION_TAG_LACKS, left_out, sizeof left_out);
     if (left_out[0])
-        OPL_WARN_F("savestate", "%s: modset tag [%s] does not name %s, which replaces level data (assets/wad/): saved "
-                   "without it or by a version that did not record it; loaded", path, tag, left_out);
+        OPL_WARN_F("savestate", "%s: modset tag [%s] does not name %s, which replaces level data (assets/wad/), since "
+                   "the version that saved it did not record such a mod; loaded", path, tag, left_out);
     if (tag[0] && v == OPENPETE_MODSET_SET_MATCH)
         OPL_INFO_F("savestate", "%s: modset tag [%s] records no order; "
                    "compared as a set", path, tag);
@@ -1445,13 +1451,14 @@ static void state_modset_note(const char* path, const char* tag) {
  * a refusal here is final; a pass is re-judged at the attempt that
  * commits. Each refusal is logged.
  * @param path The state file, for the log lines.
+ * @param version Its header version.
  * @param arena The arena section, NULL when the file has none.
  * @param arena_bytes Its size.
  * @param tag The modset tag the state was saved under.
  * @return 0 when the mod state admits the file, -1 otherwise. */
-static int state_mod_verdict(const char* path, const uint8_t* arena, uint32_t arena_bytes,
+static int state_mod_verdict(const char* path, uint32_t version, const uint8_t* arena, uint32_t arena_bytes,
                              const char* tag) {
-    if (state_modset_verdict(path, tag) != 0) return -1;
+    if (state_modset_verdict(path, version, tag) != 0) return -1;
     if (openpete_mods_arena_state_verdict(arena, arena_bytes) != 0) {
         OPL_ERROR_F("savestate", "%s: load refused - running state untouched", path);
         return -1;
@@ -1529,7 +1536,7 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
     }
     state_card_t card;
     state_card_bind_t cards;
-    int hrc = state_mod_verdict(path, arena_buf, hdr.arena_bytes, tag_buf);
+    int hrc = state_mod_verdict(path, hdr.version, arena_buf, hdr.arena_bytes, tag_buf);
     if (hrc == 0) hrc = state_card_admit(fp, path, body, &hdr, &card, &cards);
     if (hrc == 0) hrc = state_site_check(path, &hdr);
     if (hrc == 0 && fseek(fp, body, SEEK_SET) != 0) {
@@ -1582,7 +1589,7 @@ int openpete_state_load_file(const char* path, CPUState* cpu,
      * reads the paths the admission found the cards at. */
     if (rc == 0) {
         state_card_remap_apply(&card, 1);
-        state_modset_note(path, tag_buf);
+        state_modset_note(path, hdr.version, tag_buf);
     }
 
     if (rc != 0) {

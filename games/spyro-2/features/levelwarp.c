@@ -321,28 +321,28 @@ static int on_draw(CPUState* cpu, uint32_t addr) {
 
 /** @brief Story-transition entry hook that keeps a boss warp from playing another boss's intro.
  *
- * Inert unless a boss warp is in flight (LEVELWARP_LEAVING or
- * LEVELWARP_LOADING) and D_800681C8 reads 8, the state of the boss entry
+ * Inert unless D_800681C8 reads 8, the state of the boss entry
  * func_8001A2FC, whose step 0 calls func_80019230(6) (Crush's intro) or
  * func_80019230(10) (Gulp's) by the level it leaves (0x8001A438,
- * 0x8001A470). When the intro's boss is not the target, the hook makes the
- * stores of the step's other branch (0x8001A480: D_800698F0 1, D_800698EC 0,
- * D_800670C8 1) and skips the call; state 8 then loads D_8006715C. It reads
- * only the warp and guest state, so a speculative tick takes the same path.
+ * 0x8001A470), and D_8006715C names another boss. The game enters state 8 at
+ * step 0 in func_8001A290 alone, which stores in D_8006715C the number of the
+ * level it leaves plus 16, the boss of that intro; a warp stores its target
+ * there. (The end of an intro enters state 8 at step 1, 0x80074618.) The hook
+ * then makes the stores of the step's other branch (0x8001A480: D_800698F0 1,
+ * D_800698EC 0, D_800670C8 1) and skips the call; state 8 then loads
+ * D_8006715C. It reads guest state alone, so a speculative tick takes the
+ * same path, and so does a process that loads a state saved during the warp.
  * @param cpu The guest CPU state at func_80019230's entry; a0 holds k.
  * @param addr Unused.
  * @return 1 when the call is skipped, else 0. */
 static int on_story(CPUState* cpu, uint32_t addr) {
     OP_ROLE_ASSERT(sim);
     (void)addr;
-    if (s_warp.phase != LEVELWARP_LEAVING && s_warp.phase != LEVELWARP_LOADING)
-        return 0;
-    if (!is_boss(s_warp.target) || cpu->read_word(S2_GAME_STATE) != S2_GS_BOSS_ENTRY)
-        return 0;
-    const uint32_t k = cpu->a0;
-    const uint32_t intro_boss = k == S2_INTRO_CRUSH ? S2_CRUSH
-                              : k == S2_INTRO_GULP  ? S2_GULP : s_warp.target;
-    if (intro_boss == s_warp.target) return 0;
+    if (cpu->read_word(S2_GAME_STATE) != S2_GS_BOSS_ENTRY) return 0;
+    const uint32_t k = cpu->a0, target = cpu->read_word(S2_DESTINATION);
+    if ((k != S2_INTRO_CRUSH && k != S2_INTRO_GULP) || !is_boss(target)) return 0;
+    const uint32_t intro_boss = k == S2_INTRO_CRUSH ? S2_CRUSH : S2_GULP;
+    if (intro_boss == target) return 0;
     cpu->write_word(S2_TRANSITION_STEP, 1u);
     cpu->write_word(S2_TRANSITION_TICK, 0u);
     cpu->write_word(S2_STEP_RESET, 1u);

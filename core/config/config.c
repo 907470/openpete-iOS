@@ -65,7 +65,7 @@ enum { SP_BASE = 0, SP_ENV = 1, SP_ARGS = 2 };
 #define CFG_ORIGIN_MAX 96
 #define CFG_MAX_CONTRIB 512
 #define CFG_MAX_TOKENS  256
-#define CFG_MAX_SAVED   64
+#define CFG_MAX_SAVED   128
 #define CFG_PATH_MAX    2048
 
 typedef struct {
@@ -103,8 +103,16 @@ typedef struct {
 static decision_t s_decision[128];
 static int        s_decision_n;
 
-/* The managed [saved] zone, round-tripped through memory. */
-typedef struct { char id[CFG_KEY_MAX]; char value[CFG_VALUE_MAX]; } saved_t;
+/* The managed [saved] zone, round-tripped through memory. Of a row that this
+ * version cannot read, since another one wrote it, a save writes back what
+ * stood in the file: raw, arr and tab point into the parsed document. */
+typedef struct {
+    char id[CFG_KEY_MAX];
+    char value[CFG_VALUE_MAX];
+    const char *raw;           /* the value's own text, or NULL */
+    const toml_array_t *arr;   /* the array under the key, or NULL */
+    const toml_table_t *tab;   /* the table under the key, or NULL */
+} saved_t;
 static saved_t s_saved[CFG_MAX_SAVED];
 static int     s_saved_n;
 
@@ -508,6 +516,17 @@ static int renamed_truth(const char *val, int is_bool, int bool_val) {
     return !strcmp(val, "1") || !strcmp(val, "on") || !strcmp(val, "true");
 }
 
+/** @brief Name an unknown key, with a did_you_mean hint.
+ * @return 0, or -1 under --config-report. */
+static int unknown_key(const char *where, const char *key) {
+    const char *hint = did_you_mean(key);
+    cfg_diag("openpete: config: %s: unknown key '%s'%s%s%s%s\n",
+            where, key,
+            hint ? " (did you mean '" : "", hint ? hint : "",
+            hint ? "'?)" : "", s_report_requested ? "" : "; ignored");
+    return s_report_requested ? -1 : 0;
+}
+
 /** @brief Record one bare key of `tab` as a contribution at (tier, file).
  *
  * A sub-table is skipped (its caller harvests it). A renamed key is mapped
@@ -516,7 +535,8 @@ static int renamed_truth(const char *val, int is_bool, int bool_val) {
  * translated by legacy_bool_value, its true spelling recording nothing.
  * An unknown key (named with a
  * did_you_mean hint) is ignored with a warning at boot and is an error
- * under --config-report. A non-scalar value and a value of a TOML type the
+ * under --config-report; in [saved], where another version may have written
+ * it, an array under such a key too. Any other non-scalar value and a value of a TOML type the
  * config does not accept are errors printed with `where`; a non-boolean
  * value for a bool knob and an enum value outside the knob's vocabulary
  * are refused through value_refused.
@@ -530,6 +550,7 @@ static int harvest_base_row(const toml_table_t *tab, const char *key, int tier,
          * naming, because TOML also lands a stray bare key here when it
          * is written after a sub-table header. */
         if (toml_table_in(tab, key)) return 0;
+        if (tier == TIER_SAVED && cfg_schema_find_id(key) < 0 && !renamed_for(key)) return unknown_key(where, key);
         cfg_diag("openpete: config: %s: '%s' must be a scalar "
                  "(arrays are not config values)\n", where, key);
         return -1;
@@ -543,14 +564,7 @@ static int harvest_base_row(const toml_table_t *tab, const char *key, int tier,
     }
 
     int ki = cfg_schema_find_id(key);
-    if (ki < 0) {
-        const char *hint = did_you_mean(key);
-        cfg_diag("openpete: config: %s: unknown key '%s'%s%s%s%s\n",
-                where, key,
-                hint ? " (did you mean '" : "", hint ? hint : "",
-                hint ? "'?)" : "", s_report_requested ? "" : "; ignored");
-        return s_report_requested ? -1 : 0;
-    }
+    if (ki < 0) return unknown_key(where, key);
     const cfg_knob_t *k = &cfg_schema(NULL)[ki];
 
     char val[CFG_VALUE_MAX];
@@ -1132,32 +1146,55 @@ static void saved_keys_copy(const toml_table_t *keys) {
     }
 }
 
-/** @brief Copies the write target's [saved] scalars into the in-memory saved table, a renamed key under its new name.
+/** @brief Keep the [saved] keys that have no knob here, which another version may have saved, as the file has them, while there is room; `keys` is not one.
+ * @param tab The [saved] table. */
+static void saved_unknown_keep(const toml_table_t *tab) {
+    const char *key;
+    for (int i = 0; (key = toml_key_in(tab, i)) != NULL && s_saved_n < CFG_MAX_SAVED; i++) {
+        if (!strcmp(key, "keys") || renamed_for(key) || cfg_schema_find_id(key) >= 0 || strlen(key) >= CFG_KEY_MAX) continue;
+        saved_t *row = &s_saved[s_saved_n++];
+        *row = (saved_t){ .raw = toml_raw_in(tab, key), .arr = toml_array_in(tab, key), .tab = toml_table_in(tab, key) };
+        snprintf(row->id, sizeof row->id, "%s", key);
+    }
+}
+
+/** @brief Whether a value is a word given to a knob that is a switch or a number here, as a version with a wider vocabulary saves it. */
+static int saved_value_foreign(const char *key, toml_raw_t raw) {
+    const int type = cfg_schema(NULL)[cfg_schema_find_id(key)].type;
+    return (raw[0] == '"' || raw[0] == '\'') && (type == CFG_BOOL || type == CFG_INT || type == CFG_FLOAT);
+}
+
+/** @brief Copies the write target's [saved] rows into the in-memory saved table, a renamed key under its new name.
  *
  * A renamed key (g_renamed) is stored under its new name with its value
  * translated, so a later save writes the new spelling and not both; each one
  * is counted in `*migrated`. A value's former spelling is stored as its
- * present one, which the next save writes.
+ * present one, which the next save writes. Where the file has both names of
+ * a renamed key, the new one's row stands. An unknown key, and a word of
+ * another version's vocabulary, are written back as they stand in the file;
+ * the unknown ones come last, so that none takes the place of a known one.
  * @param tab The [saved] table.
  * @param migrated Incremented per renamed key. */
 static void saved_zone_copy(const toml_table_t *tab, int *migrated) {
     for (int i = 0;; i++) {
         const char *key = toml_key_in(tab, i);
         if (!key) break;
+        const cfg_renamed_t *ren = renamed_for(key);
+        if (!ren && cfg_schema_find_id(key) < 0) continue;
         toml_raw_t raw = toml_raw_in(tab, key);
-        if (!raw || s_saved_n >= CFG_MAX_SAVED) continue;
+        if (!raw) continue;
         char val[CFG_VALUE_MAX];
         int ib = 0, bv = 0;
         if (toml_scalar_to_string(raw, val, sizeof val, &ib, &bv) != 0) continue;
-        const cfg_renamed_t *ren = renamed_for(key);
         if (ren && ren->on)
             snprintf(val, sizeof val, "%s", renamed_truth(val, ib, bv) ? ren->on : ren->off);
         if (ren) { key = ren->new_key; (*migrated)++; }
+        if (ren && toml_raw_in(tab, key)) continue;
         present_word(key, val, sizeof val);
-        snprintf(s_saved[s_saved_n].id, CFG_KEY_MAX, "%s", key);
-        snprintf(s_saved[s_saved_n].value, CFG_VALUE_MAX, "%s", val);
-        s_saved_n++;
+        if (openpete_config_save_knob(key, val) == 0 && !ren && saved_value_foreign(key, raw))
+            s_saved[s_saved_n - 1].raw = raw;
     }
+    saved_unknown_keep(tab);
 }
 
 /** @brief Harvest the managed [saved] zone of file `file`: its bare keys and [saved.keys.*].
@@ -2183,9 +2220,13 @@ int openpete_config_save_knob(const char *knob_id, const char *value) {
     for (int i = 0; i < s_saved_n; i++) {
         if (strcmp(s_saved[i].id, knob_id)) continue;
         snprintf(s_saved[i].value, CFG_VALUE_MAX, "%s", value);
+        s_saved[i].raw = NULL;
         return 0;
     }
     if (s_saved_n >= CFG_MAX_SAVED) return -1;
+    s_saved[s_saved_n].raw = NULL;
+    s_saved[s_saved_n].arr = NULL;
+    s_saved[s_saved_n].tab = NULL;
     snprintf(s_saved[s_saved_n].id, CFG_KEY_MAX, "%s", knob_id);
     snprintf(s_saved[s_saved_n].value, CFG_VALUE_MAX, "%s", value);
     s_saved_n++;
@@ -2292,6 +2333,50 @@ static void write_toml_key(FILE *f, const char *k) {
                (*p >= '0' && *p <= '9') || *p == '_' || *p == '-';
     if (bare) fputs(k, f);
     else      write_toml_string(f, k);
+}
+
+static void write_kept_value(FILE *f, toml_raw_t raw, const toml_array_t *arr, const toml_table_t *tab);
+
+/** @brief Write the members of a table between braces. */
+static void write_kept_table(FILE *f, const toml_table_t *tab) {
+    const char *key;
+    fputc('{', f);
+    for (int i = 0; (key = toml_key_in(tab, i)) != NULL; i++) {
+        fputs(i ? ", " : " ", f);
+        write_toml_key(f, key);
+        fputs(" = ", f);
+        write_kept_value(f, toml_raw_in(tab, key), toml_array_in(tab, key), toml_table_in(tab, key));
+    }
+    fputs(" }", f);
+}
+
+/** @brief Write a parsed value back on one line: a scalar as it was spelled, an array or a table in its inline form.
+ * @param f The file.
+ * @param raw The scalar, or NULL.
+ * @param arr The array, or NULL.
+ * @param tab The table, or NULL. */
+static void write_kept_value(FILE *f, toml_raw_t raw, const toml_array_t *arr, const toml_table_t *tab) {
+    if (raw) { fputs(raw, f); return; }
+    if (tab) { write_kept_table(f, tab); return; }
+    fputc('[', f);
+    for (int i = 0; arr && i < toml_array_nelem(arr); i++) {
+        if (i) fputs(", ", f);
+        write_kept_value(f, toml_raw_at(arr, i), toml_array_at(arr, i), toml_table_at(arr, i));
+    }
+    fputc(']', f);
+}
+
+/** @brief Write one [saved] row: the value as its knob's type, or what stood in the file. */
+static void write_saved_row(FILE *f, const saved_t *row) {
+    const int ki = cfg_schema_find_id(row->id);
+    write_toml_key(f, row->id);
+    fputs(" = ", f);
+    if (row->raw || row->arr || row->tab) {
+        write_kept_value(f, row->raw, row->arr, row->tab);
+        fputc('\n', f);
+    } else {
+        write_saved_value(f, &cfg_schema(NULL)[ki], row->value);
+    }
 }
 
 /** @brief Write one [saved.keys] row: an array of strings, or for a mod.<id> row one string with the tokens joined by ',' ("none" when empty). */
@@ -2408,12 +2493,7 @@ int openpete_config_save_flush(void) {
     fputs(CFG_MANAGED_NOTE, out);
     if (s_saved_n) {
         fprintf(out, "[saved]\n");
-        for (int i = 0; i < s_saved_n; i++) {
-            int ki = cfg_schema_find_id(s_saved[i].id);
-            if (ki < 0) continue;
-            fprintf(out, "%s = ", s_saved[i].id);
-            write_saved_value(out, &cfg_schema(NULL)[ki], s_saved[i].value);
-        }
+        for (int i = 0; i < s_saved_n; i++) write_saved_row(out, &s_saved[i]);
     }
     write_saved_keys(out);
     /* The commit checks every write above (the stream's error flag), the
