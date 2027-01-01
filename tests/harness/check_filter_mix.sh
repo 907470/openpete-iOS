@@ -47,8 +47,10 @@
 #             not judged by pixels: no other leg judges both filtered.
 #   counts    the triangles each channel drew through each filter, read back
 #             from the pipeline bound, are the table's and, summed, the same in
-#             every leg; no textured triangle is without a channel. `shared`
-#             has triangles of both kinds.
+#             every leg, as is the number of the ground's runs; no textured
+#             triangle is without a channel. `shared` has triangles of both kinds.
+#   ground    it was baked, and a leg that filters it drew runs of retained
+#             ground; with --walked neither is so.
 #   pipelines a mix makes no pipeline that near, on, free and ground4 do not; the
 #             terrain's of a leg with sharp ground are those of near, and its
 #             ground is baked as often.
@@ -65,13 +67,13 @@ cd "$(dirname "$0")/../.."
 # shellcheck source=scripts/lib/game.sh
 source scripts/lib/game.sh
 
-OUT="" RUN=1 WALKED=0 ARGS=()
+OUT="" RUN=1 WALKED=0 GROUND=cached ARGS=()
 pg_only "--game: --game= --out: --leg-only --walked" "$@" || exit 2
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --leg-only) RUN=0; shift ;;
-        --walked) WALKED=1; shift ;;
+        --walked) WALKED=1 GROUND=walked; shift ;;
         *) ARGS+=("$1"); shift ;;
     esac
 done
@@ -149,6 +151,6 @@ if [ "$RUN" = 1 ]; then
 fi
 [ "$fail" = 0 ] || exit 1
 
-python3 tests/harness/filter_mix.py "$WORK" "$MIXA" "$MIXB" "$MIXC" "$WHOLE" <<< "$VIEWS" || fail=1
+python3 tests/harness/filter_mix.py "$WORK" "$MIXA" "$MIXB" "$MIXC" "$WHOLE" "$GROUND" <<< "$VIEWS" || fail=1
 [ "$fail" = 0 ] && echo "[filter-mix] $GAME PASS" || echo "[filter-mix] $GAME FAIL"
 exit "$fail"

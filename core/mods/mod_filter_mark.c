@@ -20,6 +20,7 @@
  * not keep its filters new. */
 
 #include "mod_filter_mark.h"
+#include "mod_filter_builtin.h"
 
 #include "openpete_atomic_file.h"
 #include "openpete_log.h"
@@ -321,7 +322,7 @@ int openpete_texture_filter_try(int go) {
     char choice[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
     if (!openpete_texture_filter_held()) return 0;
     openpete_texture_filter_chosen(choice, sizeof choice);
-    const char* id = go ? openpete_texture_filter_mod_of(choice) : NULL;
+    const char* id = go ? openpete_mod_filter_choice_id(choice) : NULL;
     if (!id) return 1;
     mark_lock();
     (void)put(&s_tried, id);
@@ -498,6 +499,27 @@ int openpete_mod_filter_mark_pair(const char* filter, const char* pair) {
     if (change) file_write(bytes);
     file_unlock();
     return harmless || e;
+}
+
+int openpete_mod_filter_mark_again(const char* filter) {
+    if (atomic_load(&s_lost)) return 1;
+    file_lock();
+    mark_lock();
+    int change = take_presents();
+    const unsigned in = tables_with(filter);
+    const int never = !in && !find(&s_new, filter) && !find(&s_drawn, filter);
+    entry_t* const e = in && lines_room(&s_new, 1) ? put(&s_new, filter) : NULL;
+    if (e) {
+        e->in = in;
+        e->had = (drawn_t){ 0 };
+        drop(&s_drawn, find(&s_drawn, filter));
+    }
+    change |= sort_lines();
+    const size_t bytes = change ? text_make() : 0;
+    mark_unlock();
+    if (change) file_write(bytes);
+    file_unlock();
+    return e || never;
 }
 
 void openpete_mod_filter_mark_pair_shown(const char* pair) {

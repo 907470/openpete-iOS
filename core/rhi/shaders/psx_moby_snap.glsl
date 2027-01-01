@@ -54,12 +54,31 @@
  *               double-sided, 0)
  * A face finds its entry by mid through its rank pair (unranked actor faces
  * carry the moby identity) or, ranked, by its moby ordinal. No entry, no
- * change. */
+ * change.
+ *
+ * With OP_SNAP_COVER defined the block starts with the portal opening planes
+ * instead (portal_cover_scene.glsl), the table's words behind them: the actor
+ * profile of a mod material (openpete_psx_material.glsl) has one set for the
+ * two. */
 
 #ifndef OPENPETE_PSX_MOBY_SNAP_GLSL
 #define OPENPETE_PSX_MOBY_SNAP_GLSL
 
+#ifdef OP_SNAP_COVER
+/* The members of portal_cover_scene.glsl's PortalCover block, at its offsets. */
+struct SnapCover {
+    vec4  cov_fc;
+    ivec4 cov_cnt;
+    vec4  cov_margin;
+    vec4  cov_abc[6];
+    vec4  cov_bbox[6];
+    vec4  cov_poly[96];
+};
+#endif
 layout(std430, set = 7, binding = 0) readonly buffer MobySnap {
+#ifdef OP_SNAP_COVER
+    SnapCover cover;
+#endif
     uvec4 snp[];
 } msnap;
 

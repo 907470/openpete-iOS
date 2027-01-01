@@ -4,8 +4,11 @@
 # ticks as well.
 #
 # open-options: the options menu opens inside the window, so leads are discarded
-# and the image is held, then the committed ticks are presented unled.
-open-options.bk2 | 1601 | 40 | 1 2 3
+# and the image is held, then the committed ticks are presented unled. The
+# occlusion cull is off: it decides from the presents before the menu, which a
+# lead changes, and the paused game keeps that verdict, so one hidden moby is
+# drawn in one leg alone for as long as the menu stands, with no pixel changed.
+open-options.bk2 | 1601 | 40 | 1 2 3 | OPENPETE_MOBY_OCCLUSION=0
 #
 # sunrise-spring-sunny-villa-portal-entry: the camera swings across the portal
 # previews while the lead runs.

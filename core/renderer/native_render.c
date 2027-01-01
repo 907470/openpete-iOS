@@ -157,6 +157,10 @@ static const rhi_blend_mode k_blend_class_rhi[NR_BLEND_CLASSES] = {
     RHI_BLEND_NONE, RHI_BLEND_ALPHA, RHI_BLEND_ADD, RHI_BLEND_SUBTRACT,
     RHI_BLEND_ADD_QUARTER
 };
+_Static_assert(OPENPETE_MATERIAL_PIPE_BLENDS == NR_BLEND_CLASSES, "a material pipeline slot for every blend class");
+_Static_assert(OPENPETE_MATERIAL_PIPE_SKY >= NR_BLEND_CLASSES && OPENPETE_MATERIAL_PIPE_DECAL >= NR_BLEND_CLASSES,
+               "no other material pipeline variant on a blend class's slot");
+_Static_assert(OPENPETE_MATERIAL_PORTAL_RIM == NR_BLEND_CLASSES, "a portal-profile slot for every blend class");
 /* The blend classes a family builds per texel STP selection (bit b = class b).
  * Row 0 builds every class and keeps every texel. An ABR 1-3 textured 2D primitive draws its
  * STP-clear texels through the opaque STP-clear member and its STP-set texels
@@ -293,7 +297,8 @@ typedef struct {
  * to the material's result (material_fade_fill): the target (rgb 0..1, a = 1
  * when the run's triangles take the fade, 0 for none) and its depth ramp.
  * hq_a, hq_b and lad are the run's texel fade words and the ladder ramp they
- * read (tex_run_material), so base takes the stock texel fade. */
+ * read (tex_run_material), so base takes the stock texel fade. cls is the
+ * draw's NR_BLEND_* class: base's alpha on an untextured face follows it. */
 typedef struct {
     int32_t tpage_x, tpage_y;
     int32_t clut_x, clut_y;
@@ -307,7 +312,9 @@ typedef struct {
     float   fade_ramp[2];
     uint32_t hq_a, hq_b;
     float   lad[2];
+    uint32_t cls;
 } psx_material_hd;
+_Static_assert(sizeof(psx_material_hd) <= 128, "within the guaranteed maxPushConstantsSize");
 
 /* How many panels the window shows (VRAM + reference). */
 #define NR_PANELS 2
@@ -471,7 +478,7 @@ typedef struct {
  * (the std140 PortalCover block of portal_cover_scene.glsl): fc, this pass's
  * gl_FragCoord -> PSX screen affine (fax, fbx, fay, fby), written at bind
  * time; cnt.x the plane count, cnt.y 1 when the blended cover is on;
- * margin.x the plane-cover margin;
+ * margin.x the plane-cover margin, margin.y a mark of bind_snap_table's;
  * abc the plane's screen field, w = outline point count; bbox and poly the
  * outline, 16 points per plane. Every member is 32-bit; abc holds the
  * planes' double fields rounded to float, the precision the cover test
@@ -5385,7 +5392,13 @@ static const char* snapb_frag_of(const char* frag)
     return NULL;
 }
 
-static rhi_ubo* s_snap_ssbo;   /* the snap table's storage block (bind_snap_table) */
+/* The words of a full snap table (snap_table_pack), and the blocks of its
+ * storage buffer (bind_snap_table): the table for the engine's stages, and
+ * the portal planes with the table behind them for a mod material's actor
+ * profile, once for the opaque faces and once for the blended ones. */
+#define NR_SNAP_TABLE_WORDS ((3 + NR_SNAP_ENTS + 2 * NR_SNAP_PLANES) * 4)
+enum { NR_SNAP_BLOCK_STAGE, NR_SNAP_BLOCK_MATERIAL, NR_SNAP_BLOCK_MATERIAL_BLEND, NR_SNAP_BLOCKS };
+static rhi_ubo* s_snap_ssbo;   /* the snap table's storage blocks (NR_SNAP_BLOCK_*) */
 static int s_snap_stages;      /* the ACTOR twins carry the snap (nr_snap_stages) */
 /** @brief Whether the snap table's storage block exists, creating it on first use on a device with 8 descriptor sets (the table sits at set 7).
  * @param dev Device.
@@ -5393,7 +5406,8 @@ static int s_snap_stages;      /* the ACTOR twins carry the snap (nr_snap_stages
 static int nr_snap_table_block(rhi_device* dev)
 {
     if (!s_snap_ssbo && rhi_device_max_descriptor_sets(dev) >= 8)
-        s_snap_ssbo = rhi_create_ssbo(dev, (uint32_t)((3 + NR_SNAP_ENTS + 2 * NR_SNAP_PLANES) * 16), 1);
+        s_snap_ssbo = rhi_create_ssbo(dev, (uint32_t)(sizeof(nr_cover_block) + NR_SNAP_TABLE_WORDS * sizeof(uint32_t)),
+                                      NR_SNAP_BLOCKS);
     return s_snap_ssbo != NULL;
 }
 /** @brief Whether the ACTOR twins are built with the sunk-pickup depth snap, creating its table block on first use.
@@ -7129,6 +7143,7 @@ int openpete_native_render_init(const openpete_options_t *opts, int win_w, int w
     s_nr.window      = win;
     openpete_native_publish_fullscreen();
     s_nr.dev         = dev;
+    rhi_filter_numbers(dev, openpete_texture_filter_numbers);
     openpete_mods_material_chain_link_pool_set(nr_link_pool_submit);
     s_vsync = rhi_get_vsync(dev);   /* the device's preference, the vsync latch's base */
     op_live_set(&s_vsync_want, s_vsync);
@@ -8470,29 +8485,32 @@ static inline int bw_snap_live(void)
     return s_snap_stages && ps_snap()->ne > 0;
 }
 
-/** @brief Return whether a scene face's textured run draws through a mod material (draw_run_material's resolve).
+static int nr_material_snaps(const openpete_mod_material_gpu_t* mg, int b);
+/** @brief Return whether a blended ACTOR face has a mod material that draws it without the snap (nr_material_snaps).
  * @param st Scene triangle.
- * @return 1 when a material resolves for its tag, else 0. */
-static int scene_tri_material(const scene_tri_t *st)
+ * @return 1 when it has, 0 for a face with no material or one whose material snaps. */
+static int scene_tri_unsnapped(const scene_tri_t *st)
 {
     openpete_mod_material_gpu_t mg;
-    return st->textured && st->blend != 4 && tag_split_on() && st->tag &&
-           openpete_mods_material_resolve(st->tag, OPENPETE_MATERIAL_CONTRACT_SCENE, &mg) >= 0;
+    return tag_split_on() && st->tag &&
+           openpete_mods_material_resolve(st->tag, OPENPETE_MATERIAL_CONTRACT_SCENE, &mg) >= 0 &&
+           !nr_material_snaps(&mg, st->blend);
 }
 
 /** @brief Return the key channel a scene face's vertices carry: koff, or the snap-only key of a blended ACTOR face the blended snap twin draws.
  *
  * The blended snap twin's stage reads a non-aura face's key in the snap
  * alone and contests nothing with it (psx_moby_snap.glsl
- * op_snapb_contest_koff). Every other stage a blended ACTOR face can reach
- * (the cover twin while no snap table entry exists, a mod material's run)
- * contests a key, so there the face keeps koff, 0.
+ * op_snapb_contest_koff), and so does a mod material's actor profile. The
+ * cover twin, which draws the face while no snap table entry exists, and
+ * the other profiles of a material without that one contest a key, so there
+ * the face keeps koff, 0.
  * @param st Scene triangle.
  * @return The channel value. */
 static inline float scene_key_channel(const scene_tri_t *st)
 {
     if (st->skey > 0.25f && st->blend != 0 && st->category == OPENPETE_SCENE_ACTOR &&
-        bw_snap_live() && !scene_tri_material(st))
+        bw_snap_live() && !scene_tri_unsnapped(st))
         return st->skey;
     return st->koff;
 }
@@ -11527,6 +11545,18 @@ static int s_rim_plane;
 /* UBO blocks of bind_cover_block: the cover rule, the inner-rim rule over
  * every plane, and the inner-rim rule over each plane alone. */
 #define NR_COVER_BLOCKS (2 + NR_COVER_PLANES)
+/** @brief Return the composed scene's portal cover planes (ps_cover) with this pass's gl_FragCoord -> PSX screen affine.
+ * @param draw The picture's draw state.
+ * @return The cover rule's block. */
+static nr_cover_block cover_block_of(const nr_draw *draw)
+{
+    nr_cover_block b = *ps_cover();
+    scene_fc_affine fa;
+    scene_fragcoord_affine(draw->view, &fa);
+    b.fc[0] = fa.fax; b.fc[1] = fa.fbx; b.fc[2] = fa.fay; b.fc[3] = fa.fby;
+    return b;
+}
+
 /** @brief Bind the composed scene's portal cover planes at one set of a portal pipeline.
  *
  * The UBO is created on first use. Every block holds the scene's planes
@@ -11550,10 +11580,7 @@ static void bind_cover_block(const nr_draw *draw, uint32_t set, int rim)
     if (!s_cover_ubo)
         s_cover_ubo = rhi_create_ubo(s_nr.dev, (uint32_t)sizeof(nr_cover_block), NR_COVER_BLOCKS);
     if (!s_cover_ubo) return;
-    nr_cover_block b = *ps_cover();
-    scene_fc_affine fa;
-    scene_fragcoord_affine(draw->view, &fa);
-    b.fc[0] = fa.fax; b.fc[1] = fa.fbx; b.fc[2] = fa.fay; b.fc[3] = fa.fby;
+    const nr_cover_block b = cover_block_of(draw);
     const uint64_t fs = rhi_frame_serial(s_nr.dev);
     if (fs != s_serial || memcmp(&b, &s_last, sizeof b) != 0) {
         rhi_ubo_write(s_cover_ubo, 0, &b, (uint32_t)sizeof b);
@@ -11612,29 +11639,46 @@ int openpete_native_snap_pack_live(uint32_t* w, int cap)
     return words;
 }
 
-/** @brief Bind the composed scene's snap table at set 7 of a snap stage.
+/** @brief Bind the composed scene's snap table at set 7 of a snap stage or of a mod material's actor profile.
  *
- * The block is rewritten on the first bind of each RHI frame and again
- * whenever the table or this target's fragment affine differs from the last
- * one written, so a panel pass and a full-extent pass of one present each
- * read their own affine.
- * @param draw The picture's draw state. */
-static void bind_snap_table(const nr_draw *draw)
+ * The actor profile's block holds the scene's portal cover planes ahead of
+ * the table (psx_moby_snap.glsl OP_SNAP_COVER), since the material layout
+ * leaves one set free, and says in margin.y whether it is the blended faces'
+ * (openpete_psx_material.glsl OP_ACTOR_BLEND). A block is rewritten on its first bind of each RHI
+ * frame and again whenever the table, the planes it holds or this target's
+ * fragment affine differ from the last ones written, so a panel pass and a
+ * full-extent pass of one present each read their own affine.
+ * @param draw The picture's draw state.
+ * @param block NR_SNAP_BLOCK_*. */
+static void bind_snap_table(const nr_draw *draw, int block)
 {
-    static uint64_t s_serial = UINT64_MAX;
-    static uint32_t s_ver;
-    static scene_fc_affine s_fa;
-    static uint32_t s_words[(3 + NR_SNAP_ENTS + 2 * NR_SNAP_PLANES) * 4];
+    enum { HEAD = sizeof(nr_cover_block) / sizeof(uint32_t) };
+    static uint64_t s_serial[NR_SNAP_BLOCKS] = { UINT64_MAX, UINT64_MAX, UINT64_MAX };
+    static uint32_t s_ver[NR_SNAP_BLOCKS];
+    static scene_fc_affine s_fa[NR_SNAP_BLOCKS];
+    static uint32_t s_words[NR_SNAP_BLOCKS][HEAD + NR_SNAP_TABLE_WORDS];   /* the planes last written, then the table */
     if (!s_snap_ssbo) return;
     const nr_snap_table* t = ps_snap();
+    uint32_t* const words = s_words[block];
     scene_fc_affine fa;
     scene_fragcoord_affine(draw->view, &fa);
     const uint64_t fs = rhi_frame_serial(s_nr.dev);
-    if (fs != s_serial || t->ver != s_ver || memcmp(&fa, &s_fa, sizeof fa) != 0) {
-        rhi_ubo_write(s_snap_ssbo, 0, s_words, snap_table_pack(t, &fa, s_words));
-        s_serial = fs; s_ver = t->ver; s_fa = fa;
+    int stale = fs != s_serial[block] || t->ver != s_ver[block] || memcmp(&fa, &s_fa[block], sizeof fa) != 0;
+    const int head = block == NR_SNAP_BLOCK_STAGE ? 0 : HEAD;
+    if (head) {
+        nr_cover_block cover = cover_block_of(draw);
+        cover.margin[1] = block == NR_SNAP_BLOCK_MATERIAL_BLEND;
+        uint32_t planes[HEAD];
+        memcpy(planes, &cover, sizeof planes);
+        stale |= memcmp(planes, words, sizeof planes) != 0;
+        memcpy(words, planes, sizeof planes);
     }
-    rhi_ubo_bind_at(s_nr.dev, s_snap_ssbo, 7, 0);
+    if (stale) {
+        const uint32_t n = snap_table_pack(t, &fa, words + head);
+        rhi_ubo_write(s_snap_ssbo, (uint32_t)block, words, (uint32_t)head * (uint32_t)sizeof(uint32_t) + n);
+        s_serial[block] = fs; s_ver[block] = t->ver; s_fa[block] = fa;
+    }
+    rhi_ubo_bind_at(s_nr.dev, s_snap_ssbo, 7, (uint32_t)block);
 }
 
 /** @brief Whether a pipeline is a snap stage, which reads the snap table at set 7.
@@ -11743,7 +11787,7 @@ static void bind_scene_form(const nr_draw *draw, rhi_pipeline* p, int form)
     rhi_bind_pipeline_form(s_nr.dev, p, form);
     const nr_cover_twin* const tw = nr_cover_entry(p);
     if (tw) bind_cover_block(draw, 5, tw->rim);
-    if (nr_is_snap_pipe(p)) bind_snap_table(draw);
+    if (nr_is_snap_pipe(p)) bind_snap_table(draw, NR_SNAP_BLOCK_STAGE);
     rhi_pipeline* const st = tw ? tw->stock : nr_shell_stock_of(p);
     if (!tw && nr_is_shell_twin(p)) {
         rhi_bind_depth_tex_pair(s_nr.dev, s_nr.moby_shell_rt, s_nr.moby_shell_rt, 5);
@@ -12434,11 +12478,10 @@ void openpete_native_visible_y_bounds(float *ylo, float *yhi) OP_REQUIRES_SHARED
  * bucket table above the partition loop in draw_native_scene). */
 #define TX_BUCKETS 15
 /* Marks of a scene triangle for the emission-ordered blended-world block.
- * BW_DEFERRED: the untextured bucket build deferred it into a mod material span; it
- * draws from that span at its group's slot, so the block leaves it out. BW_FRONT: the
- * game emits it before the terrain feed and the block draws it behind (bw_mark_front). */
+ * BW_FRONT: the game emits it before the terrain feed and the block draws it
+ * behind (bw_mark_front). */
 #define s_bw_mark ((uint8_t *)s_cz_bwdef.data)
-enum { BW_DEFERRED = 1, BW_FRONT = 2 };
+enum { BW_FRONT = 1 };
 /* Flat-HUD within-layer painter order (cz_emit_hud):
  * back-to-front by centroid z, ties broken by submission index so equal-z runs
  * (all the 2D-UI content at z=0) keep submission order - a STABLE descending
@@ -12953,18 +12996,18 @@ static int ut_emit_deferred(const nr_clip_map *map, int gi, const scene_tri_t* s
 typedef enum {
     NR_MAT_SCENE = 0,   /* walked scene runs and untextured spans: pipeline_slot[blend], or MARK */
     NR_MAT_PORTAL,      /* the portal profile: pipeline_portal_slot[pslot]                       */
-    NR_MAT_SKY,         /* portal sky: pipeline_slot[4]                                          */
+    NR_MAT_SKY,         /* portal sky: pipeline_slot[OPENPETE_MATERIAL_PIPE_SKY]                 */
     NR_MAT_DECAL,       /* the moby-shadow decal profile: pipeline_slot[OPENPETE_MATERIAL_PIPE_DECAL] */
-    NR_MAT_ACTOR        /* the opaque ACTOR group's actor profile: pipeline_actor_slot[mark]           */
+    NR_MAT_ACTOR        /* the actor profile: pipeline_actor_slot[mark], or a blended class's slot     */
 } nr_mat_kind;
 typedef struct {
     nr_mat_kind kind;
-    int blend_class;    /* the group's blend class, 0 opaque to 3 subtract (SCENE, PORTAL) */
+    int blend_class;    /* the group's blend class, NR_BLEND_* (SCENE, PORTAL, ACTOR)      */
     int pslot;          /* portal slot (PORTAL)                                            */
     int mark;           /* stencil-MARK variant (SCENE, ACTOR: the MARK slot; PORTAL: the stencil) */
 } nr_mat_req;
 /* The most requests nr_scene_reqs writes for one material. */
-#define NR_SCENE_REQS_MAX 13
+#define NR_SCENE_REQS_MAX 15   /* also what a material with every profile takes */
 
 static void nr_material_bind(const nr_draw *draw, const openpete_mod_material_gpu_t* mg, int portal, int actor);
 static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q);
@@ -12977,9 +13020,9 @@ static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q);
 static void** nr_material_slot(const openpete_mod_material_gpu_t* mg, const nr_mat_req* q) {
     switch (q->kind) {
     case NR_MAT_PORTAL: return mg->pipeline_portal_slot[q->pslot];
-    case NR_MAT_SKY:    return mg->pipeline_slot[4];
+    case NR_MAT_SKY:    return mg->pipeline_slot[OPENPETE_MATERIAL_PIPE_SKY];
     case NR_MAT_DECAL:  return mg->pipeline_slot[OPENPETE_MATERIAL_PIPE_DECAL];
-    case NR_MAT_ACTOR:  return mg->pipeline_actor_slot[q->mark & 1];
+    case NR_MAT_ACTOR:  return mg->pipeline_actor_slot[q->blend_class ? OPENPETE_MATERIAL_ACTOR_BLEND + q->blend_class : (q->mark & 1)];
     default:            return q->mark ? mg->pipeline_mark_slot : mg->pipeline_slot[q->blend_class];
     }
 }
@@ -13404,8 +13447,8 @@ static int nr_twin_wanted(void) {
  * fallbacks, the group's blend class inherited (a blended class does not
  * write depth: blended groups are painter-ordered), depth tested, the MARK
  * stencil when asked; PORTAL adds the cover planes at set 7 and the
- * fragment stage's portal profile. ACTOR is SCENE's opaque description with
- * the fragment stage's actor profile. SKY: opaque, depth tested without depth
+ * fragment stage's portal profile. ACTOR is SCENE's description with the
+ * fragment stage's actor profile. SKY: opaque, depth tested without depth
  * writes (the sky must not occlude what shows through the aperture) and the
  * stencil TEST against the aperture mask, which confines the sky to the
  * portal's opening. DECAL: the shadow_decal_tex stages as fallbacks,
@@ -13427,7 +13470,7 @@ static void* nr_material_pipe(const openpete_mod_material_gpu_t* mg, const nr_ma
     void** slot = nr_material_slot(mg, q);
     if (*slot && *slot != OPENPETE_POSTFX_PIPE_PENDING) return *slot;
     s_flip_plant.made += !*slot && s_flip_plant.step == 2;
-    const int b = (q->blend_class >= 0 && q->blend_class < 4) ? q->blend_class : 0;
+    const int b = (q->blend_class >= 0 && q->blend_class < NR_BLEND_CLASSES) ? q->blend_class : 0;
     rhi_pipeline_desc md = {
         .vert_spv = "psx_scene.vert.spv",
         .frag_spv = "psx_scene.frag.spv",
@@ -13484,47 +13527,69 @@ uint64_t openpete_native_material_ground_stage(struct openpete_mod_twin* t) {
     return openpete_mods_twin_stage(t, OPENPETE_MOD_TWIN_TERRAIN);
 }
 
-/** @brief Return whether a material draw takes the material's actor profile: an opaque draw whose group pipe is an opaque ACTOR twin, of a material with an actor profile, on a device that holds the snap table.
+/** @brief Return whether a material draw takes the material's actor profile: a draw whose group pipe is an opaque ACTOR twin or a blended snap twin, of a material with an actor profile, on a device that holds the snap table.
  *
- * The group pipe is a twin exactly where the stock draw exports the
- * tie-pull depth (nr_shell_twin_of), so the material draw exports it where
+ * The group pipe is a twin exactly where the stock draw exports a depth
+ * (nr_shell_twin_of, nr_snap_twin_of), so the material draw exports it where
  * the stock draw does. The profile reads the snap table at set 7
  * (psx_moby_snap.glsl); with OPENPETE_MOBY_SNAP off the table is empty and
  * the snap moves nothing.
  * @param mg Resolved mod material.
  * @param group The pipe the group's stock draws use.
- * @param blend_class The group's blend class.
  * @return 1 for the actor profile, else 0. */
-static int nr_material_actor(const openpete_mod_material_gpu_t* mg, rhi_pipeline* group,
-                             int blend_class) {
-    return blend_class == 0 && mg->frag_actor_spv && group && nr_shell_stock_of(group) != group &&
-           nr_snap_table_block(s_nr.dev);
+static int nr_material_actor(const openpete_mod_material_gpu_t* mg, rhi_pipeline* group) {
+    const nr_cover_twin* tw = nr_cover_entry(group);
+    const int twin = tw ? group == tw->snap : group && nr_shell_stock_of(group) != group;
+    return twin && mg->frag_actor_spv && nr_snap_table_block(s_nr.dev);
+}
+
+/** @brief Return whether a material draws the blended moby faces of a class through its actor profile while the snap table holds an entry.
+ *
+ * It does not without that profile (a prebuilt module, a profile that did not
+ * compile or was refused, a combined module without one), after its pipeline
+ * failed, and in a live present until its pipeline and the portal profile's are
+ * there: its other profiles draw the faces then, without the snap. A face so
+ * goes from stock to the material once, whether a pickup rests in the ground in
+ * this present or not.
+ * The answer holds from the packing of a face, which chooses its key by it
+ * (scene_key_channel), to its draw: a live present installs late compiles
+ * before it packs.
+ * @param mg Resolved mod material.
+ * @param b Blend class, 1 and up.
+ * @return 1 when it does, else 0. */
+static int nr_material_snaps(const openpete_mod_material_gpu_t* mg, int b) {
+    if (!mg->frag_actor_spv) return 0;
+    void* const v = *mg->pipeline_actor_slot[OPENPETE_MATERIAL_ACTOR_BLEND + b];
+    if (v == PFX_PIPE_FAILED || late_sync()) return v != PFX_PIPE_FAILED;
+    void* const portal = mg->frag_portal_spv ? *mg->pipeline_portal_slot[b] : v;
+    return nr_pipe_of(v) && portal && portal != OPENPETE_POSTFX_PIPE_PENDING;
+}
+
+/** @brief Return whether a material's portal profile can draw a run: the module stands, the device binds its set, and a combined module's has every member of the run's chain.
+ * @param mg Resolved mod material.
+ * @return 1 when it can, else 0. */
+static int nr_material_covers(const openpete_mod_material_gpu_t* mg) {
+    unsigned char blk[OPENPETE_MATERIAL_CHAIN_BLOCK_BYTES];
+    return mg->frag_portal_spv && rhi_device_max_descriptor_sets(s_nr.dev) >= 8u &&
+           (mg->chain < 0 || openpete_mods_material_chain_block(mg->chain, 1, NULL, 0, blk) == 0);
 }
 
 /** @brief Return whether an untextured bucket draws its deferred material spans.
  *
  * Deferring a triangle removes it from the plain span, so one predicate
  * decides both the deferral and the draw, and a bucket that defers always
- * draws the spans. Group 1, the untextured SUBTRACT group, is Spyro's
+ * draws the spans: the opaque WORLD, ACTOR and PLAYER groups and the SKY.
+ * Group 1, the untextured SUBTRACT group, is Spyro's
  * depth-aware silhouette decal: its fragment stage owns per-pixel
  * occlusion, which a plain material would delete, and its vertex interface
- * is its own, so it takes no spans. Blend class 4 (quarter-additive) has no
- * material slot. SKY takes spans. Every other group takes spans when it is
- * blended or its category is WORLD, ACTOR or PLAYER; blended spans reshade
- * only, since draw_ut_mat_spans inherits the group's blend and depth-write
- * policy. SKY's stock span and its material spans draw under the same
+ * is its own, so it takes no spans. The blended groups' faces draw their
+ * materials in the blended-world block (bw_draw_untextured). SKY's stock
+ * span and its material spans draw under the same
  * condition; any path that draws ut_count[gi] also draws
  * draw_ut_mat_spans(gi) under that condition.
  * @param gi Group index, or UT_BUCKET_SKY.
- * @param gb The group's blend class.
- * @param gc The group's category.
  * @return 1 when the bucket defers and draws material spans, else 0. */
-static int ut_mat_spans_ok(int gi, int gb, int gc) {
-    if (gi == 1 || gb == 4) return 0;
-    if (gi == UT_BUCKET_SKY) return 1;
-    return gb != 0 || gc == OPENPETE_SCENE_WORLD ||
-           gc == OPENPETE_SCENE_ACTOR || gc == OPENPETE_SCENE_PLAYER;
-}
+static int ut_mat_spans_ok(int gi) { return gi == 0 || gi == 2 || gi == 3 || gi == UT_BUCKET_SKY; }
 
 /** @brief Draw one untextured bucket's deferred mod-material spans.
  *
@@ -13533,26 +13598,13 @@ static int ut_mat_spans_ok(int gi, int gb, int gc) {
  * at location 1, is the mod-material fragment contract for textured and
  * untextured draws), and a stencil-MARK twin for the hole-fill WORLD and
  * ACTOR groups so overridden coverage still masks the LP fill. A span whose
- * material fails to resolve or build, or whose compile is pending, draws with the stock pipe. The
- * pipeline inherits the group's blend class, so a material changes colour
- * math and never how the group composites; the quarter-add class has no
- * material slot, and a group drawn with it draws no spans here.
+ * material fails to resolve or build, or whose compile is pending, draws with the stock pipe.
+ * Every bucket with spans is opaque (ut_mat_spans_ok).
  * @param draw The picture's draw state.
  * @param gi Untextured bucket index.
  * @param stock Pipe a span falls back to.
- * @param want_mark Nonzero to draw through the stencil-MARK twin.
- * @param blend_class The group's blend class, 0 opaque to 4 quarter-add;
- *        out of range reads as 0. */
-static void draw_ut_mat_spans(const nr_draw *draw, int gi, rhi_pipeline* stock, int want_mark,
-                              int blend_class) {
-    /* Reshade-only: a material replaces the group's COLOUR MATH, never how
-     * the group composites, so the pipeline it builds inherits this group's
-     * blend. Anything else would let a mod silently reorder or re-composite
-     * geometry the painter order depends on. */
-    if (blend_class < 0 || blend_class > 4) blend_class = 0;
-    /* The material ABI caches one pipeline per blend slot and has no slot for
-     * the quarter-add class, so a group drawn that way keeps the stock pipe. */
-    if (blend_class == 4) return;
+ * @param want_mark Nonzero to draw through the stencil-MARK twin. */
+static void draw_ut_mat_spans(const nr_draw *draw, int gi, rhi_pipeline* stock, int want_mark) {
     int bound = 0;
     for (int si = 0; si < s_utmat_n; si++) {
         if (s_utmat[si].gi != gi || s_utmat[si].count <= 0) continue;
@@ -13561,8 +13613,8 @@ static void draw_ut_mat_spans(const nr_draw *draw, int gi, rhi_pipeline* stock, 
         openpete_mod_material_gpu_t mg;
         if (s_utmat[si].tag && openpete_mods_material_resolve(s_utmat[si].tag, OPENPETE_MATERIAL_CONTRACT_SCENE, &mg) >= 0) {
             rhi_pipe_site_visit(RHI_PIPE_SITE_MOD_MATERIAL, 1);
-            const int actor = nr_material_actor(&mg, stock, blend_class);
-            const nr_mat_req q = { actor ? NR_MAT_ACTOR : NR_MAT_SCENE, blend_class, 0, want_mark };
+            const int actor = nr_material_actor(&mg, stock);
+            const nr_mat_req q = { actor ? NR_MAT_ACTOR : NR_MAT_SCENE, 0, 0, want_mark };
             pipe = nr_pipe_of(nr_material_pipe(&mg, &q));
             if (pipe) {
                 bind_scene_pipe(draw, pipe);
@@ -13570,7 +13622,7 @@ static void draw_ut_mat_spans(const nr_draw *draw, int gi, rhi_pipeline* stock, 
                 if (s_nr.mat_pack_dummy)   /* op_pack_tex: no pack art for gouraud */
                     rhi_bind_texture_set(s_nr.dev, s_nr.mat_pack_dummy, 1);
                 bind_material_keys();
-                nr_material_bind(draw, &mg, 0, actor);
+                nr_material_bind(draw, &mg, 0, actor ? NR_SNAP_BLOCK_MATERIAL : 0);
                 psx_material_hd zm;                     /* bpp 0 = untextured */
                 memset(&zm, 0, sizeof zm);
                 material_fade_fill(&zm, s_utmat[si].fade);
@@ -14049,21 +14101,17 @@ static void texsel_draw_forensics(const scene_tri_t* s0, int allow_override, int
  * With @p portal set the pipeline is the material's portal profile (the
  * fragment stage compiled with OP_PROFILE_PORTAL, the cover planes at set
  * 7), cached in its portal slots: per blend class for the cover rule, one
- * slot and its MARK twin for the inner-rim rule. A material without a
- * portal profile, and a device that binds fewer than 8 descriptor sets,
- * have no such pipeline: the run then draws through the engine's portal
- * twin without the material. With @p actor set (and no portal) the
+ * slot and its MARK twin for the inner-rim rule; the caller has asked
+ * nr_material_covers. With @p actor set (and no portal) the
  * pipeline is the material's actor profile, cached in its actor slots.
  * @param mg Resolved mod material.
  * @param ov_mark Nonzero for the stencil-MARK variant.
  * @param blend_class Blend class index into k_blend_class_rhi, 0 opaque.
  * @param portal 0 none, 1 the blended cover rule, 2 the inner-rim rule.
  * @param actor Nonzero for the actor profile (nr_material_actor).
- * @return The pipeline, or NULL when it has no portal profile, its build failed, or its compile is pending. */
+ * @return The pipeline, or NULL when its build failed or its compile is pending. */
 static rhi_pipeline* material_run_pipe(const openpete_mod_material_gpu_t* mg,
                                        int ov_mark, int blend_class, int portal, int actor) {
-    if (portal && (!mg->frag_portal_spv || rhi_device_max_descriptor_sets(s_nr.dev) < 8u))
-        return NULL;
     const int pslot = portal == 2 ? (ov_mark ? OPENPETE_MATERIAL_PORTAL_RIM_MARK
                                              : OPENPETE_MATERIAL_PORTAL_RIM)
                                   : blend_class;
@@ -14129,7 +14177,7 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
     }
 }
 
-/** @brief Draw a textured run with its mod material when the run's provenance tag resolves to a registered selector.
+/** @brief Draw a run with its mod material when the run's provenance tag resolves to a registered selector.
  *
  * The whole run draws with the mod pipeline in the same bucket, pass and
  * depth; scheduling is engine-owned, and runs are tag-pure because the
@@ -14141,10 +14189,14 @@ static void draw_material_pack_walk(const tex_run* r, psx_material_hd* mh,
  * can stand on several, and @p restore comes back in it.
  * When @p restore is a portal twin (nr_cover_entry) the run draws through
  * the material's portal profile with the cover planes at set 7, so it keeps
- * the twin's discard; a material without one leaves the run to the twin.
- * When @p restore is an opaque ACTOR twin the run draws through the
- * material's actor profile (nr_material_actor), so it keeps the twin's
- * tie-pull depth export.
+ * the twin's discard; a material without one (nr_material_covers) leaves a
+ * textured run to the twin and draws an untextured one through its stock
+ * profile, over a preview in front of it.
+ * When @p restore is an opaque ACTOR twin or a blended snap twin the run
+ * draws through the material's actor profile (nr_material_actor), so it keeps
+ * the twin's depth export; where the material does not snap
+ * (nr_material_snaps) a snap twin's run draws as a cover twin's, its faces
+ * packed for that. An untextured run carries material words of 0 (bpp 0).
  * @param draw The picture's draw state.
  * @param r The run.
  * @param ov_mark Nonzero to build the stencil-MARK pipeline variant.
@@ -14161,17 +14213,18 @@ static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark,
     openpete_mod_material_gpu_t mg;
     if (openpete_mods_material_resolve(s0->tag, OPENPETE_MATERIAL_CONTRACT_SCENE, &mg) < 0) return 0;
     const nr_cover_twin* tw = nr_cover_entry(restore);
-    const int portal = tw ? (tw->rim ? 2 : 1) : 0;
-    if (mg.chain >= 0 && portal) {
-        /* A chain whose portal module lacks a member leaves the run to the twin. */
-        unsigned char blk[OPENPETE_MATERIAL_CHAIN_BLOCK_BYTES];
-        if (openpete_mods_material_chain_block(mg.chain, 1, NULL, 0, blk) != 0) return 0;
+    int actor = nr_material_actor(&mg, restore);
+    if (actor && tw && !nr_material_snaps(&mg, blend_class)) {
+        (void)material_run_pipe(&mg, 0, blend_class, 0, 1);   /* asks for it: it draws from a later present on */
+        actor = 0;
     }
-    const int actor = !portal && nr_material_actor(&mg, restore, blend_class);
+    if (tw && !actor && !s0->textured && !nr_material_covers(&mg)) tw = NULL;
+    const int portal = tw && !actor ? (tw->rim ? 2 : 1) : 0;
+    if (portal && !nr_material_covers(&mg)) return 0;
     rhi_pipeline* pipe = material_run_pipe(&mg, ov_mark, blend_class, portal, actor);
     if (!pipe) return 0;
     bind_scene_form(draw, pipe, r->form);
-    tex_run_note(r->scene, r->tri0, r->ntri);
+    if (s0->textured) tex_run_note(r->scene, r->tri0, r->ntri);
     if (portal) bind_cover_block(draw, 7, portal == 2);
     rhi_bind_texture_set(s_nr.dev, s_nr.vram_tex, 0);
     rhi_texture* pack_bound = s_nr.mat_pack_dummy;
@@ -14180,7 +14233,7 @@ static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark,
     bind_material_keys();
     /* engine block 0 + the per-instance slot's mod block (block 1+slot;
      * slot 0 = declarative binds the engine block as the mod block too). */
-    nr_material_bind(draw, &mg, portal, actor);
+    nr_material_bind(draw, &mg, portal, !actor ? 0 : blend_class ? NR_SNAP_BLOCK_MATERIAL_BLEND : NR_SNAP_BLOCK_MATERIAL);
     psx_material_hd mh;
     memset(&mh, 0, sizeof mh);
     mh.tpage_x = r->m.tpage_x; mh.tpage_y = r->m.tpage_y;
@@ -14188,6 +14241,7 @@ static int draw_run_material(const nr_draw *draw, const tex_run* r, int ov_mark,
     mh.bpp = r->m.bpp;
     mh.hq_a = r->m.hqfog_a; mh.hq_b = r->m.hqfog_b;
     mh.lad[0] = r->m.lad_ts; mh.lad[1] = r->m.lad_tb;
+    mh.cls = (uint32_t)blend_class;
     material_fade_fill(&mh, s0->fog_target);
     /* Not for bpp-32 runs: mod-registered textures have no registry
      * identity. */
@@ -14461,8 +14515,7 @@ static int draw_other_run(const nr_draw *draw, const tex_run* r, int allow_overr
  * blend_class is the caller group's PSX ABR+1 class (0 opaque, 1 average,
  * 2 additive, 3 subtract, 4 quarter-add; out of range reads as 0). An
  * override inherits it rather than choosing, so a material changes colour
- * math and never how the run composites; quarter-add has no material slot
- * and disables overrides. Blended groups are painter-ordered: the override
+ * math and never how the run composites. Blended groups are painter-ordered: the override
  * swaps the pipeline for a contiguous run in place and draws it in the same
  * slot, so submission order survives.
  *
@@ -14487,8 +14540,7 @@ static void draw_tex_runs(const nr_draw *draw, int first_vert, int vert_count, i
                           const scene_tri_t* scene, rhi_pipeline* const* pipes,
                           int npipes, rhi_pipeline* hd_pipe, int allow_override,
                           int blend_class) {
-    if (blend_class < 0 || blend_class > 4) blend_class = 0;
-    if (blend_class == 4) allow_override = 0;   /* no material slot for quarter-add */
+    if (blend_class < 0 || blend_class >= NR_BLEND_CLASSES) blend_class = 0;
     rhi_pipeline* const hd_stock = nr_shell_stock_of(hd_pipe);
     const int hd_defer_ok = hd_stock == s_pipes.hd_cutout_pipe ||
                             hd_stock == s_pipes.hd_cutout_mark_pipe;
@@ -15164,7 +15216,7 @@ static void draw_backdrop_fills(const nr_draw *draw, uint32_t bg, const int* ut_
             rhi_draw(s_nr.dev, (uint32_t)ut_count[UT_BUCKET_SKY],
                      (uint32_t)ut_first[UT_BUCKET_SKY]);
         }
-        draw_ut_mat_spans(draw, UT_BUCKET_SKY, s_pipes.gouraud_pipe, 0, 0); /* opaque backdrop */
+        draw_ut_mat_spans(draw, UT_BUCKET_SKY, s_pipes.gouraud_pipe, 0); /* opaque backdrop */
         rhi_gpu_zone_end(s_nr.dev);
     }
 }
@@ -15496,6 +15548,35 @@ static int blended_world_tri(const scene_tri_t* s) {
     return 1;
 }
 
+/** @brief Draw an untextured run of the blended-world block, each stretch of one tag that resolves to a mod material through it (draw_run_material), the rest through the run's pipeline.
+ *
+ * The stretches draw in the run's order. Without a tag split the run is one
+ * draw.
+ * @param draw The picture's draw state.
+ * @param scene Scene triangles.
+ * @param base The run's first entry of s_txscene.
+ * @param first_vert First vertex of the run.
+ * @param ntri Its triangles.
+ * @param bl Its blend class.
+ * @param pipe Its pipeline, bound by the caller. */
+static void bw_draw_untextured(const nr_draw *draw, const scene_tri_t* scene, int base, int first_vert,
+                               int ntri, int bl, rhi_pipeline* pipe) {
+    int plain = 0;   /* the first triangle not drawn yet */
+    for (int i = 0, run = 1; tag_split_on() && i < ntri; i += run) {
+        const scene_tri_t* s0 = &scene[s_txscene[base + i]];
+        const uint32_t tag = ut_mask_tag(s0->tag);
+        for (run = 1; i + run < ntri; run++) {
+            const scene_tri_t* s = &scene[s_txscene[base + i + run]];
+            if (ut_mask_tag(s->tag) != tag || s->fog_target != s0->fog_target) break;
+        }
+        if (!s0->tag || !ut_tag_resolves(tag)) continue;
+        if (i > plain) rhi_draw(s_nr.dev, (uint32_t)(i - plain) * 3u, (uint32_t)(first_vert + plain * 3));
+        const tex_run r = { .scene = scene, .tri0 = base + i, .ntri = run, .vert0 = (uint32_t)(first_vert + i * 3) };
+        plain = draw_run_material(draw, &r, 0, bl, 0, pipe) ? i + run : i;
+    }
+    if (ntri > plain) rhi_draw(s_nr.dev, (uint32_t)(ntri - plain) * 3u, (uint32_t)(first_vert + plain * 3));
+}
+
 /** @brief Draw one run of the emission-ordered blended-world block: one class and texturing mode, one pipeline bind.
  *
  * The pipeline tables are indexed by blend class minus one (alpha,
@@ -15538,7 +15619,7 @@ static void bw_draw_run(const nr_draw *draw, const scene_tri_t* scene, int tx_st
     if (bl == 3) rhi_set_depth_bias(s_nr.dev, 0.0f, 0.0f, 0.0f);
     if (!textured) {
         rhi_bind_vertex_buffer(s_nr.dev, s_nr.scene_vb);
-        rhi_draw(s_nr.dev, (uint32_t)vert_count, (uint32_t)first_vert);
+        bw_draw_untextured(draw, scene, (first_vert - tx_start) / 3, first_vert, vert_count / 3, bl, pipe);
         return;
     }
     rhi_bind_vram(s_nr.dev, s_nr.vram_tex);
@@ -15680,7 +15761,8 @@ static int bw_snap_tri(const scene_tri_t* t, int snap_on)
  * One line per block draw: the block's blended ACTOR faces, those whose
  * vertices carry a snap-only key (scene_key_channel), and those of them
  * whose moby holds a snap table entry, which the blended snap twin can move
- * (op_snap_entry: the ordinal of a ranked face, else the moby identity).
+ * (op_snap_entry: the ordinal of a ranked face, else the moby identity),
+ * the last in all and by blend class.
  * @param scene Scene triangles.
  * @param base Offset of the block in s_txscene.
  * @param ntri Triangle count of the block.
@@ -15691,7 +15773,7 @@ static void bw_snapb_census(const scene_tri_t* scene, int base, int ntri, int sn
     if (s_on < 0) { const char* e = op_envrow_get("OPENPETE_SNAPB_CENSUS"); s_on = e && *e == '1'; }
     if (!s_on) return;
     const nr_snap_table* tab = ps_snap();
-    int actor = 0, keyed = 0, listed = 0;
+    int actor = 0, keyed = 0, listed = 0, by[NR_BLEND_CLASSES] = { 0 };
     for (int i = 0; i < ntri; i++) {
         const scene_tri_t* t = &scene[s_txscene[base + i]];
         if (t->category != OPENPETE_SCENE_ACTOR || t->blend == 0) continue;
@@ -15703,11 +15785,13 @@ static void bw_snapb_census(const scene_tri_t* scene, int base, int ntri, int sn
         for (int k = 0; k < tab->ne; k++)
             if (ranked ? (int)tab->ent[k].mord == t->mordinal : tab->ent[k].mid == t->mid) {
                 listed++;
+                by[t->blend]++;
                 break;
             }
     }
-    fprintf(stderr, "[snapb] frame=%u snap_on=%d table_ents=%d blended_actor=%d keyed=%d listed=%d\n",
-            ps_frame(), snap_on, tab->ne, actor, keyed, listed);
+    fprintf(stderr, "[snapb] frame=%u snap_on=%d table_ents=%d blended_actor=%d keyed=%d listed=%d avg=%d add=%d sub=%d qadd=%d\n",
+            ps_frame(), snap_on, tab->ne, actor, keyed, listed, by[NR_BLEND_AVG], by[NR_BLEND_ADD],
+            by[NR_BLEND_SUB], by[NR_BLEND_QADD]);
 }
 
 /* The blended-world block as draw_blended_world received it, and where the
@@ -16976,9 +17060,8 @@ static void census_shot_write(const char *base, int dump)
  *   4 ALPHA         (blend 1)              ABR0 semi-transparent
  *   5 ADDITIVE      (blend 2)              ABR1 flame / glows
  *   6 QUARTER-ADD   (blend 4)              ABR3 glass (last)
- * Groups 4 to 6 keep no plain bucket content: their triangles draw from the
- * emission-ordered blended-world block at gi 4, except those deferred into
- * a mod material span. The untextured HUD (depth-test off) sits between
+ * Groups 4 to 6 keep no bucket content: their triangles draw from the
+ * emission-ordered blended-world block at gi 4, mod materials included. The untextured HUD (depth-test off) sits between
  * the ACTOR and PLAYER groups, the PSX OT order of the near-slot UI. */
 
 /* The layered groups' blend class, category (negative for any), and the
@@ -16999,9 +17082,8 @@ static const struct { int blend, gcat, utb, txb; } k_cz_group[7] = {
  * untextured and textured pipelines. */
 typedef struct { int blend, gcat, utb, txb; rhi_pipeline *utex, *tex; } cz_group_t;
 
-/* Bucket slots of a compose. A scene triangle belongs to at most three: an
- * untextured primary slot, a material-span candidate slot of a blended
- * group (CS_D0 + 4 or 5), and a textured-block slot (CS_TX0 + bucket; the
+/* Bucket slots of a compose. A scene triangle belongs to at most two: an
+ * untextured primary slot and a textured-block slot (CS_TX0 + bucket; the
  * blended-world block, bucket 11, also takes untextured triangles). A
  * candidate slot (CS_D0 + gi, CS_DSKY) holds the triangles whose tag
  * resolves to a mod material; whether the bucket defers them is decided
@@ -17059,9 +17141,9 @@ typedef struct {
 
 /** @brief Return the layered group an untextured triangle of a blend class packs into, or -1.
  *
- * The HUD, HUD3D and HUD_PANEL categories draw in the HUD passes. Blend
- * classes 1, 2 and 4 take groups 4, 5 and 6 whatever the category; class 3
- * takes group 1 for a SHADOW triangle only. An opaque triangle takes group
+ * The HUD, HUD3D and HUD_PANEL categories draw in the HUD passes. A
+ * blended triangle draws from the blended-world block and packs into no group,
+ * but for a SHADOW triangle of class 3, which takes group 1. An opaque triangle takes group
  * 0, 2 or 3 by its WORLD, ACTOR or PLAYER category unless it carries the
  * portal inner-rim mark, which packs into a rim bucket.
  * @param st The triangle.
@@ -17072,13 +17154,7 @@ static int cz_group_of(const scene_tri_t* st, int b)
     const int c = st->category;
     if (c == OPENPETE_SCENE_HUD || c == OPENPETE_SCENE_HUD3D || c == OPENPETE_SCENE_HUD_PANEL)
         return -1;
-    switch (b) {
-    case 1: return 4;
-    case 2: return 5;
-    case 4: return 6;
-    case 3: return c == OPENPETE_SCENE_SHADOW ? 1 : -1;
-    default: break;
-    }
+    if (b) return b == 3 && c == OPENPETE_SCENE_SHADOW ? 1 : -1;
     if (st->portal_rim) return -1;
     return c == OPENPETE_SCENE_WORLD ? 0 : c == OPENPETE_SCENE_ACTOR ? 2
          : c == OPENPETE_SCENE_PLAYER ? 3 : -1;
@@ -17091,12 +17167,10 @@ static int cz_group_of(const scene_tri_t* st, int b)
  * when the bucket is emitted.
  * @param st The triangle.
  * @param bucket Group index or UT_BUCKET_SKY.
- * @param gb The bucket's blend class.
- * @param gc The bucket's category.
  * @return 1 when deferred, else 0. */
-static int cz_defers(const scene_tri_t* st, int bucket, int gb, int gc)
+static int cz_defers(const scene_tri_t* st, int bucket)
 {
-    return ut_mat_spans_ok(bucket, gb, gc) && st->tag && ut_tag_resolves(st->tag);
+    return ut_mat_spans_ok(bucket) && st->tag && ut_tag_resolves(st->tag);
 }
 
 /** @brief Print a PLAYER-group triangle in the upper screen band under OPENPETE_PLY_VBDBG, at most 40 lines.
@@ -17134,7 +17208,7 @@ static unsigned cz_ut_slot(const scene_tri_t* st, int split)
     const int u = utc_class(st);
     if (u >= 0) return (unsigned)(CS_UTC0 + u);
     if (c == OPENPETE_SCENE_SKY)
-        return split && cz_defers(st, UT_BUCKET_SKY, 0, OPENPETE_SCENE_SKY) ? CS_DSKY : CS_SKY;
+        return split && cz_defers(st, UT_BUCKET_SKY) ? CS_DSKY : CS_SKY;
     if (c == OPENPETE_SCENE_PORTAL_MASK) return CS_PMASK;
     if (c == OPENPETE_SCENE_PORTAL_CYCLORAMA) return CS_PSKY;
     return CS_NONE;
@@ -17172,14 +17246,14 @@ static int cz_tx_bucket(const scene_tri_t* st)
     }
 }
 
-/** @brief Compute a triangle's bucket slots: primary in bits 0-7, span candidate in 8-15, textured block in 16-23, CS_NONE where absent.
+/** @brief Compute a triangle's bucket slots: primary in bits 0-7, textured block in 8-15, CS_NONE where absent.
  * @param st The triangle.
  * @param t Its scene index.
  * @param split tag_split_on().
  * @return The packed slots. */
 static uint32_t cz_classify_tri(const scene_tri_t* st, int t, int split)
 {
-    unsigned pri = CS_NONE, sec = CS_NONE, tx = CS_NONE;
+    unsigned pri = CS_NONE, tx = CS_NONE;
     if (blended_world_tri(st)) tx = CS_TX0 + 11;
     else if (st->textured) {
         const int b = cz_tx_bucket(st);
@@ -17190,15 +17264,10 @@ static uint32_t cz_classify_tri(const scene_tri_t* st, int t, int split)
         if (b < 0 || b > 4) b = 0;
         const int gi = cz_group_of(st, b);
         if (gi == 3) cz_player_vb_dbg(st, t);
-        const int def = gi >= 0 && split &&
-                        cz_defers(st, gi, k_cz_group[gi].blend, k_cz_group[gi].gcat);
-        if (gi >= 0 && gi <= 3) pri = (unsigned)((def ? CS_D0 : CS_G0) + gi);
-        else {
-            if (def) sec = (unsigned)(CS_D0 + gi);
-            pri = cz_ut_slot(st, split);
-        }
+        if (gi >= 0) pri = (unsigned)((split && cz_defers(st, gi) ? CS_D0 : CS_G0) + gi);
+        else pri = cz_ut_slot(st, split);
     }
-    return pri | sec << 8 | tx << 16;
+    return pri | tx << 8;
 }
 
 /** @brief Classify every scene triangle into its slots (s_cz_code) and count each slot's members. */
@@ -17208,7 +17277,7 @@ static void compose_classify(compose_t* c)
     for (int t = 0; t < c->scene_n; t++) {
         const uint32_t code = cz_classify_tri(&c->scene[t], t, c->split);
         s_cz_code[t] = code;
-        for (int k = 0; k < 24; k += 8) {
+        for (int k = 0; k < 16; k += 8) {
             const unsigned s = (code >> k) & 0xFFu;
             if (s != CS_NONE) c->slot_cnt[s]++;
         }
@@ -17222,7 +17291,7 @@ static void compose_scatter(compose_t* c)
     for (int s = 0, at = 0; s < CS_N; at += c->slot_cnt[s], s++) c->slot_at[s] = cur[s] = at;
     for (int t = 0; t < c->scene_n; t++) {
         const uint32_t code = s_cz_code[t];
-        for (int k = 0; k < 24; k += 8) {
+        for (int k = 0; k < 16; k += 8) {
             const unsigned s = (code >> k) & 0xFFu;
             if (s != CS_NONE) s_cz_slot[cur[s]++] = t;
         }
@@ -17263,28 +17332,24 @@ static void cz_emit_bucket(compose_t* c, int slot, int bucket)
  *
  * The bucket defers while tag splitting is armed, ut_mat_spans_ok holds and
  * the span table has room. Then the plain slot is the plain span and the
- * candidates are emitted as tag-grouped spans (ut_emit_deferred); a group
- * marks each deferred triangle BW_DEFERRED. Otherwise an opaque
- * group's or the sky's candidates join the plain span in scene order, and a
- * blended group's draw from the blended-world block.
+ * candidates are emitted as tag-grouped spans (ut_emit_deferred). Otherwise
+ * they join the plain span in scene order.
  * @param c The compose.
- * @param plain The plain slot, or -1 for a blended group.
+ * @param plain The plain slot.
  * @param cand The candidate slot.
  * @param bucket Untextured bucket (ut_first index).
  * @param span_gi Bucket index the spans are recorded under.
- * @param defer_ok ut_mat_spans_ok for the bucket.
- * @param mark_bw Nonzero to mark deferred triangles BW_DEFERRED.
  * @param uv FACE_UV_SCREEN for the SUBTRACT group, else FACE_UV_NONE. */
 static void cz_emit_deferring(compose_t* c, int plain, int cand, int bucket, int span_gi,
-                              int defer_ok, int mark_bw, nr_face_uv uv)
+                              nr_face_uv uv)
 {
-    const int defer = c->split && defer_ok && s_utmat_n < UT_MAT_SPANS;
-    const int* pi = plain >= 0 ? cz_members(c, plain) : NULL;
-    const int pn = plain >= 0 ? c->slot_cnt[plain] : 0;
+    const int defer = c->split && ut_mat_spans_ok(span_gi) && s_utmat_n < UT_MAT_SPANS;
+    const int* pi = cz_members(c, plain);
+    const int pn = c->slot_cnt[plain];
     const int* ci = cz_members(c, cand);
     const int cn = c->slot_cnt[cand];
     c->ut_first[bucket] = c->n;
-    if (defer || plain < 0) {
+    if (defer) {
         cz_pack_list(c, pi, pn, uv);
     } else {
         /* Not deferring: the candidates are plain triangles again, merged
@@ -17298,8 +17363,6 @@ static void cz_emit_deferring(compose_t* c, int plain, int cand, int bucket, int
     c->ut_count[bucket] = c->n - c->ut_first[bucket];
     if (!defer || cn <= 0) return;
     memcpy(s_utdef_idx, ci, (size_t)cn * sizeof *ci);
-    if (mark_bw)
-        for (int j = 0; j < cn; j++) s_bw_mark[ci[j]] = BW_DEFERRED;
     c->n = ut_emit_deferred(&c->map, span_gi, c->scene, c->buf, c->n, cn);
 }
 
@@ -17350,18 +17413,14 @@ static void cz_hud6_dbg(const compose_t* c, int hn)
     }
 }
 
-/** @brief Pack the layered groups' untextured buckets and their material spans, groups 0 to 6.
+/** @brief Pack the layered groups' untextured buckets and their material spans.
  *
- * Groups 1 to 3 have no blended members; groups 4 to 6 pack only their
- * deferred spans (their other triangles draw from the blended-world block),
- * and groups 1 and 6 never defer. */
+ * Groups 4 to 6 stay empty: their triangles draw from the blended-world block. */
 static void cz_emit_groups(compose_t* c)
 {
     for (int gi = 0; gi < 7; gi++) {
-        const int gb = k_cz_group[gi].blend;
-        const int ok = ut_mat_spans_ok(gi, gb, k_cz_group[gi].gcat);
-        cz_emit_deferring(c, gb == 0 || gb == 3 ? CS_G0 + gi : -1, CS_D0 + gi,
-                          k_cz_group[gi].utb, gi, ok, 1, gi == 1 ? FACE_UV_SCREEN : FACE_UV_NONE);
+        cz_emit_deferring(c, CS_G0 + gi, CS_D0 + gi, k_cz_group[gi].utb, gi,
+                          gi == 1 ? FACE_UV_SCREEN : FACE_UV_NONE);
     }
 }
 
@@ -17444,8 +17503,7 @@ static void cz_emit_portal(compose_t* c, int sky)
 
 /** @brief Gather the textured block: each bucket's members into s_txscene in bucket order, each put in its draw order (tx_bucket_order), then pack their vertices.
  *
- * The blended-world block (bucket 11) leaves out an untextured triangle a
- * group deferred to a material span. Location 3 carries the moby paint
+ * Location 3 carries the moby paint
  * (rank, ordinal) pair; untextured block triangles carry UV 0. */
 static void cz_emit_textured(compose_t* c)
 {
@@ -17460,7 +17518,6 @@ static void cz_emit_textured(compose_t* c)
         for (int i = 0; i < cnt; i++) {
             if (c->tx_start + (c->txtri + 1) * 3 > s_cz_verts) break;
             const int t = m[i];
-            if (b == 11 && !c->scene[t].textured && (s_bw_mark[t] & BW_DEFERRED)) continue;
             s_txscene[c->txtri++] = t;
         }
         tx_bucket_order(b, c->scene, &s_txscene[run_start], c->txtri - run_start, c->draw.split);
@@ -18069,10 +18126,8 @@ static void compose_pack(compose_t* c, uint32_t freeze)
     cz_emit_hud(c);
     cz_emit_utc(c, UTC_OVERLAY, UTC_WORLD_FILL);
     /* SKY takes the same material deferral as the numbered groups, through
-     * the same predicate; its deferred triangles stay in the blended-world
-     * block. */
-    cz_emit_deferring(c, CS_SKY, CS_DSKY, UT_BUCKET_SKY, UT_BUCKET_SKY,
-                      ut_mat_spans_ok(UT_BUCKET_SKY, 0, OPENPETE_SCENE_SKY), 0, FACE_UV_NONE);
+     * the same predicate. */
+    cz_emit_deferring(c, CS_SKY, CS_DSKY, UT_BUCKET_SKY, UT_BUCKET_SKY, FACE_UV_NONE);
     cz_emit_utc(c, UTC_WORLD_FILL, UTC_WORLD_FILL + 1);
     cz_emit_utc(c, UTC_ACTOR_FRONT, UTC_N);
     c->pmask_n = c->psky_n = c->pseg_n = 0;
@@ -18226,8 +18281,8 @@ static void cz_step_group_ut(compose_t* c, int gi)
 static void cz_step_group_spans(compose_t* c, int gi)
 {
     const cz_group_t *g = &c->groups[gi];
-    if (s_utmat_n && g->utex && ut_mat_spans_ok(gi, g->blend, g->gcat))
-        draw_ut_mat_spans(&c->draw, gi, g->utex, c->holefill_on && (gi == 0 || gi == 2), g->blend);
+    if (s_utmat_n && g->utex && ut_mat_spans_ok(gi))
+        draw_ut_mat_spans(&c->draw, gi, g->utex, c->holefill_on && (gi == 0 || gi == 2));
 }
 
 /** @brief Draw the moby shadows (textured bucket 1) in one call through the depth-aware textured decal.
@@ -20873,15 +20928,15 @@ static void nr_dt_chain_write(const nr_draw *draw, int entry) {
  * A draw-time chain entry's blocks are written on its first bind
  * (nr_dt_chain_write). The actor profile reads the stock profile's chain
  * block, since its module numbers its cases as the stock module does, and
- * the scene's snap table at set 7 (bind_snap_table).
+ * the scene's portal planes and snap table at set 7 (bind_snap_table).
  * @param draw The picture's draw state.
  * @param mg The resolved material or chain.
  * @param portal Nonzero when the draw uses the portal profile.
- * @param actor Nonzero when the draw uses the actor profile. */
+ * @param actor 0, or the actor profile's set 7 block, NR_SNAP_BLOCK_MATERIAL or NR_SNAP_BLOCK_MATERIAL_BLEND. */
 static void nr_material_bind(const nr_draw *draw, const openpete_mod_material_gpu_t* mg, int portal, int actor) {
     const openpete_mod_cdata_t* cd = portal ? &mg->frag_portal_cdata
                                    : actor  ? &mg->frag_actor_cdata : &mg->frag_cdata;
-    if (actor) bind_snap_table(draw);
+    if (actor) bind_snap_table(draw, actor);
     if (mg->chain < 0) {
         openpete_native_material_bind(s_nr.dev, mg->uniform_slot, cd);
         return;
@@ -20955,7 +21010,8 @@ static int nr_chain_compiled(int m, int now) {
  * the compile pool in the live present (nr_chain_compiled). Until
  * then the previously installed set, or none, stays: the walks treat the
  * new members as absent. A set with a failed compile or pipeline never
- * installs. Under a texture filter that covers model faces a set that replaces
+ * installs, but for the actor profile's of a blended class, which the draws
+ * do without (nr_material_snaps). Under a texture filter that covers model faces a set that replaces
  * another waits for its filtered twins too, so that no face loses the filter
  * for a while; the first one draws plain until they come. */
 static void nr_chain_install(void) {
@@ -20980,6 +21036,8 @@ static void nr_chain_install(void) {
         /* A pending slot is waited on, not asked: asking counts a stock draw. */
         if (*nr_material_slot(d, r) == OPENPETE_POSTFX_PIPE_PENDING) { ready = 0; continue; }
         void* v = nr_material_pipe(d, r);
+        /* Blended mobys do without the actor profile (nr_material_snaps). */
+        if (v == PFX_PIPE_FAILED && r->kind == NR_MAT_ACTOR && r->blend_class) continue;
         ready &= nr_pipe_of(v) != NULL;
         failed |= v == PFX_PIPE_FAILED;
     }
@@ -21463,33 +21521,39 @@ static void capture_postfx_run(const nr_view *view, rhi_texture *rt, int w, int 
     native_postfx_run(view, 0 /* COMPOSITE */, rt, w, h);
 }
 
-/** @brief List the draw-site requests of a scene-contract material or combined module: the four blend classes, the MARK twin, the portal sky and, with a portal profile on a device binding 8 descriptor sets, the blended cover rule per class and the inner-rim rule with its MARK twin.
+/** @brief List the draw-site requests of a scene-contract material or combined module: the opaque pipeline, its MARK twin, the portal sky, the portal profile's on a device binding 8 descriptor sets, and the actor profile's.
  *
+ * The portal profile takes the blended cover rule per class and the inner-rim
+ * rule with its MARK twin, the actor profile the opaque group's two and one per
+ * blended class. A blended run draws through one of the two (bw_draw_run);
+ * the blended classes of the stock profile are listed for a material without
+ * the portal profile, whose untextured faces they draw (draw_run_material).
  * @param mg The material or module.
- * @param q Receives the requests, 13 at most.
+ * @param q Receives the requests, NR_SCENE_REQS_MAX at most.
  * @return The count. */
 static int nr_scene_reqs(const openpete_mod_material_gpu_t* mg, nr_mat_req* q) {
     int nq = 0;
-    for (int b = 0; b < 4; b++) q[nq++] = (nr_mat_req){ NR_MAT_SCENE, b, 0, 0 };
+    q[nq++] = (nr_mat_req){ NR_MAT_SCENE, 0, 0, 0 };
     q[nq++] = (nr_mat_req){ NR_MAT_SCENE, 0, 0, 1 };
     q[nq++] = (nr_mat_req){ NR_MAT_SKY, 0, 0, 0 };
     if (mg->frag_portal_spv && rhi_device_max_descriptor_sets(s_nr.dev) >= 8u) {
-        for (int b = 1; b < 4; b++) q[nq++] = (nr_mat_req){ NR_MAT_PORTAL, b, b, 0 };
+        for (int b = 1; b < NR_BLEND_CLASSES; b++) q[nq++] = (nr_mat_req){ NR_MAT_PORTAL, b, b, 0 };
         q[nq++] = (nr_mat_req){ NR_MAT_PORTAL, 0, OPENPETE_MATERIAL_PORTAL_RIM, 0 };
         q[nq++] = (nr_mat_req){ NR_MAT_PORTAL, 0, OPENPETE_MATERIAL_PORTAL_RIM_MARK, 1 };
+    } else {
+        for (int b = 1; b < NR_BLEND_CLASSES; b++) q[nq++] = (nr_mat_req){ NR_MAT_SCENE, b, 0, 0 };
     }
     if (mg->frag_actor_spv) {
         q[nq++] = (nr_mat_req){ NR_MAT_ACTOR, 0, 0, 0 };
         q[nq++] = (nr_mat_req){ NR_MAT_ACTOR, 0, 0, 1 };
+        for (int b = 1; b < NR_BLEND_CLASSES; b++) q[nq++] = (nr_mat_req){ NR_MAT_ACTOR, b, 0, 0 };
     }
     return nq;
 }
 
 /** @brief Install the current variant of every mod material slot a scene or terrain draw site can request for one material, enabled or not.
  *
- * Scene contract: the four blend classes, the MARK twin, the portal sky,
- * and, with a portal profile on a device binding 8 descriptor sets, the
- * blended cover rule per class and the inner-rim rule with its MARK twin;
+ * Scene contract: nr_scene_reqs;
  * terrain-drawable materials also take the 5 x 6 retained-terrain slots
  * when the terrain cache is up. Decal contract: the decal profile.
  * @param i Material index.
@@ -23762,7 +23826,8 @@ static int ring_bd_keep(void)
  * wireframe and the moby key contest; counted at the install, since the
  * request comes while the old pipelines still draw), the live edits of
  * OPENPETE_* rows and the ground's neighbour tables taken, one of which may
- * come with its joins after the filter that reads it. A setting the producers read while they feed a scene
+ * come with its joins after the filter that reads it, and the numbers that
+ * mods' texture filters read from the settings. A setting the producers read while they feed a scene
  * (field of view, LOD, fog, sector visibility, vertex precision, hide player)
  * moves nothing here: a kept scene redrawn under it is the same picture. Nor
  * does one applied to the finished scene over the backdrop (dither, raster
@@ -23772,7 +23837,7 @@ static int ring_bd_keep(void)
  * @return The number. */
 static unsigned freeze_bd_look(void)
 {
-    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch() + openpete_tercache_nbr_gen();
+    return s_nr.variants_shown + nr_filter_drawn().choice.serial + knob_registry_env_epoch() + openpete_tercache_nbr_gen() + openpete_texture_filter_numbers_changes();
 }
 
 /** @brief Size the displayed-world reference to the live backdrop's extent when OPENPETE_FREEZE_BD_DUMP names a directory.

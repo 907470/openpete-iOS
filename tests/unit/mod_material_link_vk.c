@@ -22,9 +22,9 @@ static const char* const k_capture = "mod_material_link_vk.stderr";
 #endif
 
 /* Push block sizes of the engine's material pipelines: psx_material_hd
- * (native_render.c, 120 B), tc_pc (native_terrain_cache.c, 116 B) and
+ * (native_render.c, 124 B), tc_pc (native_terrain_cache.c, 116 B) and
  * shadow_decal_tex_pc (native_render.c, 128 B). */
-enum { PC_MATERIAL = 120, PC_TERRAIN = 116, PC_DECAL = 128 };
+enum { PC_MATERIAL = 124, PC_TERRAIN = 116, PC_DECAL = 128 };
 
 /* The retained-terrain arena families in OPENPETE_MATERIAL_TER_VARIANTS
  * order (plain, anim, near, anim cell records, near cell records) and each
@@ -141,11 +141,13 @@ static int descs_for(int contract, int profile, rhi_pipeline_desc* d) {
     };
     if (contract == 1) { d[0] = k_decal; return 1; }
     if (profile == 2) { d[0] = k_scene; d[0].uniform_set7 = true; return 1; }
-    if (profile == 3) {             /* the actor profile: opaque and its MARK twin */
-        d[0] = d[1] = k_scene;
-        d[0].ssbo_set7 = d[1].ssbo_set7 = true;  /* the moby snap table */
+    if (profile == 3) {             /* the actor profile: opaque, its MARK twin and a blended class */
+        d[0] = k_scene;
+        d[0].ssbo_set7 = true;      /* the portal planes and the moby snap table */
+        d[1] = d[2] = d[0];
         d[1].stencil = RHI_STENCIL_MARK;
-        return 2;
+        d[2].blend = RHI_BLEND_ALPHA; d[2].depth_write_off = true;
+        return 3;
     }
     if (profile == 1) {             /* openpete_tercache_material_pipe: each variant, slots 0 and 3 */
         for (int v = 0; v < TER_VARIANTS; v++) {

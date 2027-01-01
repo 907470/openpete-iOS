@@ -12,6 +12,7 @@ typedef struct {
     const char          *name;  /* .spv filename, e.g. "quad.vert.spv" */
     const unsigned char *data;  /* SPIR-V bytes (little-endian, as on disk) */
     unsigned             size;  /* byte count (always a multiple of 4) */
+    unsigned long long   digest; /* the first 64 bits of the bytes' SHA-256 */
 } rhi_embedded_shader;
 
 extern const rhi_embedded_shader g_rhi_embedded_shaders[];

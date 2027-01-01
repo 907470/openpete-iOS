@@ -9,7 +9,9 @@
 
 #include "mod_filter_state.h"
 
+#include "mod_filter_builtin.h"
 #include "mod_filter_mark.h"
+#include "mod_filter_numbers.h"
 #include "mod_filter_result.h"
 #include "mod_filter_store.h"
 #include "mod_glsl.h"
@@ -141,8 +143,9 @@ static void shader_log(const char* dir, const char* shader, int line, const char
 
 /** @brief Log what an accepted file says that its author may not have meant.
  *
- * @param path The file. */
-static void log_notes(const char* path, const openpete_mod_filter_notes_t* n) {
+ * @param path The file.
+ * @param row The filter's block. */
+static void log_notes(const char* path, const openpete_mod_filter_t* row, const openpete_mod_filter_notes_t* n) {
     if (n->counted)
         OPL_INFO_F("mods", "%s:%d: nothing in the file shows that this loop ends, so the engine cuts it after %d turns at most and draws the pixel as nearest%s",
                    path, n->counted_line, n->counted_turns, n->counted > 1 ? "; its other loops of that kind get as many or more" : "");
@@ -151,6 +154,8 @@ static void log_notes(const char* path, const openpete_mod_filter_notes_t* n) {
                    path, n->past_line, n->past_index, n->past_size, n->past_size - 1);
     if (n->bare_line)
         OPL_INFO_F("mods", "%s:%d: this function can end without a return: its value is then any, and another one on another graphics card", path, n->bare_line);
+    if (n->idle && n->idle <= row->params)
+        OPL_WARN_F("mods", "%s: nothing reads %s, which params of the filter \"%s\" gives it: its setting changes nothing", path, row->param[n->idle - 1].name, row->name);
 }
 
 /** @brief Check one filter's file and log a refusal, or what there is to say of an accepted one.
@@ -164,7 +169,7 @@ static const openpete_filter_t* arm_one(const openpete_mod_filter_t* row, const 
     openpete_mods_shader_count_runs(openpete_mod_filter_checks() - before, 0);
     (void)openpete_mod_files_find(files, row->shader, path, sizeof path);
     if (f) {
-        log_notes(path, &r.notes);
+        log_notes(path, row, &r.notes);
         OPL_DEBUG_F("mods", "%s: texture filter \"%s\" has the key %s", id, row->name, f->key);
         return f;
     }
@@ -174,7 +179,14 @@ static const openpete_filter_t* arm_one(const openpete_mod_filter_t* row, const 
     return NULL;
 }
 
-void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, const openpete_mod_files_t* at) {
+void openpete_mods_filters_numbers(const openpete_mod_filter_own_t* own, openpete_mod_filter_value_fn value, void* ud) {
+    const openpete_mod_filter_set_t* const s = own->set;
+    for (int i = 0; s && i < s->manifest.n; i++)
+        if (s->filter[i]) openpete_mod_filter_numbers_declare(s->filter[i], &s->manifest.filter[i], value, ud);
+}
+
+void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, const openpete_mod_files_t* at,
+                               openpete_mod_filter_value_fn value, void* ud) {
     openpete_mod_filter_set_t* s = own->set;
     const char* const dir = at->dir;
     int refused = 0;
@@ -186,6 +198,8 @@ void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, c
         s->filter[i] = f;
         unlock();
     }
+    openpete_mod_filter_numbers_retire(id);
+    openpete_mods_filters_numbers(own, value, ud);
     if (s) {
         openpete_mod_filter_result_sweep(dir, &s->manifest);
         OPL_DEBUG_F("mods", "%s: texture filter files so far: %u checked, %u remembered; %u text(s) given to glslang", id,
@@ -274,7 +288,7 @@ void openpete_texture_filter_refused(const char* key, const char* why) {
     }
     unlock();
     if (known) return;
-    OPL_ERROR_F("mods", "texture filter %.16s: %s - its mod draws hard squares and shows SHADER ERROR in the TEX FILTER row", key, why);
+    OPL_ERROR_F("mods", "texture filter %.16s: %s - everything draws hard squares and the choice shows SHADER ERROR in the TEX FILTER row", key, why);
     openpete_texture_filter_touch();
 }
 
@@ -375,6 +389,30 @@ static openpete_mod_filter_state_t absence(const char* id) OP_REQUIRES_CAP(s_loc
     return k_state[most];
 }
 
+/** @brief Make the table that draws every channel with one filter, the serial left 0.
+ *
+ * @param f The filter.
+ * @param id Its id (openpete_mod_filter_choice_id).
+ * @param t Receives the table. */
+static void table_of_one(const openpete_filter_t* f, const char* id, openpete_texture_filter_table_t* t) {
+    openpete_mod_filter_table_blank(t, id);
+    t->filters = 1;
+    t->filter[0] = f;
+    t->widest = f->footprint;
+    for (int c = 0; c < OPENPETE_TEXTURE_FILTER_CHANNELS; c++)
+        if (openpete_mod_filter_takes(c)) t->channel[c] = 0;
+}
+
+/** @brief Judge a table that could be drawn: whether the mark holds it, a driver refused one of its filters or memory ran out over it.
+ *
+ * @param t The table.
+ * @param count The choices made so far (openpete_texture_filter_choices).
+ * @return How the choice stands. */
+static openpete_mod_filter_state_t table_judge(const openpete_texture_filter_table_t* t, unsigned count) OP_REQUIRES_CAP(s_lock) {
+    return openpete_mod_filter_mark_holds(t) ? OPENPETE_MOD_FILTER_STOPPED : refused_in(t) ? OPENPETE_MOD_FILTER_SHADER_ERROR
+           : s_starved == count ? OPENPETE_MOD_FILTER_STARVED : OPENPETE_MOD_FILTER_DRAWN;
+}
+
 /** @brief Make the table of the choice.
  *
  * @param rows The mods.
@@ -387,21 +425,23 @@ static openpete_mod_filter_state_t absence(const char* id) OP_REQUIRES_CAP(s_loc
  * @return How the choice stands. */
 static openpete_mod_filter_state_t table_make(const openpete_mod_filter_source_mod_t* rows, int n, const char* choice, unsigned count,
                                               openpete_texture_filter_table_t* t, char* text, size_t cap) OP_REQUIRES_CAP(s_lock) {
-    const char* id = openpete_texture_filter_mod_of(choice);
+    const char* id = openpete_mod_filter_choice_id(choice);
+    const openpete_filter_t* const own = openpete_mod_filter_builtin(choice);
+    openpete_mod_filter_state_t state = OPENPETE_MOD_FILTER_DRAWN;
     if (!id) {
         memset(t, 0, sizeof *t);
         snprintf(text, cap, "%s", choice);
-        return OPENPETE_MOD_FILTER_DRAWN;
+        return state;
     }
-    int i = 0;
+    int i = own ? n : 0;
     while (i < n && strcmp(rows[i].id, id) != 0) i++;
-    openpete_mod_filter_state_t state = openpete_mod_filter_pick(rows, n, id, i == n ? absence(id) : OPENPETE_MOD_FILTER_DRAWN, t);
-    if (state == OPENPETE_MOD_FILTER_DRAWN)
-        state = openpete_mod_filter_mark_holds(t) ? OPENPETE_MOD_FILTER_STOPPED : refused_in(t) ? OPENPETE_MOD_FILTER_SHADER_ERROR
-                : s_starved == count ? OPENPETE_MOD_FILTER_STARVED : state;
+    if (own) table_of_one(own, id, t);
+    else state = openpete_mod_filter_pick(rows, n, id, i == n ? absence(id) : OPENPETE_MOD_FILTER_DRAWN, t);
+    if (state == OPENPETE_MOD_FILTER_DRAWN) state = table_judge(t, count);
     if (state != OPENPETE_MOD_FILTER_DRAWN) openpete_mod_filter_table_blank(t, id);
     else t->tried = openpete_mod_filter_mark_tried(id);
-    openpete_mod_filter_table_text(t, state, i < n ? &rows[i] : NULL, text, cap);
+    if (own) snprintf(text, cap, "%s on every surface%s%s", choice, state == OPENPETE_MOD_FILTER_DRAWN ? "" : ", ", openpete_mod_filter_state_words(state));
+    else openpete_mod_filter_table_text(t, state, i < n ? &rows[i] : NULL, text, cap);
     return state;
 }
 
@@ -416,13 +456,14 @@ static const char* key_of_row(void* ud, int i) {
 /* The loaded mods, for key_of_any. */
 typedef struct { openpete_mod_filter_source_mod_t* rows; int n; } rows_t;
 
-/** @brief Return the key of the i-th filter of all loaded mods, or NULL past the last. */
+/** @brief Return the key of the i-th filter of all loaded mods and of the engine, or NULL past the last. */
 static const char* key_of_any(void* ud, int i) {
     const rows_t* const r = (const rows_t*)ud;
     for (int m = 0; m < r->n; m++)
         for (int k = 0; r->rows[m].manifest && k < r->rows[m].manifest->n; k++)
             if (r->rows[m].filter[k] && i-- == 0) return r->rows[m].filter[k]->key;
-    return NULL;
+    const openpete_filter_t* const own = openpete_mod_filter_builtin_at(i);
+    return own ? own->key : NULL;
 }
 
 /** @brief Report whether the shader caches are to be looked through, which they are once after each load of a mod.
@@ -478,7 +519,7 @@ static void offers_make(const openpete_mod_filter_source_mod_t* rows, int n, con
     const char* id = openpete_texture_filter_mod_of(choice);
     int off = -1;   /* the chosen mod, when it is none of the offers */
     snprintf(o.now.choice, sizeof o.now.choice, "%s", choice);
-    snprintf(o.now.label, sizeof o.now.label, "%s", id ? id : choice);
+    snprintf(o.now.label, sizeof o.now.label, "%s", id && !openpete_mod_filter_reads_builtin(id) ? id : choice);
     for (int i = 0; part && offer && i < n; i++) {
         const int on = rows[i].enabled && rows[i].manifest;
         if (on) part[o.n++] = &rows[i];
@@ -497,6 +538,7 @@ void openpete_mods_filters_sync(const openpete_mod_filter_loader_t* loader) {
     static atomic_uint s_seen;
     const unsigned touched = openpete_texture_filter_touched();
     openpete_mod_filter_mark_tick();
+    openpete_mod_filter_numbers_settle();
     if (atomic_exchange(&s_seen, touched) == touched) return;
     openpete_texture_filter_table_t t;
     char text[1024], choice[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];

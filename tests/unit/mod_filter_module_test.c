@@ -63,6 +63,7 @@ typedef struct {
     const char* spent;      /* NULL for a filter that cannot be cut short */
     int         footprint, picks, sees, light, turned;
     double      hold;       /* 0 for none */
+    int         numbers;    /* whether it reads numbers of the mod's settings */
 } filter_t;
 
 /* The weights of the bilinear filter, ahead of what a filter below does with them. */
@@ -105,6 +106,9 @@ static const filter_t k_filters[] = {
               "    at[0] = ivec2(i & 1, (i >> 1) & 1);\n"
               "    w[0] = 1.0;\n"
               "}\n" },
+    { .name = "numbers", .footprint = FOOT_2X2, .picks = 4, .sees = SEES_NOTHING, .numbers = 1,
+      .text = "float soft = op_num_f_(0); int steps = op_num_i_(1); bool hard = op_num_b_(7); "
+              BILINEAR_TEXT "    if (hard) w[steps & 3] *= soft;\n}\n" },
 };
 
 /* The profiles that draw a filtered face, each with its contract header and what the engine defines for it. */
@@ -160,9 +164,9 @@ static void filter_defines(const filter_t* f, int material, int loops, char* out
     if (f->spent) snprintf(spent, sizeof spent, "#define OP_FILTER_SPENT (%s)\n", f->spent);
     snprintf(out, cap,
              "#define OP_FILTER_FORM 1\n#define OP_FILTER_FOOTPRINT %d\n#define OP_FILTER_SEES %d\n"
-             "#define OP_PICKS %d\n#define OP_FILTER_LIGHT %d\n#define OP_FILTER_TURNED %d\n%s%s"
+             "#define OP_PICKS %d\n#define OP_FILTER_LIGHT %d\n#define OP_FILTER_TURNED %d\n%s%s%s"
              "#define OP_FORM_STOCK %d\n#define OP_FORM_LOOPS %d\n",
-             f->footprint, f->sees, f->picks, f->light, f->turned, hold, spent, !material, loops);
+             f->footprint, f->sees, f->picks, f->light, f->turned, hold, spent, f->numbers ? "#define OP_FILTER_NUMBERS 1\n" : "", !material, loops);
 }
 
 /** @brief Compile the module of a profile and a filter.

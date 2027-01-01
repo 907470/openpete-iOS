@@ -11,6 +11,7 @@ here is a file whose digest is taken; no Windows program starts
 # mem-claim-guard: no-launch (a stub stands in for openpete)
 import ast
 import hashlib
+import io
 import json
 import os
 import re
@@ -1147,6 +1148,75 @@ class Callers(unittest.TestCase):
                 self.assertEqual(modtest.oracle_mismatch("fail", found["exit"], result) == "", green, name)
             result.unlink()
             self.assertNotEqual(modtest.oracle_mismatch("fail", 2, result), "")
+
+    def mod_run(self, said, test="", mod="", code=0):
+        """What the mod runner makes of a mod whose game prints SAID and ends with CODE: its status and its lines."""
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "probe").mkdir()
+            (Path(d) / "probe/mod.toml").write_text(f'[mod]\nid = "probe"\n{mod}\n')
+            (Path(d) / "probe/modtest.toml").write_text(f"[test]\n{test}\n")
+            (Path(d) / "said").write_text(said)
+            game = Path(d) / "game"
+            game.write_text(f'#!/bin/sh\ncat "{d}/said"\nexit {code}\n')
+            game.chmod(0o755)
+            lines = []
+            status, _ = modtest.run_one(Path(d) / "probe", ("spyro-1", str(game), "disc.cue", []), False, lines.append)
+            return status, "\n".join(lines)
+
+    def test_mod_runner_plain(self):
+        """A plain run is green when it loaded the mod, went on to its end and said what is expected, in either kind of quotes."""
+        loaded, ended = "mods: loaded probe v1 (x.so)\n", "openpete-exit: reason={} frames=9 code=0\n"
+        whole = loaded + ended.format("frame-limit")
+        for name, want, run in (
+                ("a whole run", "pass", dict(said=whole)),
+                ("the end of its movie", "pass", dict(said=loaded + ended.format("bk2-end"))),
+                ("the time the test asks for", "pass", dict(said=loaded + ended.format("max-runtime-seconds"), test='args = "--max-runtime-seconds 5"')),
+                ("a time nobody asked for", "fail", dict(said=loaded + ended.format("max-runtime-seconds"))),
+                ("an early end", "fail", dict(said=loaded + ended.format("game-returned"))),
+                ("no exit line", "fail", dict(said=loaded)),
+                ("a failed exit", "fail", dict(said=whole, code=1)),
+                ("a mod that stayed off", "fail", dict(said="mods: probe: stays off: no files\n" + ended.format("frame-limit"))),
+                ("another mod's line", "fail", dict(said=whole.replace("probe", "probe-two"))),
+                ("another game's mod", "skip", dict(said=whole, mod='game = "spyro-3"')),
+                ("one of its games", "pass", dict(said=whole, mod='game = ["spyro-3", "spyro-1"]')),
+                ("a line in double quotes", "fail", dict(said=whole, test='expect_log = ["never"]')),
+                ("a line in single quotes", "fail", dict(said=whole, test="expect_log = ['never']")),
+                ("one of each", "fail", dict(said=whole, test="""expect_log = ["loaded", 'never # said']""")),
+                ("lines that came", "pass", dict(said=whole + 'a "b" # c', test="""expect_log = ['a "b" # c', "loaded"] # all""")),
+                ("a mode in single quotes", "pass", dict(said=whole, test="expect_oracle = 'skip'")),
+                ("an unknown mode", "fail", dict(said=whole, test='expect_oracle = "passes"'))):
+            status, lines = self.mod_run(**run)
+            self.assertEqual(status, want, f"{name}: {lines}")
+        with self.assertRaises(SystemExit):
+            self.mod_run(whole, test="expect_log = [never]")
+
+    def test_mod_runner_checks_undone(self):
+        """A divergence beside a check that did not run is no expected one."""
+        with tempfile.TemporaryDirectory() as d:
+            result = Path(d) / "verdict.json"
+            diverged = {"kind": "divergence", "check": "verifier", "text": "hard fail"}
+            undone = {"kind": "", "check": "count", "text": "owed checks that did not run: entry"}
+            for findings, green in (([diverged], True), ([diverged, undone], False)):
+                result.write_text(json.dumps({"findings": findings}))
+                self.assertEqual(modtest.oracle_mismatch("fail", 2, result) == "", green)
+
+    def test_mod_prepare_twice(self):
+        """prepare --twice compares directories that are there."""
+        with tempfile.TemporaryDirectory() as d:
+            mod, files = Path(d) / "probe", Path(d) / "store/0123-1/files"
+            mod.mkdir()
+            (mod / "mod.toml").write_text('[mod]\nid = "probe"\n[prepare]\n')
+            said = (f"1.0 [info ] mod:probe: prepare: run started (key 0123)\n1.0 [info ] mods: probe: prepare finished (1 file) in 5.0 ms\n"
+                    f"1.0 [info ] mods: probe: prepared files: {files}\n")
+            with unittest.mock.patch.object(modtest, "resolve_game", lambda game: (str(Path(d) / "game"), "disc.cue", [])), \
+                 unittest.mock.patch.object(modtest.build_lock, "read", lambda *_: True), \
+                 unittest.mock.patch.object(modtest, "run_game", lambda *_: (0, said)), \
+                 unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(modtest.main_prepare([str(mod), "--twice"]), 1, out.getvalue())
+                self.assertIn("directory is not there", out.getvalue())
+                files.mkdir(parents=True)
+                (files / "a.bin").write_text("a")
+                self.assertEqual(modtest.main_prepare([str(mod), "--twice"]), 0, out.getvalue())
 
     def test_soak_row(self):
         """The soak row keeps every finding of the gate, and VACUOUS stays VACUOUS."""

@@ -500,6 +500,9 @@ title-demo@ladderbank|1800|2||1800|--fog per-pixel
 # terrain cache forced on, since a player's GPU draws terrain from it.
 # title-demo@bilinear: the attract demo at VBL 5280.
 title-demo@bilinear|5280|2||5280|--texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
+# title-demo@xbr: the same moment under xbr, whose modules come with the program, so the
+# texels of every kind of surface in the picture decide on the edges drawn.
+title-demo@xbr|5280|2||5280|--texture-filter xbr OPENPETE_TERRAIN_CACHE_FORCE=1
 # sunrise-spring-material@bilinear: mods/declarative-example tints Spyro and the
 # animated terrain; its shader runs once per filter tap.
 sunrise-spring-material@bilinear|2473|2||2473|--skip-to-level sunrise_spring --texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1 PRESENTATION_MOD=declarative-example

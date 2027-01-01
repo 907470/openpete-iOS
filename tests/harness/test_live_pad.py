@@ -87,7 +87,7 @@ class LivePad(unittest.TestCase):
     def test_a_list_of_legs(self):
         """check_rebind.sh plays each leg its list names, however they are set apart; one that names none it has, or that comes to none, is red."""
         script = Path(__file__).with_name("check_rebind.sh")
-        lib = "pg_resolve() { PG_BIN=/bin/true PG_DISC=/dev/null PG_BK2_DIR=/none; }\nop_own_run() { return 0; }\n"
+        lib = "pg_only() { return 0; }\npg_resolve() { PG_BIN=/bin/true PG_DISC=/dev/null PG_BK2_DIR=/none; }\nop_own_run() { return 0; }\n"
         with tempfile.TemporaryDirectory() as d:
             tree = Path(d)
             (tree / "tests/harness").mkdir(parents=True)

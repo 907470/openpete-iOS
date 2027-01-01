@@ -55,10 +55,13 @@ static void hash_of(const char* text, size_t len, const openpete_mod_filter_t* r
     char keys[96];
     const int n = snprintf(keys, sizeof keys, "%d %d %d %d %d %a", row->footprint, row->picks, row->sees, row->light != 0,
                            row->turned != 0, (double)row->hold);
+    char params[OPENPETE_MOD_FILTER_PARAMS_TEXT];
     openpete_sha256_ctx c;
     uint8_t digest[32];
+    openpete_mod_filter_params_text(row->owner, row->param, row->params, params);
     openpete_sha256_init(&c);
     openpete_sha256_update(&c, keys, (size_t)n + 1);
+    openpete_sha256_update(&c, params, strlen(params));
     openpete_sha256_update(&c, text, len);
     openpete_sha256_final(&c, digest);
     openpete_sha256_hex(digest, out);
@@ -100,6 +103,7 @@ static openpete_filter_t* filter_new(char* text, const char* spent, const openpe
     f->light = row->light;
     f->turned = row->turned;
     f->hold = row->hold;
+    f->params = row->params;
     hash_of(text, f->len, row, f->key);
     return f;
 }
@@ -141,7 +145,7 @@ static int result_of(const char* mod_dir, const char* src, size_t len, const ope
     char line[OPENPETE_CRASH_CRUMB_MAX];
     snprintf(line, sizeof line, "compiling mod texture filter %s/%s", mod_dir, row->shader);
     openpete_crash_crumb_set(line);
-    (void)openpete_mod_filter_source_check(src, len, row->footprint, row->picks, row->sees, got);
+    (void)openpete_mod_filter_source_check(src, len, row->footprint, row->picks, row->sees, row->param, row->params, got);
     openpete_crash_crumb_clear();
     if (got->text || got->in_file) openpete_mod_filter_result_write(mod_dir, row, key, got);
     return 0;

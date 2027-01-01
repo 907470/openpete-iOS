@@ -302,7 +302,7 @@ static int perfstats_set(knob_desc_t *k, double v) {
 static const char *const k_vprec_names[] = { "subpixel", "integer" };
 static const char *const k_texmap_names[] = { "perspective", "affine" };
 static const char *const k_shadowq_names[] = { "classic", "high" };   /* openpete_shadow_quality_t */
-static const char *const k_texfilter_names[] = { "nearest", "bilinear" };
+static const char *const k_texfilter_names[] = { "nearest", "bilinear", "sharp-bilinear", "jinc2", "xbr" };
 static const char *const k_stick_names[] = { "linear", "console" };
 /** @brief The stick response the live pad decode applies: 0 linear, 1 console.
  * @param k The row.
@@ -364,7 +364,7 @@ static int texmap_set(knob_desc_t *k, double v) {
     return 0;
 }
 
-/** @brief The chosen texel filter as its k_texfilter_names index.
+/** @brief The one of nearest and bilinear that the renderer's own stages are set to, as its k_texfilter_names index.
  *
  * Read as texmap_get reads the mapping: the stored value until the native
  * renderer is up, its chosen filter after that, which the pipelines take at
@@ -373,19 +373,19 @@ static double texfilter_index(const knob_desc_t *k) {
     KNOB_LIVE_OR_STORED(k);
     return openpete_native_get_texture_filter();
 }
-/** @brief Write the chosen texel filter: "mod:" and the id of a mod, whether or not it is drawn, else the built-in's name.
+/** @brief Write the chosen texel filter: "mod:" and the id of a mod, whether or not it is drawn, or the built-in's name.
  * @param k The row.
  * @param buf Receives the text.
  * @param cap The capacity of buf. */
 static void texfilter_get_str(const knob_desc_t *k, char *buf, size_t cap) {
     openpete_texture_filter_chosen(buf, cap);
-    if (!openpete_texture_filter_mod_of(buf)) snprintf(buf, cap, "%s", k_texfilter_names[texfilter_index(k) != 0.0]);
+    if (!openpete_texture_filter_by_table(buf)) snprintf(buf, cap, "%s", k_texfilter_names[texfilter_index(k) != 0.0]);
 }
 /** @brief Choose the texel filter a text stands for; a number is no such text.
  *
- * The renderer applies a built-in with a pipeline rebuild at a later present,
- * and a mod's choice is resolved at the next tick boundary. The row stores the
- * built-in, which texfilter_index reads until the native renderer is up.
+ * The renderer applies nearest and bilinear with a pipeline rebuild at a later
+ * present, and every other choice is resolved at the next tick boundary. The row
+ * stores the one of the two, which texfilter_index reads until the native renderer is up.
  * @param k The row.
  * @param v The text.
  * @return 0, or -1 for a text that is no choice. */
@@ -1767,10 +1767,13 @@ static const knob_desc_t g_builtin[] = {
     { "texture_filter", "Texture filter", "Display", "--texture-filter", NULL,
       "nearest = the texel under each pixel, sharp as on the PSX; bilinear = "
       "a blend of the four texels around it on the level, Spyro and the other "
-      "characters; menus, text and pictures stay sharp. A mod that brings "
+      "characters; sharp-bilinear = the same only where two texels meet, so "
+      "squares keep clean edges; jinc2 = a wide filter that stays crisp; xbr = "
+      "slanted edges drawn as lines. Menus, text and pictures stay sharp. A mod that brings "
       "texture filters is one more choice while it is on, and decides every "
       "surface by itself. "
-      "Costs most on integrated graphics. Applying rebuilds the pipelines "
+      "jinc2 and xbr cost more on the graphics card, and at high resolutions "
+      "they want a strong one. Applying rebuilds the pipelines "
       "while the old picture keeps drawing.",
       KNOB_STRING, KNOB_LIVE, ENUM_ROW(k_texfilter_names), 0, 0,
       NULL, NULL, texfilter_get_str, texfilter_set_str, KNOB_SRC_DEFAULT, 0, {0}, 0,
@@ -1781,8 +1784,11 @@ static const knob_desc_t g_builtin[] = {
       .help_arg = "MODE", .help_order = 325,
       .help_text = "texture filter: {def} (default = sharp texels, as on the PSX) |\n"
           "bilinear (blend the four texels around each pixel of the level and\n"
-          "its characters; 2D stays sharp) | mod:ID (the filters of a mod\n"
-          "that is on). Native renderer only." },
+          "its characters; 2D stays sharp) | sharp-bilinear (blend only where\n"
+          "two texels meet) | jinc2 (a wide, crisp blend) | xbr (slanted edges\n"
+          "drawn as lines) | mod:ID (the filters of a mod that is on). jinc2\n"
+          "and xbr cost more, and want a strong graphics card at high\n"
+          "resolutions. Native renderer only." },
 
     { "shadow_quality", "Shadow quality", "Display", "--shadow-quality", NULL,
       "classic = the shadows as on the PSX, with corners under Spyro and rings "

@@ -143,12 +143,22 @@ delay_rung() {
 # nothing.
 #
 # Table rows: row|scene|pin|min px (0 = known gap)|config line. Census:
-# scene|pin|listed class|absent class. Scene "attract" is the plain boot.
+# scene|pin|listed class|absent class. Scene "attract" is the plain boot,
+# "<level>@<freecam pose>" a held view, "<level>@" the level's arrival. Row 27's
+# minimum lies above what its class repaints outside its quarter-add faces
+# (Spyro 2: 82 px, Spyro 3: 824 px), so it fails when a material misses the
+# faces of that blend class. A row whose config line sets
+# gallery.strength = 0.0 is the identity material: it returns the stock
+# colour, so it must change no pixel, and the same row lit shows that the
+# selector reaches the view.
 gallery_leg() {  # gallery_leg <tag> <scene> <pin> <rows|-> <config line>
     local tag="$1" scene="$2" pin="$3" rows="$4" cfg="$5"
     local md="$WORK/gal-mods-$tag"
     local -a movie=() extra=()
-    if [ "$scene" != attract ]; then
+    if [[ "$scene" == *@* ]]; then
+        movie=(--skip-to-level "${scene%%@*}")
+        [ -n "${scene#*@}" ] && movie+=(--freecam-pose "${scene#*@}")
+    elif [ "$scene" != attract ]; then
         movie=(--bk2 "$PG_BK2_DIR/$scene.bk2")
         if [ -f "$PG_BK2_DIR/$scene.bk2.args" ]; then
             # shlex keeps a quoted value (--player-pose "pos=(x, y, z) ...") one word.
@@ -163,8 +173,8 @@ gallery_leg() {  # gallery_leg <tag> <scene> <pin> <rows|-> <config line>
     if [ "$rows" != - ]; then
         cp -r mods/channel-gallery "$md/"
         rm -rf "${md:?}/channel-gallery/.build"
-        printf 'gallery.rows = "%s"\ngallery.strength = 1.0\n%s\n' "$rows" "$cfg" \
-            > "$md/channel-gallery/config.toml"
+        [[ "$cfg" == *gallery.strength* ]] || cfg="gallery.strength = 1.0"$'\n'"$cfg"
+        printf 'gallery.rows = "%s"\n%s\n' "$rows" "$cfg" > "$md/channel-gallery/config.toml"
         echo channel-gallery > "$md/enabled.txt"
     fi
     local PG_CAPTURE_TIMEOUT=900
@@ -180,7 +190,7 @@ gallery_rows_rung() {  # gallery_rows_rung <table> <census>
     local -A based=()
     while IFS='|' read -r row scene pin minpx cfg; do
         [ -z "${row// }" ] && continue
-        key="$scene-$pin"
+        key="${scene//[^A-Za-z0-9_-]/_}-$pin"   # part of file names, which pg_capture takes comma-separated
         if [ -z "${based[$key]:-}" ]; then
             based[$key]=1
             gallery_leg "base-$key" "$scene" "$pin" "" "gallery.census_log = 1" &&
@@ -197,7 +207,8 @@ gallery_rows_rung() {  # gallery_rows_rung <table> <census>
         fi
         n=$(diffpx "$WORK/gal-base-$key-$pin-vk.png" "$WORK/gal-r$row-$key-$pin-vk.png")
         if [ "$minpx" -eq 0 ]; then
-            if [ "${n:-1}" -eq 0 ]; then ok "row $row paints nothing at $scene $pin${cfg:+ with $cfg}, as its label or the class census claims"
+            if [ "${n:-1}" -eq 0 ]; then ok "row $row changes nothing at $scene $pin${cfg:+ with $cfg}, as its label, the class census or strength 0 claims"
+            elif [[ "$cfg" == *gallery.strength* ]]; then bad "row $row at strength 0 changes ${n:-?} px at $scene $pin: a material that returns base is not the stock picture"
             else bad "row $row painted $n px at $scene $pin but is labelled a known gap on $PG_GAME: relabel it in k_text"; fi
         elif [ "${n:-0}" -ge "$minpx" ]; then
             ok "row $row repainted $n px at $scene $pin (>= $minpx)"
@@ -564,9 +575,157 @@ hold_rung() {  # hold_rung <scene> <frame-limit> <toggle tick> [<texture filter>
     else bad "hold: the late compiles drew stock ${n:-?} time(s) (see $log)"; fi
 }
 
-# MODCHAN_ONLY="<rung>..." runs only the named composition rungs (chain,
-# ter_chain, dt_chain, hold, and twin, the hold rung with the texture filter)
-# at this game's pins, then exits.
+# ── a material without every module on a pickup sunk into the ground ───
+# While a pickup is sunk into the ground, a blended moby face draws through
+# its material's actor module, which lifts the pickup before the terrain. A
+# material may lack that module (its compile fails) or have the plain one
+# alone (a prebuilt .spv). It must draw the pickup all the same, at its true
+# depth: no pixel the whole material paints keeps the stock colour, and only
+# the foot below the ground, MODFOOT pixels at least and MODFOOT_MAX at most,
+# differs from the whole material; the least shows that a pickup is lifted in
+# view. The view is a gem of untextured additive faces.
+# module_leg <tag> <scene> <frame> <edit>: a flat colour on every moby;
+# <edit> is none (no mod), whole, noactor or prebuilt.
+MODFOOT=1000 MODFOOT_MAX=4000
+module_leg() {
+    local tag="$1" scene="$2" frame="$3" edit="$4" md="$WORK/mods-$1" sh spv
+    sh="$md/mat-fx-fog/shaders"
+    rm -rf "${md:?}"
+    mkdir -p "$md"
+    : > "$md/enabled.txt"
+    if [ "$edit" != none ]; then
+        cp -r mods/mat-fx-fog "$md/"
+        rm -rf "${md:?}/mat-fx-fog/.build"
+        echo mat-fx-fog > "$md/enabled.txt"
+        sed -i "s/^params  = .*/params  = [2.0, 0.78431, 0.23529, 0.47059]/" "$md/mat-fx-fog/mod.toml"
+    fi
+    local PG_CAPTURE_TIMEOUT=900
+    case "$edit" in
+        noactor) printf '#ifdef OP_PROFILE_ACTOR\n#error no actor module\n#endif\n' >> "$sh/fog.frag" ;;
+        prebuilt)
+            spv=$(compgen -G "$WORK/mods-mod-whole/mat-fx-fog/.build/shaders/shaders_fog.frag.????????????????.spv") || return 1
+            cp "$spv" "$sh/fog.frag.spv"
+            rm -f "${sh:?}/fog.frag"
+            # The engine names the interface hash as it refuses the module without its sidecar.
+            pg_capture "$WORK/$tag-bare.log" "" -- --mute 1 --no-card --mods-dir "$md" --frame-limit 60 || return 1
+            grep -aoE "fog.frag: no source .* hash for it is [0-9a-f]{64}" "$WORK/$tag-bare.log" | sed 's/.* //;q' > "$sh/fog.frag.spv.ihash" ;;
+    esac
+    pg_capture "$WORK/$tag.log" "$WORK/$tag-$frame-vk.png" -- \
+        --renderer vk --mute 1 --aspect 4:3 --lod original --no-card \
+        --skip-to-level "${scene%%@*}" --freecam-pose "${scene#*@}" --screenshot-native-only \
+        --mods-dir "$md" --screenshot-on-frame "$frame" \
+        --screenshot-output "$WORK/$tag-{n}.png" --frame-limit $((frame + 2))
+}
+modules_rung() {  # modules_rung <scene> <frame>
+    local scene="$1" frame="$2" leg n foot
+    say "a material without every module on a sunk pickup, ${scene%%@*} $frame"
+    for leg in none whole noactor prebuilt; do
+        module_leg "mod-$leg" "$scene" "$frame" "$leg" ||
+            { bad "modules: no capture for $leg (see $WORK/mod-$leg.log)"; return; }
+    done
+    grep -qa "fog.frag: actor profile FAILED" "$WORK/mod-noactor.log" || bad "modules: VACUOUS: noactor has its actor module"
+    grep -qa "fog.frag: prebuilt .spv accepted" "$WORK/mod-prebuilt.log" || bad "modules: VACUOUS: the prebuilt module was not accepted"
+    for leg in noactor prebuilt; do
+        read -r n foot < <(python3 - "$WORK/mod-"{none,whole,"$leg"}"-$frame-vk.png" <<'PY'
+import sys
+from PIL import Image
+stock, whole, leg = (Image.open(a).convert("RGB").getdata() for a in sys.argv[1:4])
+px = [(p == s, p == w) for s, w, p in zip(stock, whole, leg) if not s == w == p]
+print(sum(a and not b for a, b in px), sum(not b for _, b in px))
+PY
+)
+        if [ "${n:-1}" -eq 0 ] && [ "$foot" -ge "$MODFOOT" ] && [ "$foot" -le "$MODFOOT_MAX" ]; then
+            ok "modules: $leg paints every pixel the whole material does but for the pickup's foot, $foot px"
+        else
+            bad "modules: $leg leaves ${n:-?} px stock that the whole material paints (want 0) and differs from it at ${foot:-?} px (want $MODFOOT to $MODFOOT_MAX)"
+        fi
+    done
+}
+# ── a material on see-through faces that show a texture-pack image ─────
+# base is what the engine draws, so a material that returns it leaves the
+# picture as it is, also where a texture pack replaces the texture of a
+# (B+F)/2 face: the image's own alpha sets how much shows through. The pack is
+# made here: the leg `dump` writes the names of the textures the scene draws,
+# and each gets a two-coloured checker of alpha 160, which is neither the 128
+# of the game's see-through texels nor solid. mods/model-texture-probe sets the
+# see-through model faces to (B+F)/2. Pass: mat-fx-fog returning base equals no
+# material at every pixel. Engagement: the pack repaints at least PACKFACE of
+# the pixels a flat colour on every moby reaches.
+# pack_leg <tag> <frame> <mode> <pack>: <mode> is mat-fx-fog's params.x, or -
+# for no material; <pack> is a folder, or - to write the names.
+PACKFACE=5000
+pack_leg() {
+    local tag="$1" frame="$2" mode="$3" pack="$4" md="$WORK/mods-$1"
+    local PG_CAPTURE_TIMEOUT=900
+    # Every image is uploaded at once: a headless run composes too few pictures
+    # for the default count a present.
+    local -a PG_CAPTURE_ENV=(OPENPETE_HD_CREATE_CAP=100000) args=(--texpack-dir "$pack")
+    rm -rf "${md:?}"
+    mkdir -p "$md"
+    cp -r mods/model-texture-probe "$md/"
+    rm -rf "${md:?}/model-texture-probe/.build"
+    printf 'reblend = 0\nregister = false\n' > "$md/model-texture-probe/config.toml"
+    echo model-texture-probe > "$md/enabled.txt"
+    if [ "$mode" != - ]; then
+        cp -r mods/mat-fx-fog "$md/"
+        rm -rf "${md:?}/mat-fx-fog/.build"
+        echo mat-fx-fog >> "$md/enabled.txt"
+        sed -i "s/^params  = .*/params  = [$mode.0, 0.78431, 0.23529, 0.47059]/" "$md/mat-fx-fog/mod.toml"
+    fi
+    if [ "$pack" = - ]; then
+        rm -rf "${WORK:?}/pack-names"
+        mkdir -p "$WORK/pack-names"
+        PG_CAPTURE_ENV=(OPENPETE_TEXPACK_DUMP_DIR="$WORK/pack-names") args=()
+    fi
+    pg_capture "$WORK/$tag.log" "$WORK/$tag-$frame-vk.png" -- \
+        --renderer vk --mute 1 --aspect 4:3 --lod original --no-card "${args[@]}" \
+        --screenshot-native-only --mods-dir "$md" --screenshot-on-frame "$frame" \
+        --screenshot-output "$WORK/$tag-{n}.png" --frame-limit $((frame + 2))
+}
+pack_rung() {  # pack_rung <frame of the attract demo>
+    local frame="$1" n reached
+    say "a material on see-through faces under a texture pack, attract $frame"
+    pack_leg pack-none "$frame" - - || { bad "pack: no capture without a pack (see $WORK/pack-none.log)"; return; }
+    rm -rf "${WORK:?}/pack"
+    python3 - "$WORK/pack-names" "$WORK/pack" <<'PY' || { bad "pack: no texture name was written"; return; }
+import os, sys
+from PIL import Image
+names, pack = sys.argv[1:3]
+files = [f for f in os.listdir(names) if f.endswith(".png")]
+os.makedirs(pack)
+for f in files:
+    w, h = Image.open(os.path.join(names, f)).size
+    img = Image.new("RGBA", (w, h))
+    img.putdata([((220, 60, 200, 160), (60, 200, 90, 160))[(x // 8 + y // 8) & 1] for y in range(h) for x in range(w)])
+    img.save(os.path.join(pack, f))
+sys.exit(not files)
+PY
+    pack_leg pack-stock "$frame" - "$WORK/pack" && pack_leg pack-base "$frame" 0 "$WORK/pack" &&
+        pack_leg pack-flat "$frame" 2 "$WORK/pack" || { bad "pack: a leg gave no capture (logs in $WORK)"; return; }
+    reached=$(python3 - "$WORK/pack-"{none,stock,flat}"-$frame-vk.png" <<'PY'
+import sys
+from PIL import Image
+none, stock, flat = (Image.open(a).convert("RGB").getdata() for a in sys.argv[1:4])
+print(sum(s != f and s != n for n, s, f in zip(none, stock, flat)))
+PY
+)
+    [ "${reached:-0}" -ge "$PACKFACE" ] || { bad "pack: VACUOUS: the pack repaints ${reached:-?} px of the mobys, expected >= $PACKFACE"; return; }
+    n=$(diffpx "$WORK/pack-stock-$frame-vk.png" "$WORK/pack-base-$frame-vk.png")
+    if [ "${n:-1}" -eq 0 ]; then ok "pack: a material that returns base is the stock picture, $reached px of mobys under the pack"
+    else bad "pack: a material that returns base changes ${n:-?} px"; fi
+}
+# Spyro 2's orb, whose glass is untextured (B+F)/2 faces, from a distance and
+# with the camera inside the glass.
+ORB="summer_forest@pos=(52127, 49180, 45249) yaw=-946 pitch=303"
+ORB_NEAR="summer_forest@pos=(52301, 47195, 44105) yaw=-946 pitch=303"
+SUNK_GEM="midnight_mountain@pos=(108418, 95872, 10261) yaw=-1196 pitch=205"
+# Untextured additive faces of a moby that others hide, so nothing of it shows:
+# a material that draws them out of the game's order brings them out.
+HIDDEN_FACES="sunrise_spring@pos=(26335, 48384, 20634) yaw=1422 pitch=0"
+
+# MODCHAN_ONLY="<rung>..." runs only the named rungs (chain, ter_chain,
+# dt_chain, hold, twin, the hold rung with the texture filter, on Spyro 2 pack
+# and on Spyro 3 modules) at this game's pins, then exits.
 if [ -n "${MODCHAN_ONLY:-}" ]; then
     diffpx() {
         python3 - "$1" "$2" <<'PY'
@@ -590,6 +749,8 @@ PY
             dt_chain) dt_chain_rung "$cs" "$cf" "$ss" "$sf" ;;
             hold) hold_rung "$cs" $((cf + 700)) 150 ;;
             twin) hold_rung "$cs" $((cf + 700)) 150 bilinear ;;
+            modules) modules_rung "$SUNK_GEM" 2473 ;;
+            pack) pack_rung 4040 ;;
             *) bad "MODCHAN_ONLY: no rung \"$r\"" ;;
         esac
     done
@@ -798,8 +959,10 @@ PY
     dt_chain_rung "$delay_scene" "$delay_frame" "$shadow_scene" "$shadow_frame"
     hold_rung "$delay_scene" $((delay_frame + 700)) 150
     case "$PG_GAME" in
-        spyro-2) env_split_rung "crushs_dungeon@pos=(3080, 30039, 31217) yaw=29 pitch=548" 2473 ;;
-        spyro-3) env_split_rung "sunny_villa@pos=(79168, 34297, 14796) yaw=867 pitch=197" 2473 ;;
+        spyro-2) env_split_rung "crushs_dungeon@pos=(3080, 30039, 31217) yaw=29 pitch=548" 2473
+                 pack_rung 4040 ;;
+        spyro-3) env_split_rung "sunny_villa@pos=(79168, 34297, 14796) yaw=867 pitch=197" 2473
+                 modules_rung "$SUNK_GEM" 2473 ;;
     esac
     # Spyro 2 has no row 23 (the player's submerged half): no Spyro 2 corpus
     # movie swims, and the player-plane census arms the split on none of
@@ -832,7 +995,13 @@ PY
 22|colossus-ice-skating|2500|600|
 24|attract|14575|60|
 25|attract|14575|60|
-26|attract|13875|3000|"
+26|attract|13875|3000|
+27|hurricos@|1500|120|
+27|hurricos@|1500|0|gallery.strength = 0.0
+2|$ORB|1900|1000|
+2|$ORB|1900|0|gallery.strength = 0.0
+2|$ORB_NEAR|1900|200000|
+2|$ORB_NEAR|1900|0|gallery.strength = 0.0"
             GALLERY_CENSUS="shady-oasis-flame|1421|583|0" ;;
         spyro-3) GALLERY_TABLE="
 0|crystal-islands-flame|1653|100000|
@@ -862,7 +1031,12 @@ PY
 23|sunrise-spring-surface-swim|2500|250|
 24|attract|5074|1200|
 25|attract|14101|800|
-26|attract|13427|2000|"
+26|attract|13427|2000|
+27|sunrise_spring@pos=(49988, 33610, 17123) yaw=1083 pitch=213|1900|4000|
+27|sunrise_spring@pos=(49988, 33610, 17123) yaw=1083 pitch=213|1900|0|gallery.strength = 0.0
+2|$SUNK_GEM|2473|10000|
+2|$SUNK_GEM|2473|0|gallery.strength = 0.0
+2|$HIDDEN_FACES|1900|0|gallery.strength = 0.0"
             GALLERY_CENSUS="crystal-islands-flame|1653|743|0" ;;
     esac
     gallery_rows_rung "$GALLERY_TABLE" "$GALLERY_CENSUS"
@@ -1315,7 +1489,8 @@ gallery_rows_rung "
 23|flame|1800|0|
 24|gnasty_gnorc_attack|1800|500|
 25|gnasty_gnorc_attack|1800|0|
-26|gnasty_gnorc_attack|1800|0|" "flame|1800|348|1"
+26|gnasty_gnorc_attack|1800|0|
+27|flame|1800|0|" "flame|1800|348|1"
 
 echo
 if [ "$fail" -eq 0 ]; then

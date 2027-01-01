@@ -4,6 +4,7 @@
 
 #include "nr_window.h"
 #include "nr_device.h"
+#include "nr_window_state.h"
 #include "openpete_config.h"
 #include "openpete_log.h"
 #include "openpete_native_render.h"
@@ -202,38 +203,23 @@ typedef struct {
 } nr_resize;
 static nr_resize s_resize;
 
-/* The game window's state when the teardown destroyed it, for the
- * relaunched launcher to open in (openpete_native_window_final_state), and
- * the window's windowed geometry the teardown records for a fullscreen
- * window: windowed is the geometry (not fullscreen, not maximized) the
- * window had when it last entered fullscreen through nr_set_fullscreen, or
- * the geometry a fullscreen launcher window was created to return to;
- * windowed.known = 0 when the window has had none. The one window of the
- * process (the launcher's, then the adopted game window) owns windowed. */
-static struct {
-    int recorded, fullscreen, maximized, x, y, w, h;
-    struct { int known, x, y, w, h; } windowed;
-} s_final_window;
+/* The one window's record, the launcher's and then the adopted game
+ * window's (nr_window_state.h). */
+static nr_window_state s_final_window;
 
-void nr_set_fullscreen(SDL_Window *win, bool on)
-{
-    const SDL_WindowFlags f = SDL_GetWindowFlags(win);
-    if (on && !(f & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
-        SDL_GetWindowPosition(win, &s_final_window.windowed.x, &s_final_window.windowed.y);
-        SDL_GetWindowSize(win, &s_final_window.windowed.w, &s_final_window.windowed.h);
-        s_final_window.windowed.known = s_final_window.windowed.w > 0 && s_final_window.windowed.h > 0;
-    }
-    if (on) SDL_SetWindowFullscreenMode(win, NULL);  /* borderless desktop */
-    SDL_SetWindowFullscreen(win, on);
-}
+bool nr_set_fullscreen(SDL_Window *win, bool on) { return nr_winstate_fullscreen(&s_final_window, win, on); }
+
+bool nr_window_fullscreen_asked(SDL_Window *win) { return nr_winstate_fullscreen_asked(&s_final_window, win); }
+
+void nr_window_maximize(SDL_Window *win) { nr_winstate_maximize(&s_final_window, win); }
+
+void nr_window_resize(SDL_Window *win, int w, int h) { nr_winstate_resize(&s_final_window, win, w, h); }
+
+void nr_window_drop_kept(void) { nr_winstate_drop(&s_final_window); }
 
 void nr_window_set_windowed(bool known, int x, int y, int w, int h)
 {
-    s_final_window.windowed.known = known;
-    s_final_window.windowed.x = x;
-    s_final_window.windowed.y = y;
-    s_final_window.windowed.w = w;
-    s_final_window.windowed.h = h;
+    nr_winstate_set_windowed(&s_final_window, known, x, y, w, h);
 }
 
 void nr_window_adopt_size(int pw, int ph)
@@ -244,22 +230,22 @@ void nr_window_adopt_size(int pw, int ph)
 
 /* The native window's fullscreen state as the window-owning thread last saw
  * it: set by the toggle to the state it requested and by the owner on every
- * SDL enter/leave-fullscreen event. Other threads read this instead of the SDL
+ * SDL enter/leave-fullscreen event. A switch kept for a minimized window
+ * counts as made (nr_window_fullscreen_asked). Other threads read this instead of the SDL
  * window flags, which the owner's event pump writes. */
 static SDL_AtomicInt s_nr_fullscreen;
 
 void openpete_native_publish_fullscreen(void)
 {
     if (!s_nr.window) return;
-    SDL_SetAtomicInt(&s_nr_fullscreen,
-                     (SDL_GetWindowFlags(s_nr.window) & SDL_WINDOW_FULLSCREEN) != 0);
+    SDL_SetAtomicInt(&s_nr_fullscreen, nr_window_fullscreen_asked(s_nr.window));
 }
 
 /* Fullscreen toggle; documented at the declaration. */
 void openpete_native_toggle_fullscreen(void)
 {
     if (!s_nr.enabled || !s_nr.window) return;
-    bool fs = (SDL_GetWindowFlags(s_nr.window) & SDL_WINDOW_FULLSCREEN) != 0;
+    bool fs = nr_window_fullscreen_asked(s_nr.window);
     /* Neither settle window applies to the size change this causes: adopt it as
      * soon as it is seen. */
     atomic_store(&s_resize.immediate_at_ns, SDL_GetTicksNS()); /* clock-guard: wall */ /* resize debounce */
@@ -273,6 +259,14 @@ void openpete_native_toggle_fullscreen(void)
      * same whichever of them the player used. */
     openpete_osd_notify("host", "menu.display", 0,
                         "DISPLAY: %s", !fs ? "FULLSCREEN" : "WINDOWED");
+}
+
+void openpete_native_window_apply_kept(void)
+{
+    if (!nr_winstate_due(&s_final_window)) return;
+    /* An app-caused size change, adopted as the toggle's is. */
+    atomic_store(&s_resize.immediate_at_ns, SDL_GetTicksNS()); /* clock-guard: wall */ /* resize debounce */
+    nr_winstate_apply(&s_final_window);
 }
 
 SDL_Window* openpete_native_render_window(void)
@@ -353,44 +347,10 @@ void nr_window_follow_size(void)
 }
 
 
-/** @brief Record a window's fullscreen and maximized flags, position and size before it is destroyed; call on the window's thread.
- *
- * A fullscreen window records the windowed geometry it returns to
- * (s_final_window.windowed) in place of the display's, or, when it has
- * none, size 0x0 at its display's origin: a window created at a fullscreen
- * window's position, leaving fullscreen, would put its frame above the
- * display.
- * @param win The window; NULL records nothing. */
-static void nr_record_final_window(SDL_Window *win)
-{
-    if (!win) return;
-    const SDL_WindowFlags f = SDL_GetWindowFlags(win);
-    s_final_window.fullscreen = (f & SDL_WINDOW_FULLSCREEN) ? 1 : 0;
-    s_final_window.maximized = (f & SDL_WINDOW_MAXIMIZED) ? 1 : 0;
-    SDL_GetWindowPosition(win, &s_final_window.x, &s_final_window.y);
-    SDL_GetWindowSize(win, &s_final_window.w, &s_final_window.h);
-    if (s_final_window.fullscreen && s_final_window.windowed.known) {
-        s_final_window.x = s_final_window.windowed.x;
-        s_final_window.y = s_final_window.windowed.y;
-        s_final_window.w = s_final_window.windowed.w;
-        s_final_window.h = s_final_window.windowed.h;
-    } else if (s_final_window.fullscreen) {
-        SDL_Rect b;
-        if (SDL_GetDisplayBounds(SDL_GetDisplayForWindow(win), &b)) {
-            s_final_window.x = b.x;
-            s_final_window.y = b.y;
-        }
-        s_final_window.w = s_final_window.h = 0;
-    }
-    s_final_window.recorded = 1;
-    OPL_INFO_F("native", "game window at teardown: fullscreen=%d maximized=%d at %d,%d size %dx%d",
-               s_final_window.fullscreen, s_final_window.maximized, s_final_window.x,
-               s_final_window.y, s_final_window.w, s_final_window.h);
-}
-
 void nr_window_end(SDL_Window *win)
 {
-    nr_record_final_window(win);
+    nr_winstate_record_final(&s_final_window, win);
+    nr_window_drop_kept();
     SDL_DestroyWindow(win);
     memset(&s_resize, 0, sizeof(s_resize));
 }

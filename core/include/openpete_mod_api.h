@@ -1010,7 +1010,11 @@ typedef struct openpete_mod_api {
      * absent. The file is parsed once, before entry runs; when the user
      * commits a change in the Mods panel (rendered from the manifest's
      * `[[config]]` rows) the engine rewrites config.toml and reloads the
-     * mod, so read config at entry. Coercion: bools read as 0/1 through
+     * mod, so read config at entry. A row that a texture filter of the mod
+     * reads (`params` of a `[[filter]]`) is the exception: the filter has the
+     * new value at once, config.toml gets it when the player lets go, and the
+     * mod is not reloaded, so these calls return the value of its last load
+     * until the next one. Coercion: bools read as 0/1 through
      * config_int and config_float; ints read through config_float; floats
      * truncate through config_int; strings never coerce.
      * @{ */

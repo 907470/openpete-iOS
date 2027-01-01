@@ -315,21 +315,8 @@ static int path_exists(const char* path) {
     return stat(path, &st) == 0;
 }
 
-int op_atomic_replace_dir(const char* staged, const char* dest, int (*rmtree)(const char*)) {
-    char aside[OP_ATOMIC_PATH_MAX + 8];
+int op_atomic_replace_dir(const char* staged, const char* dest, const char* aside) {
     long keep = 0;
-    if (strlen(dest) >= OP_ATOMIC_PATH_MAX) {
-        OPL_ERROR_F("atomic-file", "path too long: %s", dest);
-        return -1;
-    }
-    snprintf(aside, sizeof aside, "%s.old", dest);
-    /* A process stopped between the two renames below left the previous
-     * tree aside and none in place: put it back before anything else. */
-    if (!path_exists(dest) && path_exists(aside) && rename(aside, dest) != 0) {
-        OPL_ERROR_F("atomic-file", "%s: cannot restore %s: %s", dest, aside, strerror(errno));
-        return -1;
-    }
-    (void)rmtree(aside);
     if (write_fail_injected(dest, &keep)) {
         OPL_ERROR_F("atomic-file", "%s: injected failure (OPENPETE_WRITE_FAIL) - previous tree kept",
                     dest);
@@ -350,8 +337,6 @@ int op_atomic_replace_dir(const char* staged, const char* dest, int (*rmtree)(co
                     dest, staged, strerror(err));
         return -1;
     }
-    if (had && rmtree(aside) != 0)
-        OPL_WARN_F("atomic-file", "%s: previous tree left at %s", dest, aside);
     return 0;
 }
 

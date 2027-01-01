@@ -1,0 +1,7 @@
+# modtest.toml: this repo's CI declaration for tools/modtest.py. Not part
+# of the manifest format and not shipped with the mod. What its settings draw
+# is held by the row options of tests/harness/check_filter_mod.sh.
+[test]
+frames        = 2000
+expect_oracle = "pass"
+expect_log    = ["filter-options: soft on the ground, soft on everything else"]

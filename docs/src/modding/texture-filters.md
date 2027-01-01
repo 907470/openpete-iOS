@@ -77,12 +77,15 @@ A filter can also compile by itself and fail together with one material of
 another mod: then the surfaces of that material alone stay in hard squares,
 and the log names both mods.
 
-Three examples come with the mod SDK, each a manifest and one short file:
+Four examples come with the mod SDK, each a manifest and one short file:
 
 - `filter-example`: the plain mix of four texels, the same picture as the
   engine's own `bilinear`. Copy it to begin a filter of your own.
 - `n64-three-point`: three texels instead of four, as on the Nintendo 64.
-- `sharp-bilinear`: flat squares with edges one pixel wide, by `px`.
+- `sharp-bilinear`: flat squares with edges one pixel wide, by `px`; the same as
+  the engine's own `sharp-bilinear`.
+- `filter-options`: three looks to choose from, ground and characters apart,
+  and a slider; see [Give your filter options](#give-your-filter-options).
 
 ## Which surfaces
 
@@ -313,6 +316,7 @@ from the four texels round the pixel.
 | `sum` | `"plain"` | `"plain"` mixes the numbers of the colours; `"light"` mixes them as light (to the power 2.2 and back), which keeps thin bright lines bright. Not for negative weights |
 | `hold` | `0` | 0 to 1, see "Ringing"; not with `"nothing"` |
 | `turned` | `false` | see "One corner instead of four"; only with `"5x5"` |
+| `params` | none | numbers from the mod's settings, see [A slider](#a-slider) |
 
 `label` in `[texture_filter]` is what the menu shows: at most 12 letters,
 digits, spaces and hyphens. Without it, the mod's name, cut.
@@ -321,6 +325,117 @@ A key this page does not name, a value of the wrong kind, an unknown channel
 or an undeclared filter keeps the mod's entry out of the row, with one line in
 the log. The rest of the mod loads.
 
+## Give your filter options
+
+The player finds a mod's settings in the dev overlay's Mods tab. There are two
+kinds for a filter, and the example mod `filter-options` has both:
+
+| what the player sets | how | when it acts |
+|---|---|---|
+| a number or a switch inside one filter | `params`, no C code | while it is dragged |
+| which filter is drawn, and on which surfaces | C code | on **Apply** |
+
+### A slider
+
+Declare a setting with a [`[[config]]`](manifest.md#config) row and give it a
+name for the shader in `params`:
+
+```toml
+[[config]]
+key     = "look.softness"
+type    = "float"
+default = 0.5
+min     = 0.0
+max     = 1.0
+label   = "Softness"
+
+[[filter]]
+name      = "soft"
+shader    = "shaders/soft.glsl"
+footprint = "2x2"
+picks     = 4
+sees      = "nothing"
+params    = { softness = "look.softness" }
+```
+
+The shader reads the name like a constant of its own, without declaring it.
+The filter of "Try it", from hard squares to fully soft:
+
+```glsl
+void op_filter(vec2 f, vec2 px, inout ivec2 at[OP_PICKS], inout float w[OP_PICKS])
+{
+    vec2 g = mix(step(0.5, f), f, softness);
+    at[0] = ivec2(0, 0);  w[0] = (1.0 - g.x) * (1.0 - g.y);
+    at[1] = ivec2(1, 0);  w[1] = g.x * (1.0 - g.y);
+    at[2] = ivec2(0, 1);  w[2] = (1.0 - g.x) * g.y;
+    at[3] = ivec2(1, 1);  w[3] = g.x * g.y;
+}
+```
+
+The picture follows the slider while it is dragged, also in a paused game, and
+nothing is compiled. Letting go writes the value into `config.toml`.
+
+- The row's `type` is the type in the shader: `float`, `int` or `bool`. A
+  `string` is refused: a choice in words is one between filters, below.
+- `float` and `int` need `min` and `max`, and the shader never sees a value
+  outside them.
+- A filter reads at most 8 numbers. Several filters may read one setting. Two
+  `[[filter]]` blocks with the same `shader` and other settings in `params`
+  are two filters, for two channels with a slider each.
+- The value is not known when the shader is compiled. It cannot be the size of
+  an array, stand in a `case`, in a line that begins with `#`, or in a `const`
+  outside a function. It cannot be written to.
+- `footprint`, `picks` and the other keys of `[[filter]]` hold for every value.
+  A slider cannot change them.
+- A loop that runs up to a number of yours is one whose end the engine does not
+  see (see "Rules"), and is cut short like any such loop.
+- In a filter with a loop, of whatever kind, every new value counts like a new
+  filter: if the game ends before it was drawn 120 times and for 60 ticks, the
+  next start shows STOPPED THE GAME and leaves the filter out. A filter without
+  a loop is not checked again. Bound your loops and the setting's `max` so that
+  the dearest value still runs well.
+- A setting that [`[prepare]`](manifest.md#prepare) lists cannot stand in
+  `params`.
+- C code that reads the same setting with `config_*` sees the new value when
+  the mod is loaded next.
+
+### A choice of looks and surfaces
+
+Filters that differ in more than numbers, such as in `picks`, are `[[filter]]`
+blocks of their own. The setting is a list of their names:
+
+```toml
+[[config]]
+key     = "look.style"
+type    = "string"
+default = "soft"
+items   = ["soft", "sharp", "n64"]
+label   = "Look"
+```
+
+Each **Apply** loads the mod again, so the entry point reads the settings and
+hands the filters out with `texture_filter_set`:
+
+```c
+#include <openpete_mod_api.h>
+
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    char look[16];
+    api->config_str(self, "look.style", "soft", look, sizeof look);
+    api->texture_filter_set(self, OP_CHAN_TERRAIN,
+                            api->config_bool(self, "where.ground", 1) ? look : "none");
+    api->texture_filter_set(self, -1, look);
+    return 0;
+}
+```
+
+The second argument is a surface of "Which surfaces" as `OP_CHAN_TERRAIN`,
+`OP_CHAN_PLAYER`, `OP_CHAN_MOBY` and so on, or -1 for every one that neither
+your code nor the manifest names. A mod with this call declares
+`runahead = "host-fx"` in its `[mod]`. `"none"` is hard squares. What C sets goes
+before `any` of the manifest, and a name that is none of your filters is refused
+with a line in the log. All filters of the mod may read the same slider.
+
 ## What it costs
 
 Try your filter on the slowest machine you can find, for some minutes: the one
@@ -328,6 +443,10 @@ below holds its full speed for half a minute only. Two filters on a handheld
 with Intel graphics, 1080p, on mains with the power profile at power saver,
 the whole picture in the fifth minute, at the dearest of five places in the
 games. 60 pictures a second leave 16.7 ms.
+
+The two and `sharp-bilinear` below are built in by now. They were measured as
+mods, and a built-in filter takes the same time as its text in a mod: within
+0.4% for each of the three on that handheld.
 
 | filter | alone | with another mod's material on the ground |
 |---|---|---|
@@ -358,6 +477,10 @@ with JINC2, just over.
 
 - Alone, your own arithmetic is what costs; the number of picks matters
   little.
+- A filter that reads `params` takes 3 to 5 % longer for a picture than the
+  same text with the numbers written in: 0.3 ms in Spyro 1 and 0.4 ms in
+  Spyro 3, measured like the table above. With eight numbers it was as much as
+  with one. Make a slider of what a player should turn, and write the rest in.
 - Where another mod's material covers the surface, that material runs once for
   every pick, and with `"nothing"` for each of the four texels round the
   pixel, however few you pick. Few picks then count most.

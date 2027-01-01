@@ -26,7 +26,8 @@
  * base carries: the perspective divide, the 4/8/16bpp VRAM decode through
  * the CLUT, the texel * vertexColour / 128 modulation, and the active HD
  * texture-pack replacement with its fog. Untextured draws arrive as the
- * interpolated vertex colour, so one op_material serves both paths.
+ * interpolated vertex colour, so one op_material serves both paths; their
+ * alpha is 128/255 on a (B+F)/2 draw, whose blend reads it, and 1 on any other.
  *
  * Texture filter. A material needs nothing to be filtered. Where the channel
  * being drawn has a filter, op_material() runs once per filter tap, on that
@@ -97,8 +98,11 @@
  * own actor stages do, so a moby face whose stored depth carries the tie
  * pull writes its true depth where the terrain key is in a strictly nearer
  * ordering-table slot, and a pickup sunk into the terrain it rests on
- * writes a depth in front of it. No profile adds anything the mod's source
- * sees or writes.
+ * writes a depth in front of it. The same module draws the blended faces of a
+ * moby while a pickup is sunk into the ground, under OP_ACTOR_BLEND: they take
+ * the snap and the preview's discard and no tie pull, and their key serves the
+ * snap alone, as in the engine's blended moby stages. No profile adds anything
+ * the mod's source sees or writes.
  *
  * Each of the three walked compiles is made once more with OP_SCENE_FILT
  * defined while a texture filter covers model faces: that module
@@ -124,6 +128,14 @@
 vec4 op_cover_scale_(vec4 c, float cov, bool by_alpha)
 {
     return by_alpha ? vec4(c.rgb, c.a * cov) : vec4(c.rgb * cov, c.a);
+}
+
+/* The alpha of an untextured face of blend class cls: the half a (B+F)/2 draw
+ * blends by, and 1 on every other, whose blend reads no alpha. Never 0, which
+ * main() discards. */
+float op_flat_alpha_(uint cls)
+{
+    return cls == 1u ? 128.0 / 255.0 : 1.0;
 }
 
 /* The terrain source tint diagnostic (psx_src_tint.glsl), applied by the
@@ -192,11 +204,12 @@ vec4 op_psx_texel(ivec2 uv)
 }
 
 /* The stock result for this fragment from VRAM alone, without the texture
- * pack. Untextured faces are the vertex colour. */
+ * pack. Untextured faces are the vertex colour, at the alpha ter_stock_shade
+ * gives them. */
 vec4 op_psx_shade()
 {
     vec4 col = op_color();
-    if ((op_run_mat_.x & (1u << 23)) == 0u) return vec4(col.rgb, 1.0);
+    if ((op_run_mat_.x & (1u << 23)) == 0u) return vec4(col.rgb, op_flat_alpha_((op_run_mat_.x >> 21) & 3u));
     vec4 c = op_psx_texel(ivec2(op_uv()));
     return vec4(op_psx_modulate(c.rgb, col.rgb), c.a);
 }
@@ -388,10 +401,17 @@ layout(constant_id = 4) const bool OP_SLOT_CONTEST = false;
 #include "portal_cover_scene.glsl"
 #endif
 #ifdef OP_PROFILE_ACTOR
-/* The actor profile: the sunk-pickup snap's contact-plane table rides a
- * storage block at set 7, above the sets this half reserves
- * (psx_moby_snap.glsl). */
+/* The actor profile: the opening planes and the sunk-pickup snap's
+ * contact-plane table ride one storage block at set 7, above the sets this
+ * half reserves (psx_moby_snap.glsl). */
+#define OP_SNAP_COVER 1
 #include "psx_moby_snap.glsl"
+#define OP_COVER_BLOCK msnap.cover
+#include "portal_cover_scene.glsl"
+/* Whether the draw is of a blended class, which the preview hides and whose
+ * vertices carry a key for the snap alone, and not of the opaque group. The
+ * block says so: a specialization constant would take an id from the mods. */
+#define OP_ACTOR_BLEND (msnap.cover.cov_margin.y != 0.0)
 #endif
 
 layout(push_constant) uniform op_psx_material {
@@ -408,6 +428,8 @@ layout(push_constant) uniform op_psx_material {
     vec2 fade_ramp;         /* the fade weight at true view-Z vz: vz * x + y  */
     uint hq_a, hq_b;        /* the draw's texel fade words (psx_hq_fog.glsl)  */
     vec2 lad;               /* the CLUT-ladder ramp the words read: ts, tb    */
+    uint cls;               /* blend class: 0 opaque, 1 (B+F)/2, 2 B+F, 3 B-F, */
+                            /*   4 B+F/4                                      */
 } op_pc;
 
 /* The vertex stage emits UV and colour multiplied by the perspective ratio
@@ -581,7 +603,8 @@ vec3 op_band_mix_(vec3 rgb, vec4 col, ivec2 ti)
 
 /* The stock result for this fragment from VRAM alone, as psx_scene.frag
  * computes it, with the distance fade taken out. An untextured draw (bpp 0)
- * is the vertex colour, with no texel fetch and no modulation. A textured
+ * is the vertex colour at the alpha of its blend class (op_flat_alpha_), with
+ * no texel fetch and no modulation. A textured
  * face reads its texel through the per-pixel CLUT ladder when the fade words
  * select it, takes the texel fade, and on the moby fog band between two
  * ticks blends in its second fogged-CLUT row after the modulation
@@ -589,7 +612,7 @@ vec3 op_band_mix_(vec3 rgb, vec4 col, ivec2 ti)
 vec4 op_psx_shade()
 {
     vec4 col = op_color();
-    if (op_pc.bpp == 0) return vec4(col.rgb, 1.0);
+    if (op_pc.bpp == 0) return vec4(col.rgb, op_flat_alpha_(op_pc.cls));
     vec2 uvf = op_uv();
     ivec2 ti = op_texel(uvf, op_texel_grad(uvf));
     float vz = op_vz_from_depth(gl_FragCoord.z, OP_DEPTH_REVERSED);
@@ -634,14 +657,17 @@ vec4 op_pack_texel(vec2 page_uv)
 
 /* The stock result with the active texture pack: what the player sees
  * without this material, and the value passed to op_material(). Falls
- * back to op_psx_shade() when no replacement covers the draw. */
+ * back to op_psx_shade() when no replacement covers the draw. As the engine's
+ * own replacement draws (hd_tex_cutout.frag, hd_tex.frag), an opaque draw cuts
+ * the file out below alpha 0.5 and is solid; a blended one keeps the file's
+ * alpha, by which (B+F)/2 blends, and drops a texel below 1/255. */
 vec4 op_pack_shade()
 {
     if (op_pc.hd == 0) return op_psx_shade();
     vec4 c = op_pack_texel(op_uv());
-    if (c.a < 0.5) return vec4(0.0);
+    if (c.a < (op_pc.cls != 0u ? 0.004 : 0.5)) return vec4(0.0);
     c.rgb = clamp(c.rgb * op_pc.hd_fog_a.rgb + op_pc.hd_fog_b.rgb, 0.0, 1.0);
-    return vec4(op_modulate_drawn_(c.rgb, op_color().rgb), 1.0);
+    return vec4(op_modulate_drawn_(c.rgb, op_color().rgb), op_pc.cls != 0u ? c.a : 1.0);
 }
 
 /* ---- the mod's half --------------------------------------------------
@@ -730,11 +756,12 @@ void main()
 #endif
 #ifdef OP_PROFILE_ACTOR
     /* The tie-pull depth export of the opaque actor group and the sunk-pickup
-     * snap, written before any discard; a discarded fragment writes
+     * snap of either, written before any discard; a discarded fragment writes
      * nothing. */
     {
         float tkey = op_key_from_stored(texelFetch(op_key_terrain, ivec2(gl_FragCoord.xy), 0).r);
-        float zout = op_actor_tie_depth(gl_FragCoord.z, vRank, vKoff, tkey,
+        float zout = OP_ACTOR_BLEND ? gl_FragCoord.z
+                   : op_actor_tie_depth(gl_FragCoord.z, vRank, vKoff, tkey,
                                         OP_SLOT_CONTEST, OP_DEPTH_REVERSED);
         gl_FragDepth = op_snap_depth(zout, vRank, vKoff, tkey,
             texelFetch(op_key_terrain_attr, ivec2(gl_FragCoord.xy), 0), OP_DEPTH_REVERSED);
@@ -745,12 +772,18 @@ void main()
 #ifdef OP_PROFILE_PORTAL
     if (op_portal_cover_frag(OP_DEPTH_REVERSED)) discard;
 #endif
+#ifdef OP_PROFILE_ACTOR
+    if (OP_ACTOR_BLEND && op_portal_cover_frag(OP_DEPTH_REVERSED)) discard;
+    float key = OP_ACTOR_BLEND ? op_snapb_contest_koff(vKoff, vRank) : vKoff;
+#else
+    float key = vKoff;
+#endif
     bool ranked = vRank.x > 0.5;
     float own = op_vz_from_depth(gl_FragCoord.z, OP_DEPTH_REVERSED);
     if (ranked &&
         op_rank_loses(texelFetch(op_moby_rank, ivec2(gl_FragCoord.xy), 0), vRank, own))
         discard;
-    float koff = op_drain_koff(vKoff, vRank.y, op_uv(), op_drain_records);
+    float koff = op_drain_koff(key, vRank.y, op_uv(), op_drain_records);
     if (op_drain_discards(koff)) discard;   /* a sub-cell the drain skips */
     if (!ranked && abs(koff) > 0.25) {
         /* The additive glow fan (rank -2) runs the aura contest instead -

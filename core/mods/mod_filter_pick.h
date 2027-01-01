@@ -61,6 +61,12 @@ typedef struct {
 openpete_mod_filter_state_t openpete_mod_filter_pick(const openpete_mod_filter_source_mod_t* mods, int n, const char* id,
                                                      openpete_mod_filter_state_t absent, openpete_texture_filter_table_t* out);
 
+/** @brief Return whether a text reads in the menu as a built-in choice does.
+ *
+ * @param label The text.
+ * @return 1 or 0. */
+int openpete_mod_filter_reads_builtin(const char* label);
+
 /** @brief Name every mod's choice for the menus, so that no two of them and no built-in read the same.
  *
  * A mod shows its label. One that reads as another's or as a built-in's

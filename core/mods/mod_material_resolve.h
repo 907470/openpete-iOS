@@ -59,12 +59,9 @@ typedef struct {
      * parameter. Both 0 for the stock fragment stage. */
     unsigned char link_mask, identity_mask;
     /* One built pipeline per draw-state variant this material can be
-     * asked for: [0..3] = PSX blend classes (0 opaque, 1 average,
-     * 2 additive, 3 subtract; a material reshades inside whatever group
-     * it lands in and must not change how that group composites), [4] =
-     * opaque with depth write off (portal sky), [5] = the DECAL PROFILE
-     * (moby shadows: a different vertex stage, descriptor sets and push
-     * block - see openpete_psx_decal.glsl). Executor-cached rhi_pipeline*. */
+     * asked for (OPENPETE_MATERIAL_PIPE_*): a material reshades inside
+     * whatever group it lands in and must not change how that group
+     * composites. Executor-cached rhi_pipeline*. */
     void* pipeline[OPENPETE_MATERIAL_PIPE_VARIANTS];
     void* pipeline_mark;   /* stencil-MARK twin (hole-fill WORLD/ACTOR groups) */
     /* Retained-terrain pipelines, one per (arena vertex stage x colour

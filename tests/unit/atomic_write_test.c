@@ -10,8 +10,8 @@
  *   unsynced  op_atomic_write_file_ex with OP_ATOMIC_NOSYNC (screenshot,
  *             harness and golden PNGs, texture-pack dump).
  *   rename    op_atomic_rename of a finished `.part` stream (video).
- *   dir       op_atomic_replace_dir (mod install), including the restore of
- *             a tree left aside by a process stopped between its renames.
+ *   dir       op_atomic_replace_dir (mod install): the previous tree kept,
+ *             or set aside whole when the new one lands.
  *   twin      two replacements of one target open at once in one process
  *             (two link-pool threads writing one shader cache file): both
  *             commit, the target holds the last commit's content whole, and
@@ -190,7 +190,7 @@ static int make_tree(const char* dir, const char* content) {
     return put(f, content, strlen(content));
 }
 
-/** @brief Directory class: injected failure keeps the previous tree, an uninjected swap lands, a tree left aside is restored. */
+/** @brief Directory class: injected failure keeps the previous tree, an uninjected swap lands with the previous tree aside. */
 static int case_dir(void) {
     char dest[700], staged[720], aside[720], f[800];
     snprintf(dest, sizeof dest, "%s/mod", s_root);
@@ -202,34 +202,24 @@ static int case_dir(void) {
 
     unsigned long before = op_atomic_file_injected_count();
     setenv("OPENPETE_WRITE_FAIL", "/mod", 1);
-    int rc_inj = op_atomic_replace_dir(staged, dest, rmtree1);
+    int rc_inj = op_atomic_replace_dir(staged, dest, aside);
     unsetenv("OPENPETE_WRITE_FAIL");
     unsigned long injected = op_atomic_file_injected_count() - before;
     int kept = holds(f, kOld, sizeof kOld - 1) && dir_entries(dest) == 1 && !exists(aside);
-    int rc_ok = op_atomic_replace_dir(staged, dest, rmtree1);
-    int landed = holds(f, kNew, sizeof kNew - 1) && !exists(staged) && !exists(aside);
+    int rc_ok = op_atomic_replace_dir(staged, dest, aside);
+    int landed = holds(f, kNew, sizeof kNew - 1) && !exists(staged);
+    snprintf(f, sizeof f, "%s/f", aside);
+    int whole = holds(f, kOld, sizeof kOld - 1);
 
-    /* A process stopped between the renames: the previous tree aside, none
-     * in place. The next swap must put it back before replacing, and an
-     * injected failure on that swap must leave it restored. */
-    rmtree1(dest);
-    make_tree(aside, kOld);
-    make_tree(staged, kNew);
-    setenv("OPENPETE_WRITE_FAIL", "/mod", 1);
-    int rc_rest = op_atomic_replace_dir(staged, dest, rmtree1);
-    unsetenv("OPENPETE_WRITE_FAIL");
-    injected = op_atomic_file_injected_count() - before;
-    int restored = holds(f, kOld, sizeof kOld - 1) && !exists(aside);
-
-    printf("dir      injected=%lu rc=%d previous tree %s; uninjected rc=%d %s; "
-           "aside tree %s (rc=%d)\n", injected, rc_inj, kept ? "byte-identical" : "CHANGED",
-           rc_ok, landed ? "landed" : "MISSING", restored ? "restored" : "LOST", rc_rest);
+    printf("dir      injected=%lu rc=%d previous tree %s; uninjected rc=%d %s; aside tree %s\n", injected,
+           rc_inj, kept ? "byte-identical" : "CHANGED", rc_ok, landed ? "landed" : "MISSING",
+           whole ? "whole" : "LOST");
     int rc = 0;
-    if (injected < 2) rc |= fail("dir: failures not injected");
-    if (rc_inj == 0 || rc_rest == 0) rc |= fail("dir: an injected swap reported success");
+    if (injected < 1) rc |= fail("dir: failures not injected");
+    if (rc_inj == 0) rc |= fail("dir: an injected swap reported success");
     if (!kept) rc |= fail("dir: the previous tree changed under an injected failure");
     if (rc_ok != 0 || !landed) rc |= fail("dir: the uninjected swap did not land");
-    if (!restored) rc |= fail("dir: the tree left aside was not restored");
+    if (!whole) rc |= fail("dir: the previous tree does not stand aside");
     rmtree1(dest);
     rmtree1(staged);
     rmtree1(aside);

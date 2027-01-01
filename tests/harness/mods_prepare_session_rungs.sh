@@ -558,6 +558,13 @@ OPENPETE_MOD_HOT_RELOAD=1 pss_run 900
 ps_want "a hand edit that fails is tried once" runs=1 records=0
 pss_pair "a hand edit that fails" 1 1
 pss_file "and stays in the file" 'fail = 1'
+pss_on edits-manifest
+rm -f "${PSL:?}"
+( for ((i = 0; i < 600; i++)); do grep -q 'probe: entered' "$PSL" 2> /dev/null && break; sleep 0.1; done
+  sleep 6; sed -i 's/^name .*/name = "Another Name"/' "$PSP/mod.toml" ) & edits=$!
+OPENPETE_MOD_HOT_RELOAD=1 pss_run 900; wait "$edits"
+ps_want "an edit of the manifest that no file depends on" runs=0 records=0
+pss_count "reloads the mod once" 'hot reload: prepare-probe live$' 1
 
 say "prepare step in a session: files that are written all the time"
 RESTLESS='the change is dropped: something keeps changing its files or settings; try again when nothing writes to them - keeping the running mod'

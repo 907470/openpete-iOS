@@ -35,7 +35,8 @@ void nr_launcher_host_destroy(rhi_device *dev, SDL_Window *win);
  * fullscreen size with a black frame presented at once
  * (nr_present_at_window_size), so the window never shows the launcher image
  * pinned at its old size; the renderer's window size is set to
- * the window's pixel size for the first scene. --background wins over
+ * the window's pixel size for the first scene. A window minimized by then
+ * takes the switch when its owner restores it (nr_set_fullscreen). --background wins over
  * --fullscreen and keeps the window windowed and behind the others. Ends with
  * a black present when the last launcher present drew anything
  * (nr_present_black_last). Logs the window state for a harness. A headless

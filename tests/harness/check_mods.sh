@@ -1000,15 +1000,17 @@ if printf '%s\n' "$out" | grep -q "records no order; compared as a set" && \
 else
     bad "modset order: the order-free tag was not admitted as a set"
 fi
-# Without a level data file the tag would be empty: a version that did not
-# count such a mod wrote the empty tag. The state made here is given that tag.
+# Without a level data file the tag would be empty: v0.5.0 and v0.5.1, which
+# did not count such a mod, wrote the empty tag into a state of header version
+# 7. The state made here is given that tag, once as the version this build
+# writes, which names such a mod, and once as version 7.
 say "modset tag: a mod that counts for its level data alone"
 mkdir -p "$WORK/ss-wad/wad-only/assets/wad" "$WORK/ss-wad-off"
 printf '[mod]\nid = "wad-only"\nversion = "0.0.1"\ngame = "spyro-1"\napi = %s\nsim_mutative = false\n' \
     "$API_VER" > "$WORK/ss-wad/wad-only/mod.toml"
 echo x > "$WORK/ss-wad/wad-only/assets/wad/level10.data.bin"
 echo wad-only > "$WORK/ss-wad/enabled.txt"
-rm -f "$WORK/wad.state" "$WORK/wad-old.state"
+rm -f "$WORK/wad.state" "$WORK/wad-none.state" "$WORK/wad-old.state"
 out="$(run_game "$WORK/ss-wad" 2600 --skip-to-level 10 --card-dir "$CANARY_CARDS" \
         --state-save-on-frame 2000 --state-save-output "$WORK/wad.state" \
         --state-load-on-frame 2400 --state-load-input "$WORK/wad.state")"
@@ -1022,14 +1024,28 @@ else
 fi
 early_refusal "a state made with a level data mod, without it," "$WORK/ss-wad-off" "$WORK/wad.state" \
     "MODSET MISMATCH (mods).*load refused"
-[ -e "$WORK/wad.state" ] && state_tag "$WORK/wad.state" "" "$WORK/wad-old.state"
+if [ -e "$WORK/wad.state" ]; then
+    state_tag "$WORK/wad.state" "" "$WORK/wad-none.state"
+    python3 - "$WORK/wad-none.state" "$WORK/wad-old.state" <<'PY'
+import sys
+sys.path.insert(0, "scripts/lib")
+import state_file
+b = open(sys.argv[1], "rb").read()
+at = state_file.sections(b)["texture-registry"][0]
+old = b[:4] + (7).to_bytes(4, "little") + b[8:state_file.header_bytes(7)] + b[state_file.header_bytes(8):at]
+state_file.sections(old)
+open(sys.argv[2], "wb").write(old)
+PY
+fi
+early_refusal "a state made without a level data mod, with it," "$WORK/ss-wad" "$WORK/wad-none.state" \
+    "MODSET MISMATCH (mods).*load refused"
 out="$(run_game "$WORK/ss-wad" 2600 --skip-to-level 10 --card-dir "$CANARY_CARDS" \
         --state-load-on-frame 2200 --state-load-input "$WORK/wad-old.state")"
 if [ "$(printf '%s\n' "$out" | grep -c "modset tag \[\] does not name wad-only")" = 1 ] && \
    printf '%s\n' "$out" | grep -q "savestate: loaded"; then
-    ok "level data mod: a tag that lacks it loads, and one line names the mod"
+    ok "level data mod: an old state whose tag lacks it loads, and one line names the mod"
 else
-    bad "level data mod: a tag that lacks it was refused, or the line is missing"
+    bad "level data mod: an old state whose tag lacks it was refused, or the line is missing"
 fi
 
 # ── 13c. rewind keyframes share arena pages ─────────────────────────────

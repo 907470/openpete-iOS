@@ -12,6 +12,7 @@
 #include "openpete_thread_roles.h"
 
 #include <SDL3/SDL_mutex.h>
+#include <SDL3/SDL_stdinc.h>
 
 #include <algorithm>
 #include <atomic>
@@ -227,10 +228,13 @@ bool parts_match(const std::vector<std::string>& pat, size_t p, const std::vecto
 /** @brief Report whether a path below a mod's folder can be an input, whatever pattern names it.
  *
  * The walk passes over names that do not count and ends at a depth, so the key
- * would not hold such a file.
+ * would not hold such a file. The mod's config.toml is none either: a changed
+ * setting is written there only once the files made for it are there, so a key
+ * with the file's content would be another one as soon as it is written.
  * @param path The parts of a path, or of a pattern. */
 bool can_be_input(const std::vector<std::string>& path) {
     if (path.size() > OPENPETE_MOD_WALK_DEPTH + 1) return false;
+    if (path.size() == 1 && SDL_strcasecmp(path[0].c_str(), "config.toml") == 0) return false;
     for (const std::string& name : path)
         if (!openpete_mod_name_counts(name.c_str())) return false;
     return true;

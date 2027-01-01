@@ -358,7 +358,7 @@ static const char* texfilter_label(char* buf, int buflen) {
     char now[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];
     openpete_texture_filter_chosen(now, sizeof now);
     /* A filter that only the harness selects is in the renderer alone. */
-    if (!openpete_texture_filter_mod_of(now)) return openpete_native_get_texture_filter() ? "BILINEAR" : "NEAREST";
+    if (!openpete_texture_filter_by_table(now)) return openpete_native_get_texture_filter() ? "BILINEAR" : "NEAREST";
     (void)openpete_texture_filter_standing(buf, (size_t)buflen);
     return capitals(buf);
 }

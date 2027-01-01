@@ -11,7 +11,8 @@
 #   surface   windowed under SDL's offscreen video driver
 #             (SDL_VIDEO_DRIVER=offscreen): SDL_Vulkan_CreateSurface fails
 #             where the ICD lacks VK_EXT_headless_surface. Where the ICD
-#             offers it the surface exists and the leg reports SKIP.
+#             offers it the surface exists, the run comes to its frame
+#             limit with rc 0 and the leg reports SKIP.
 #   lost      --headless with a native screenshot armed and
 #             OPENPETE_VK_FAULT=submit:1: the first queue submit reports a
 #             failure the RHI takes for a lost device.
@@ -99,7 +100,7 @@ op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_MSGBOX_SKIP=1 SDL_VIDEO_DRIVER=offs
     --vibration 0 --input-lock --frame-limit 200 \
     >"$log" 2>&1 </dev/null
 rc=$?
-if (( rc < 128 )) && ! grep -qF 'SDL_Vulkan_CreateSurface failed' "$log"; then
+if [[ "$rc" = 0 ]] && grep -q 'openpete-exit: reason=frame-limit' "$log" && ! grep -qF 'SDL_Vulkan_CreateSurface failed' "$log"; then
     echo "[vk-create-failure] leg=surface rc=$rc verdict=SKIP: the ICD offers VK_EXT_headless_surface"
 else
     why=""

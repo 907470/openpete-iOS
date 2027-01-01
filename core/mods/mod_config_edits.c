@@ -1,7 +1,6 @@
 /* core/mods/mod_config_edits.c - a list of settings to be written (mod_config_edits.h). */
 #include "mod_config_edits.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,16 +18,13 @@ static void row_free(openpete_mods_cfg_edit_t* e) {
     free((void*)e->sval);
 }
 
-/* A float counts by the digits the file keeps of it, since a slider's value
- * comes back from the file rounded to them. */
+/* A float counts as the single precision value the file keeps of it, since a
+ * slider's value comes back from the file rounded to that. */
 int openpete_mod_edit_same(const openpete_mods_cfg_edit_t* a, const openpete_mods_cfg_edit_t* b) {
     if (a->type != b->type || strcmp(a->key, b->key) != 0) return 0;
     if (a->type == 's') return strcmp(a->sval ? a->sval : "", b->sval ? b->sval : "") == 0;
     if (a->type != 'd') return a->type == 'b' ? !a->ival == !b->ival : a->ival == b->ival;
-    char x[64], y[64];
-    snprintf(x, sizeof x, "%g", a->fval);
-    snprintf(y, sizeof y, "%g", b->fval);
-    return strcmp(x, y) == 0;
+    return (float)a->fval == (float)b->fval;
 }
 
 const openpete_mods_cfg_edit_t* openpete_mod_edits_find(const openpete_mod_edits_t* list, const char* key) {

@@ -10,6 +10,7 @@ declarative-example
 filter-example
 n64-three-point
 sharp-bilinear
+filter-options
 channel-gallery
 teapot-dragons
 imgui-panel

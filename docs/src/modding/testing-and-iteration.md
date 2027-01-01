@@ -44,8 +44,9 @@ logged and the running object stays. Once the new object opens, the old
 object's shutdown hook runs, its registrations are removed, `mod.toml` and
 `config.toml` are read again, the `[[material]]` rows are registered again
 and `openpete_mod_entry` runs again. A
-failure from there leaves the mod inactive until the next successful
-reload. Host state the mod keeps in its own variables does not carry
+failure from there leaves the mod inactive, its `assets/` too, until the next
+successful reload; switching the mod off and on in the Mods tab asks for one.
+Host state the mod keeps in its own variables does not carry
 over; the [arena](glossary.md#arena) does. A mod disabled in the Mods tab
 stays disabled. Rewind and runahead history recorded before the reload
 is discarded.

@@ -26,13 +26,18 @@
  * OP_PROFILE_PORTAL) defines OP_COVER_SET 7, above the material layout's
  * seven sets, and OP_PORTAL_RUNTIME: one compile serves both rules, the
  * block's cov_cnt.z selecting the rim rule (1) or the cover rule (0); the
- * renderer binds the block written for the rule and plane the draw needs. */
+ * renderer binds the block written for the rule and plane the draw needs. A
+ * stage that defines OP_COVER_BLOCK holds the same members in a block of its
+ * own and names them so (the actor profile, psx_moby_snap.glsl). */
 
 #ifndef OPENPETE_PORTAL_COVER_SCENE_GLSL
 #define OPENPETE_PORTAL_COVER_SCENE_GLSL
 
 #include "psx_key_contest.glsl"
 
+#ifdef OP_COVER_BLOCK
+#define OP_COVER_SRC OP_COVER_BLOCK
+#else
 #ifndef OP_COVER_SET
 #define OP_COVER_SET 5
 #endif
@@ -46,6 +51,7 @@ layout(std140, set = OP_COVER_SET, binding = 0) uniform PortalCover {
     vec4  cov_poly[96];
 } pcov;
 #define OP_COVER_SRC pcov
+#endif
 #include "portal_cover.glsl"
 
 /* Whether this fragment lies inside a portal opening at or behind its plane
@@ -55,18 +61,18 @@ bool op_portal_cover_frag(bool reversed)
 {
 #if defined(OP_PORTAL_RIM)
     const float m = OP_PORTAL_RIM_MARGIN;
-    const int only = pcov.cov_cnt.w - 1;
+    const int only = OP_COVER_SRC.cov_cnt.w - 1;
 #elif defined(OP_PORTAL_RUNTIME)
-    if (pcov.cov_cnt.z == 0 && pcov.cov_cnt.y == 0) return false;
-    const float m = pcov.cov_cnt.z != 0 ? OP_PORTAL_RIM_MARGIN : pcov.cov_margin.x;
-    const int only = pcov.cov_cnt.z != 0 ? pcov.cov_cnt.w - 1 : -1;
+    if (OP_COVER_SRC.cov_cnt.z == 0 && OP_COVER_SRC.cov_cnt.y == 0) return false;
+    const float m = OP_COVER_SRC.cov_cnt.z != 0 ? OP_PORTAL_RIM_MARGIN : OP_COVER_SRC.cov_margin.x;
+    const int only = OP_COVER_SRC.cov_cnt.z != 0 ? OP_COVER_SRC.cov_cnt.w - 1 : -1;
 #else
-    if (pcov.cov_cnt.y == 0) return false;
-    const float m = pcov.cov_margin.x;
+    if (OP_COVER_SRC.cov_cnt.y == 0) return false;
+    const float m = OP_COVER_SRC.cov_margin.x;
     const int only = -1;
 #endif
-    return op_portal_covered(vec2(pcov.cov_fc.x * gl_FragCoord.x + pcov.cov_fc.y,
-                                  pcov.cov_fc.z * gl_FragCoord.y + pcov.cov_fc.w),
+    return op_portal_covered(vec2(OP_COVER_SRC.cov_fc.x * gl_FragCoord.x + OP_COVER_SRC.cov_fc.y,
+                                  OP_COVER_SRC.cov_fc.z * gl_FragCoord.y + OP_COVER_SRC.cov_fc.w),
                              op_vz_from_depth(gl_FragCoord.z, reversed), m, only);
 }
 

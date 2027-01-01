@@ -11,7 +11,10 @@
  * each allocation failing in turn. A second process on the same directory has
  * to build all of it again without one compile.
  *
- * Usage: mod_form_test <sdk-dir> <data/mod-filter> [<file>:<footprint>:<picks>:<sees>:<turned>:<hold>]...
+ * mod_form_tsan runs -race alone, a combined module's compile beside a sync.
+ *
+ * Usage: mod_form_test -race <sdk-dir>
+ *        mod_form_test <sdk-dir> <data/mod-filter> [<file>:<footprint>:<picks>:<sees>:<turned>:<hold>]...
  * Exit 0 when every check passes. */
 
 #include "mod_filter.h"
@@ -153,7 +156,7 @@ static openpete_filter_t* filter_file(const char* path, int footprint, int picks
     size_t len = 0;
     char* const src = openpete_mod_glsl_read_file(path, &len);
     openpete_mod_filter_source_t o;
-    if (!src || openpete_mod_filter_source_check(src, len, footprint, picks, sees, &o) != 0) {
+    if (!src || openpete_mod_filter_source_check(src, len, footprint, picks, sees, NULL, 0, &o) != 0) {
         printf("FAIL: %s: %s\n", path, src ? o.why : "does not read");
         exit(1);
     }
@@ -733,7 +736,41 @@ static void filters(const char* data) {
  * @param argc The argument count.
  * @param argv The SDK, the filters' folder, more filters; "-again", its directory first, for the second process.
  * @return 0 when each passes. */
+/** @brief Compile-pool stand-in: compile a claimed combined module. */
+static int SDLCALL chain_thread(void* module) {
+    openpete_mods_material_chain_compile((int)(intptr_t)module);
+    return 0;
+}
+
+/** @brief A combined module compiles on the pool while a sync makes the next one: ThreadSanitizer judges it.
+ * @param sdk The SDK's directory.
+ * @return The exit code. */
+static int race(const char* sdk) {
+    s_sdk_dir = sdk;
+    snprintf(s_mod_dir, sizeof s_mod_dir, "%s", "/tmp/mod_form.XXXXXX");
+    if (!mkdtemp(s_mod_dir)) { perror("mkdtemp"); return 1; }
+    openpete_mods_shader_note_sim_thread();
+    int h;
+    put("one.frag", HEAD "vec4 op_material(vec4 base) { return vec4(base.grb, base.a); }\n");
+    put("two.frag", HEAD "vec4 op_material(vec4 base) { return vec4(base.bgr, base.a); }\n");
+    (void)material("one.frag", &h);
+    openpete_mods_material_chain_sync();
+    check(openpete_mods_material_chain_compile_claim(0), "is claimed", "the first combined module");
+    SDL_Thread* const t = SDL_CreateThread(chain_thread, "compile", (void*)(intptr_t)0);
+    (void)material("two.frag", &h);
+    openpete_mods_material_chain_sync();
+    SDL_WaitThread(t, NULL);
+    check(openpete_mods_material_chain_modules() == 2, "is made meanwhile", "the second combined module");
+    check(openpete_mods_material_chain_compile_state(0) == 1, "compiles", "the first combined module");
+    char cmd[700];
+    snprintf(cmd, sizeof cmd, "rm -rf -- '%s'", s_mod_dir);
+    if (system(cmd) != 0) fprintf(stderr, "could not remove %s\n", s_mod_dir);
+    printf("mod_form_test -race: %d checks, %d failed: %s\n", s_checks, s_failed, s_failed ? "FAIL" : "PASS");
+    return s_failed != 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 3 && strcmp(argv[1], "-race") == 0) return race(argv[2]);
     s_again = argc > 1 && strcmp(argv[1], "-again") == 0;
     const int a = s_again ? 3 : 1;
     if (argc < a + 2) { fprintf(stderr, "usage: %s <sdk-dir> <filter-dir> [<filter>]...\n", argv[0]); return 2; }

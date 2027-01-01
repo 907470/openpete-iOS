@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
-# tests/harness/check_record_minimize.sh - a recording survives a minimized window.
+# tests/harness/check_record_minimize.sh - a recording survives a minimized window,
+# and with --fullscreen, so does a launch in fullscreen.
 #
 # Minimizing the window gives the surface a zero extent. A recording must keep
 # rendering and encoding through it at the size it started at, and after the
@@ -20,6 +21,24 @@
 #              captured count.
 #   leg norec  the same run without recording, to --frame-limit 1700: exit 0.
 #
+# With --fullscreen three other legs run in place of these, each with
+# --fullscreen 1, so the window covers the desktop for about 15 s a leg. They
+# pass --background 0, since a background window stays windowed whatever
+# OPENPETE_BACKGROUND asks, so each takes the foreground:
+#
+#   leg fs     nothing is minimized: the exit state is fullscreen, and its size
+#              is what the next leg is held to.
+#   leg fsmin  the window is minimized as soon as it exists, while the
+#              pipelines are built (an empty pipeline cache directory makes
+#              that last), and restored 1 s after bring-up ended. PASS needs
+#              the exit state fullscreen, not minimized, at the size of leg fs.
+#              A game still loading then reads the restore's messages late.
+#   leg fsrun  as fsmin, but restored 1 s after the first tick, when the window
+#              thread reads its messages every millisecond and so runs between
+#              the two parts of a restore from another process
+#              (openpete_window_minimized): fullscreen set there is lost.
+#              A run whose bring-up state is not minimized is VACUOUS.
+#
 # Engagement, per leg: the minimize counts once the swapchain's zero-extent
 # deferral line appears, and the restore once a swapchain is created after
 # that line. Each is sent up to 3 times, waiting 2 s (minimize) or 3 s
@@ -28,7 +47,7 @@
 # PowerShell helper per leg is started before the launch, so the ShowWindow
 # call does not wait on PowerShell start-up.
 #
-# Usage: tests/harness/check_record_minimize.sh [--exe PATH] [--out DIR]
+# Usage: tests/harness/check_record_minimize.sh [--fullscreen] [--exe PATH] [--out DIR]
 # Exit 0 PASS, 1 FAIL, 2 VACUOUS, 3 REFUSED (an openpete process already runs on
 # Windows), 64 SKIP (no exe, no powershell.exe or no disc), 69 NOT STARTED (WSL
 # refused every try of a launch, scripts/lib/wslenv.sh win_launch; a leg that
@@ -39,8 +58,10 @@ set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 EXE="$ROOT/build/windows-mingw/openpete.exe"
 OUT="$ROOT/build/check-record-minimize"
+FULLSCREEN=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --fullscreen) FULLSCREEN=1; shift ;;
         --exe) EXE="$2"; shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
         *) echo "check_record_minimize: unknown argument $1" >&2; exit 64 ;;
@@ -55,8 +76,14 @@ command -v powershell.exe >/dev/null || { echo "check_record_minimize: SKIP: no 
 . "$ROOT/scripts/lib/wslenv.sh"
 wslenv_forward OPENPETE_VIBRATION=0
 mkdir -p "$OUT"
+if (( FULLSCREEN )); then
+    mkdir -p "$OUT/pcache"
+    wslenv_forward OPENPETE_VIBRATION=0 OPENPETE_WINDOW_STATE=1 "OPENPETE_PIPELINE_CACHE_DIR=$OUT/pcache"
+fi
 rm -f "${OUT:?}"/rec.log "${OUT:?}"/norec.log "${OUT:?}"/clip-rec.mkv "${OUT:?}"/minwin.ps1 \
-    "${OUT:?}"/rec.min "${OUT:?}"/norec.min "${OUT:?}"/running.log
+    "${OUT:?}"/rec.min "${OUT:?}"/norec.min "${OUT:?}"/running.log \
+    "${OUT:?}"/fs.log "${OUT:?}"/fs.min "${OUT:?}"/fsmin.log "${OUT:?}"/fsmin.min \
+    "${OUT:?}"/fsrun.log "${OUT:?}"/fsrun.min
 
 # minwin.ps1 reads one command per line: `min` (ShowWindow SW_MINIMIZE) or
 # `restore` (SW_RESTORE) on the window of the newest openpete process,
@@ -129,18 +156,29 @@ engage() {
     return 1
 }
 
+# state LOG WHEN FIELD: one field of the exe's `window state (WHEN)` line.
+state() { grep -F "window state ($2):" "$1" | tail -1 | tr -d '\r' | grep -oE "(^| )$3=[^ ]+" | cut -d= -f2; }
+has_bringup() { grep -qF "window state (bring-up):" "$1"; }
+has_tick() { grep -qF "loop: frame=1 " "$1"; }
+
 # run_leg LEG: starts the minimize helper, launches the exe, waits for the
 # arming line (rec) or for the level skip to resume presents (norec; during
 # the skip's fast-forward no frame begins, so a minimize there never reaches
 # the swapchain), minimizes until the deferral line appears, holds 1 s,
-# restores until a swapchain is rebuilt, and waits for the exit. When WSL
+# restores until a swapchain is rebuilt, and waits for the exit. Leg fsmin
+# minimizes once the window exists and restores 1 s after bring-up, leg fsrun 1 s
+# after the first tick; leg fs does neither. When WSL
 # refuses the helper, its error becomes the leg's log and the exe is not
 # launched: win_launch runs the leg again.
 run_leg() {
-    local leg=$1 log="$OUT/$1.log" extra=() limit=1700 trigger="level playable - presents resume" pid wpid ready=""
+    local leg=$1 log="$OUT/$1.log" extra=(--skip-to-level glimmer --background 1) limit=1700
+    local trigger="level playable - presents resume" pid wpid ready=""
     if [[ $leg == rec ]]; then
-        extra=(--record-cfr 60 --record "$(wslpath -w "$OUT")\\clip-rec.mkv")
+        extra+=(--record-cfr 60 --record "$(wslpath -w "$OUT")\\clip-rec.mkv")
         limit=3000 trigger="record: armed"
+    elif [[ $leg == fs* ]]; then
+        extra=(--fullscreen 1 --background 0) limit=900 trigger="created on window"
+        rm -f "${OUT:?}"/pcache/*.bin   # each leg builds its pipelines from nothing
     fi
     : > "$log"; : > "$OUT/$leg.min"
     coproc WIN { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$OUT/minwin.ps1")" 2>&1; }
@@ -152,14 +190,16 @@ run_leg() {
         return 1
     fi
     env "${WSLENV_ARGS[@]}" "$EXE" --game spyro-2 --no-config --disc "$(wslpath -w "$DISC")" \
-        --renderer vk --no-card --mute 1 --skip-to-level glimmer \
-        --frame-limit "$limit" --input-lock --vibration 0 --background 1 "${extra[@]}" > "$log" 2>&1 &
+        --renderer vk --no-card --mute 1 \
+        --frame-limit "$limit" --input-lock --vibration 0 "${extra[@]}" > "$log" 2>&1 &
     pid=$!
     if [[ ${ready%$'\r'} != ready ]]; then
         echo "minimize: unconfirmed: the PowerShell helper did not start (${ready:-no output})" >> "$OUT/$leg.min"
     elif ! wait_for 60 "$pid" grep -q "$trigger" "$log"; then
         echo "minimize: unconfirmed: no '$trigger' line before the exit or 60 s" >> "$OUT/$leg.min"
-    elif engage "$leg" "$log" "$pid" minimize min 2 has_zero; then
+    elif [[ $leg != fs ]] && engage "$leg" "$log" "$pid" minimize min 2 has_zero; then
+        [[ $leg != fsmin ]] || wait_for 60 "$pid" has_bringup "$log"
+        [[ $leg != fsrun ]] || wait_for 60 "$pid" has_tick "$log"
         sleep 1
         engage "$leg" "$log" "$pid" restore restore 3 has_rebuild
     fi
@@ -192,6 +232,43 @@ if [[ ${running:-0} -gt 0 ]]; then
 fi
 
 verdict=0
+# fullscreen_legs: runs fs, fsmin and fsrun, prints their verdict and exits with it.
+fullscreen_legs() {
+    local leg log size="" step
+    for leg in fs fsmin fsrun; do
+        log="$OUT/$leg.log"
+        win_launch "$log" run_leg "$leg"
+        (( $? == WIN_NOT_STARTED )) && not_started "leg $leg"
+        grep -q "^exit=0" "$OUT/$leg.min" || { echo "FAIL $leg: $(grep exit= "$OUT/$leg.min")"; verdict=1; }
+        echo "$leg: at exit fullscreen=$(state "$log" exit fullscreen) minimized=$(state "$log" exit minimized) size $(state "$log" exit pixels)"
+        if [[ $leg == fs ]]; then
+            size=$(state "$log" exit pixels)
+        else
+            for step in minimize restore; do
+                grep -q "^$step: confirmed" "$OUT/$leg.min" && continue
+                echo "VACUOUS $leg: $(grep -m1 "^$step: " "$OUT/$leg.min" || echo "$step: not attempted")"
+                (( verdict == 0 )) && verdict=2
+            done
+            if [[ $(state "$log" bring-up minimized) != 1 ]]; then
+                echo "VACUOUS $leg: the window was not minimized when bring-up asked for fullscreen"
+                (( verdict == 0 )) && verdict=2
+            fi
+            (( verdict == 2 )) && break
+        fi
+        if [[ $(state "$log" exit fullscreen) != 1 || $(state "$log" exit minimized) != 0 ||
+              -z "$size" || $(state "$log" exit pixels) != "$size" ]]; then
+            echo "FAIL $leg: wanted fullscreen=1 minimized=0 size ${size:-of a fullscreen window}"
+            verdict=1
+        fi
+    done
+    case $verdict in
+        0) echo "check_record_minimize: PASS (fullscreen at $size, also when minimized during bring-up)" ;;
+        1) echo "check_record_minimize: FAIL" ;;
+        2) echo "check_record_minimize: VACUOUS" ;;
+    esac
+    exit "$verdict"
+}
+(( FULLSCREEN )) && fullscreen_legs
 win_launch "$OUT/rec.log" run_leg rec
 (( $? == WIN_NOT_STARTED )) && not_started "leg rec"
 legs=(rec)

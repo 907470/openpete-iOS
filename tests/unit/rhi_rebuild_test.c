@@ -1,6 +1,7 @@
 /* tests/unit/rhi_rebuild_test.c - a change of texture filters over pipelines
  * whose fragment stages are drawn with a module for each filter: what is shown
- * when, and with which object (rhi_fake_driver.h). */
+ * when, and with which object (rhi_fake_driver.h); and what is drawn with an
+ * image whose descriptor set could not be made. */
 
 #include "rhi_fake_driver.h"
 
@@ -731,6 +732,78 @@ static void case_lost(void)
     s_refusal = VK_ERROR_UNKNOWN;
 }
 
+/* ---- an image without a set ---- */
+
+static VkResult s_set_refusal;      /* what an allocation of a descriptor set answers */
+static VkDescriptorSet s_bound;     /* the set 0 recorded last */
+static uint32_t s_draws;
+
+/** @brief Allocate a set, or refuse it. */
+static VKAPI_ATTR VkResult VKAPI_CALL set_alloc(VkDevice d, const VkDescriptorSetAllocateInfo *ai, VkDescriptorSet *out)
+{
+    (void)d; (void)ai;
+    *out = s_set_refusal ? VK_NULL_HANDLE : (VkDescriptorSet)(uintptr_t)handle(0);
+    return s_set_refusal;
+}
+/** @brief Write nothing. */
+static VKAPI_ATTR void VKAPI_CALL set_write(VkDevice d, uint32_t n, const VkWriteDescriptorSet *w, uint32_t cn, const VkCopyDescriptorSet *c) { (void)d; (void)n; (void)w; (void)cn; (void)c; }
+/** @brief Remember the set bound at 0. */
+static VKAPI_ATTR void VKAPI_CALL set_bind(VkCommandBuffer cb, VkPipelineBindPoint at, VkPipelineLayout l, uint32_t first, uint32_t n, const VkDescriptorSet *set, uint32_t dn, const uint32_t *off)
+{
+    (void)cb; (void)at; (void)l; (void)n; (void)dn; (void)off;
+    if (first == 0) s_bound = set[0];
+}
+/** @brief Count a draw. */
+static VKAPI_ATTR void VKAPI_CALL draw(VkCommandBuffer cb, uint32_t n, uint32_t i, uint32_t v, uint32_t f) { (void)cb; (void)n; (void)i; (void)v; (void)f; s_draws++; }
+
+/** @brief Draw once each way.
+ * @return How many draws were recorded. */
+static uint32_t drawn(void)
+{
+    s_draws = 0;
+    rhi_draw(&s_dev, 3, 0);
+    rhi_draw_instanced(&s_dev, 3, 2, 0, 0);
+    return s_draws;
+}
+
+/** @brief Nothing is drawn with an image whose set could not be made, neither without one nor with the image bound before. */
+static void case_no_set(void)
+{
+    vkAllocateDescriptorSets = set_alloc;
+    vkUpdateDescriptorSets = set_write;
+    vkCmdBindDescriptorSets = set_bind;
+    vkCmdDraw = draw;
+    rhi_buffer store = { 0 };
+    uint8_t gen[RHI_FILTER_BLOCKS + 1] = { 0 }, bound[RHI_FILTER_BLOCKS + 1] = { 0 };
+    rhi_ubo numbers = { .dev = &s_dev, .buf = &store, .blocks = RHI_FILTER_BLOCKS + 1, .gen = gen, .bound = bound };
+    rhi_texture first = { .set = (VkDescriptorSet)(uintptr_t)handle(0) }, second = { .set = (VkDescriptorSet)(uintptr_t)handle(0) };
+    s_dev.filter_numbers = &numbers;
+    s_dev.desc_pool_n = 1;
+    s_dev.frame_active = true;
+    s_set_refusal = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    rhi_bind_vram(&s_dev, &first);
+    IS("draws without a set", drawn(), 0);
+    s_set_refusal = VK_SUCCESS;
+    rhi_bind_vram(&s_dev, &first);
+    IS("draws once it is made", drawn(), 2);
+    const VkDescriptorSet was = s_bound;
+    s_set_refusal = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    rhi_bind_vram(&s_dev, &second);
+    IS("draws with the set of the image before", drawn(), 0);
+    s_dev.cur_postfx = true;
+    rhi_bind_vram(&s_dev, &second);
+    IS("draws of a pass over the picture, whose set the image came with", drawn(), 2);
+    s_dev.cur_postfx = false;
+    IS("draws after it", drawn(), 0);
+    rhi_bind_vram(&s_dev, &first);
+    IS("draws with the image that has one", drawn(), 2);
+    IS("with its set", s_bound == was, 1);
+    s_dev.frame_active = false;
+    s_dev.desc_pool_n = 0;
+    s_dev.filter_numbers = NULL;
+    s_dev.set0_tex = NULL;
+}
+
 /** @brief Run every case.
  * @return 0 when all hold. */
 int main(void)
@@ -761,6 +834,7 @@ int main(void)
     case_halt_task();
     case_in_flight(e);
     case_lost();
+    case_no_set();
     printf("rhi_rebuild_test: %d checks, %d failed: %s\n", s_checked, s_failed, s_failed ? "FAIL" : "PASS");
     return s_failed != 0;
 }

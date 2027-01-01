@@ -3,15 +3,16 @@
 
 Usage: embed_shaders.py OUT_C SPV...
 
-Each SPV path becomes a `static const unsigned char s_<sym>[]` array, 16
-bytes per line, where <sym> is the file name with every character outside
+Each SPV path becomes a `static const _Alignas(4) unsigned char s_<sym>[]`
+array, read as 32-bit words, 16 bytes per line, where <sym> is the file name with every character outside
 [A-Za-z0-9_] replaced by '_' and a leading digit prefixed with '_' (CMake's
 string(MAKE_C_IDENTIFIER)). The table `g_rhi_embedded_shaders` lists the
-blobs in argument order with their file names and byte counts, and
+blobs in argument order with their file names, byte counts and digests, and
 `g_rhi_embedded_shader_count` its length; rhi_embedded_shaders.h declares
 both.
 """
 
+import hashlib
 import os
 import re
 import sys
@@ -43,8 +44,9 @@ def generate(spv_paths):
         sym = c_identifier(name)
         with open(path, "rb") as fh:
             data = fh.read()
-        body.append("static const unsigned char s_%s[] = {\n%s};\n" % (sym, blob_rows(data)))
-        table.append('    { "%s", s_%s, %du },\n' % (name, sym, len(data)))
+        body.append("static const _Alignas(4) unsigned char s_%s[] = {\n%s};\n" % (sym, blob_rows(data)))
+        digest = hashlib.sha256(data).hexdigest()[:16]
+        table.append('    { "%s", s_%s, %du, 0x%sull },\n' % (name, sym, len(data), digest))
     body.append("\nconst rhi_embedded_shader g_rhi_embedded_shaders[] = {\n%s};\n"
                 % "".join(table))
     body.append("const unsigned g_rhi_embedded_shader_count =\n"

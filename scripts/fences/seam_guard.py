@@ -24,7 +24,7 @@ B. openpete_native_toggle_fullscreen() may be CALLED only from run.c (the
    be busy, or silently misdelivers the resize.
 
 C. SDL_SetWindowFullscreen / SDL_SetWindowSize are window ops and belong
-   to nr_window.c and nr_launcher.c (the implementation), native_render.c
+   to nr_window_state.c and nr_launcher.c (the implementation), native_render.c
    (openpete_native_set_aspect fits the window to the aspect) and run.c (the
    window-owning loops) only.
 
@@ -74,7 +74,7 @@ WINDOW_OP = re.compile(r"\bSDL_SetWindow(Fullscreen|Size)\s*\(")
 WINDOW_ALLOW = {
     "core/renderer/native_render.c",
     "core/renderer/nr/nr_launcher.c",
-    "core/renderer/nr/nr_window.c",
+    "core/renderer/nr/nr_window_state.c",
     "core/runtime/run.c",
 }
 

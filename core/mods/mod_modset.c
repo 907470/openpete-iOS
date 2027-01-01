@@ -169,20 +169,23 @@ static const char* ms_behind(const char* at, const char* end, const openpete_mod
  * @param saved The tag.
  * @param m The members.
  * @param n Their count.
+ * @param may_lack 0 keeps every member.
  * @param keep Receives 1 or 0 per member.
  * @return 0, or -1 when memory runs out. */
-static int ms_mark_named(const char* saved, const openpete_modset_member_t* m, int n, int* keep) {
+static int ms_mark_named(const char* saved, const openpete_modset_member_t* m, int n, int may_lack,
+                         int* keep) {
     const size_t pl = strlen(OPENPETE_MODSET_ORDER_PREFIX);
     const char *at = saved, *end = saved + strlen(saved);
     if (strncmp(saved, OPENPETE_MODSET_ORDER_PREFIX, pl) == 0) {
         at += pl;
+        end = saved + ms_order_len(saved);
         if (end - at >= MS_HASH_CHARS) end -= MS_HASH_CHARS;
     }
     int* ix = ms_sorted(m, n);
     if (!ix) return -1;
     for (int i = 0; i < n; i++) {
         const char* const next = ms_behind(at, end, &m[ix[i]]);
-        keep[ix[i]] = next || !m[ix[i]].level_data_only;
+        keep[ix[i]] = next || !may_lack || !m[ix[i]].level_data_only;
         if (next) at = next;
     }
     free(ix);
@@ -211,7 +214,8 @@ static openpete_modset_verdict_t ms_compare_members(const char* saved, const ope
 }
 
 openpete_modset_verdict_t openpete_modset_judge(const char* saved, const openpete_modset_member_t* m, int n,
-                                                const openpete_modset_event_t* ev, int ne, char* left_out, size_t cap) {
+                                                const openpete_modset_event_t* ev, int ne, int may_lack,
+                                                char* left_out, size_t cap) {
     ms_buf_t names = {left_out, cap, 0};
     openpete_modset_member_t* km = (openpete_modset_member_t*)calloc((size_t)n + 1, sizeof *km);
     openpete_modset_event_t* ke = (openpete_modset_event_t*)calloc((size_t)ne + 1, sizeof *ke);
@@ -219,7 +223,7 @@ openpete_modset_verdict_t openpete_modset_judge(const char* saved, const openpet
     int* keep = (int*)calloc((size_t)n + 1, sizeof *keep);
     int kn = 0, kne = 0;
     saved = saved ? saved : "";
-    if (km && ke && keep && ms_mark_named(saved, m, n, keep) == 0) {
+    if (km && ke && keep && ms_mark_named(saved, m, n, may_lack, keep) == 0) {
         for (int i = 0; i < n; i++) {
             if (keep[i]) {
                 km[kn++] = m[i];

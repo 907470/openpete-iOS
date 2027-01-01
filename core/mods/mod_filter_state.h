@@ -10,6 +10,7 @@
 #ifndef OPENPETE_MOD_FILTER_STATE_H
 #define OPENPETE_MOD_FILTER_STATE_H
 
+#include "mod_filter_numbers.h"
 #include "mod_files.h"
 #include "mod_filter_pick.h"
 
@@ -51,8 +52,18 @@ void openpete_mods_filters_read(openpete_mod_filter_own_t* own, const struct tom
  * met the same files before.
  * @param own The mod's part.
  * @param id The mod's id.
- * @param at The mod's directories. */
-void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, const openpete_mod_files_t* at);
+ * @param at The mod's directories.
+ * @param value Returns the values of the settings that the filters read, or NULL for their defaults.
+ * @param ud Passed to @p value. */
+void openpete_mods_filters_arm(openpete_mod_filter_own_t* own, const char* id, const openpete_mod_files_t* at,
+                               openpete_mod_filter_value_fn value, void* ud);
+
+/** @brief Give the filters of a mod the values that its settings have now, after its config.toml was read again without a load.
+ *
+ * @param own The mod's part.
+ * @param value Returns them, or NULL for the defaults.
+ * @param ud Passed to @p value. */
+void openpete_mods_filters_numbers(const openpete_mod_filter_own_t* own, openpete_mod_filter_value_fn value, void* ud);
 
 /** @brief Take a mod out of the choices with its registrations: its table goes, and what its C code set.
  *

@@ -172,11 +172,11 @@ static void test_made_files(void) {
     CHECK(end[0] == '\0');
 }
 
-/** @brief Judge a tag against the first @p n of the running members and check the verdict and the mods left aside. */
+/** @brief Judge a tag that may lack level data mods against the first @p n of the running members and check the verdict and the mods left aside. */
 static int judged(const char* saved, const openpete_modset_member_t* m, int n, const openpete_modset_event_t* ev,
                   int ne, openpete_modset_verdict_t want, const char* want_left) {
     char left[32];
-    const openpete_modset_verdict_t v = openpete_modset_judge(saved, m, n, ev, ne, left, sizeof left);
+    const openpete_modset_verdict_t v = openpete_modset_judge(saved, m, n, ev, ne, 1, left, sizeof left);
     return v == want && strcmp(left, want_left) == 0;
 }
 
@@ -216,6 +216,20 @@ static void test_level_data_only(void) {
     CHECK(judged("x-wad@3", run + 1, 3, ev + 1, 3, OPENPETE_MODSET_SET_DIFFERS, "wad"));
 }
 
+/** @brief A tag whose writer names every level data mod is refused when one runs that it does not name. */
+static void test_level_data_named_by_all(void) {
+    const openpete_modset_member_t run[] = {MEM("a", "1"), LEVELS("wad", "1")};
+    const openpete_modset_event_t ev[] = {EV(ENTRY, "a"), EV(ENTRY, "wad")};
+    char left[32];
+    CHECK(openpete_modset_judge("", run + 1, 1, ev + 1, 1, 0, left, sizeof left) == OPENPETE_MODSET_SET_DIFFERS);
+    CHECK(left[0] == '\0');
+    tags(run, 1, ev, 1);
+    CHECK(openpete_modset_judge(s_ord, run, 2, ev, 2, 0, left, sizeof left) == OPENPETE_MODSET_SET_DIFFERS);
+    tags(run, 2, ev, 2);
+    CHECK(openpete_modset_judge(s_ord, run, 2, ev, 2, 0, left, sizeof left) == OPENPETE_MODSET_MATCH);
+    CHECK(openpete_modset_judge("", NULL, 0, NULL, 0, 0, left, sizeof left) == OPENPETE_MODSET_SET_MATCH);
+}
+
 /** @brief A level data mod whose id stands inside another mod's id or version is not named by it. */
 static void test_name_inside(void) {
     const openpete_modset_member_t id[] = {MEM("castle+keep", "1.0"), LEVELS("keep", "home")},
@@ -235,8 +249,23 @@ static void test_name_inside(void) {
     CHECK(judged(s_ord, version, 2, ev + 1, 2, OPENPETE_MODSET_MATCH, ""));
 }
 
+/** @brief A tag that ends with the digest of made files names a level data mod as one without that ending does. */
+static void test_level_data_beside_made_files(void) {
+    const openpete_modset_member_t run[] = {{.id = "a", .version = "1", .files = "made"}, LEVELS("wad", "1")};
+    const openpete_modset_event_t ev[] = {EV(ENTRY, "a"), EV(ENTRY, "wad")};
+    char tag[256], end[OPENPETE_MODSET_FILES_CAP];
+    const size_t n = openpete_modset_format_order(tag, sizeof tag, run, 2, openpete_modset_order_hash(ev, 2));
+    openpete_modset_format_files(end, run, 2);
+    CHECK(end[0] == '~' && n + strlen(end) < sizeof tag);
+    memcpy(tag + n, end, strlen(end) + 1);
+    CHECK(judged(tag, run, 2, ev, 2, OPENPETE_MODSET_MATCH, ""));
+    CHECK(judged(tag, run, 1, ev, 1, OPENPETE_MODSET_SET_DIFFERS, ""));
+}
+
 int main(void) {
     test_level_data_only();
+    test_level_data_beside_made_files();
+    test_level_data_named_by_all();
     test_name_inside();
     test_made_files();
     test_vanilla();

@@ -13,7 +13,7 @@ static const char *const v_anchor[]   = { "top-left", "top-center", "top-right",
                                           "bottom-right", NULL };
 static const char *const v_vprec[]    = { "subpixel", "integer", NULL };
 static const char *const v_texmap[]   = { "perspective", "affine", NULL };
-static const char *const v_texfilter[] = { "nearest", "bilinear", NULL };
+static const char *const v_texfilter[] = { "nearest", "bilinear", "sharp-bilinear", "jinc2", "xbr", NULL };
 static const char *const v_shadowq[]  = { "classic", "high", NULL };
 static const char *const v_lod[]      = { "classic", "extended", NULL };
 static const char *const v_tervis[]   = { "game", "frustum", "filled", "auto", NULL };

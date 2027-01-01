@@ -149,7 +149,9 @@ below the line
 ```
 
 Everything above that line is kept byte for byte, comments included.
-Anything written below it by hand is replaced on the next save. Bindings
+Comments written below it by hand are dropped on the next save. A setting in
+the block that this release does not know, saved by another release, is kept
+with its value; v0.5.1 and earlier drop it. Bindings
 changed on the dev overlay's [Controls](../playing/dev-overlay.md#controls)
 section are written below the settings as `[saved.keys.pad]` and
 `[saved.keys.host]` tables in the [key binding](key-bindings.md) spelling;

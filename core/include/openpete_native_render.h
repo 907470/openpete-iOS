@@ -594,9 +594,18 @@ void openpete_native_request_fullscreen_toggle(void);
 
 /** @brief Publish the native window's fullscreen flag for other threads to read.
  *
- * Reads the SDL window flags, so call only on the thread that owns the
+ * A switch kept for a minimized window counts as made. Reads the SDL window
+ * flags, so call only on the thread that owns the
  * window: at bring-up and on each SDL enter/leave-fullscreen event. */
 void openpete_native_publish_fullscreen(void);
+
+/** @brief Apply the size or fullscreen state that was asked of the window while it was minimized, once it is restored.
+ *
+ * A minimized window keeps what is asked of it (nr_window_state.h), since
+ * Windows loses a size or fullscreen switch made then. Call only on the
+ * thread that owns the window, after its events are read; a call with
+ * nothing kept, or with the window still minimized, does nothing. */
+void openpete_native_window_apply_kept(void);
 
 /** @brief Return whether the native window is in borderless-desktop fullscreen.
  *

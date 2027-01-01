@@ -268,9 +268,12 @@ add_library(openpete_core STATIC
     mods/mod_spv_alpha.c
     mods/mod_mat_link.c
     mods/mod_filter.c
+    mods/mod_filter_params.c
+    mods/mod_filter_numbers.c
     mods/mod_filter_mark.c
     mods/mod_filter_edit.c
     mods/mod_filter_macros.c
+    mods/mod_filter_builtin.c
     mods/mod_filter_pick.c
     mods/mod_filter_result.c
     mods/mod_filter_source.c
@@ -347,6 +350,7 @@ add_library(openpete_core STATIC
     renderer/nr/nr_launcher.c
     renderer/nr/nr_overlays.c
     renderer/nr/nr_window.c
+    renderer/nr/nr_window_state.c
     renderer/scene_bound.c
     renderer/render_res.c
     renderer/launcher_title_pass.c

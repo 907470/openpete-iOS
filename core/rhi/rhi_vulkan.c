@@ -980,6 +980,20 @@ struct rhi_device {
     VkSampler             linear_sampler;   /* LINEAR twin for HD replacement art */
     VkSampler             mip_sampler;      /* trilinear, for rhi_create_rgba8_mipped images */
     VkDescriptorSetLayout vram_set_layout;
+    /* Set 0 of every graphics pipeline but the postfx ones: the image at
+     * binding 0, and at binding 1 the numbers of the texture filter the
+     * pipeline draws with, a block of filter_numbers at a dynamic offset. One
+     * layout for all of them, so that a change of pipeline inside a pass
+     * leaves the sets above bound. */
+    VkDescriptorSetLayout image_set_layout;
+    struct rhi_ubo       *filter_numbers;   /* block 0: of a pipeline whose filter has none, zeros */
+    rhi_filter_numbers_fn numbers_of;       /* rhi_filter_numbers */
+    bool                  numbers_told;     /* that a filter draws without its numbers */
+    /* The filters that have a block of filter_numbers in this frame: the i-th
+     * has block i + 1. */
+    uint64_t              given[RHI_FILTER_BLOCKS];
+    int                   given_n;
+    uint64_t              given_serial;   /* the frame serial of given[] */
     /* Descriptor pools, oldest first; desc_alloc appends one when every
      * pool is out of memory, up to RHI_DESC_POOLS_MAX. */
     VkDescriptorPool      desc_pools[RHI_DESC_POOLS_MAX];
@@ -987,6 +1001,12 @@ struct rhi_device {
     VkPipelineLayout      cur_layout;  /* layout of the bound pipeline */
     VkShaderStageFlags    cur_pc_stages; /* its push-constant stage flags */
     uint8_t               cur_filter;    /* its texel filter (rhi_bound_tex_filter) */
+    bool                  cur_postfx;    /* its set 0 is an image alone (vram_set_layout) */
+    uint64_t              cur_numbers;   /* its filter with numbers, or 0 */
+    rhi_texture          *set0_tex;      /* the image at set 0 in this frame, or NULL */
+    int                   set0_depth;    /* its depth is bound, not its colour */
+    uint64_t              set0_numbers;  /* the filter whose numbers stand beside it */
+    bool                  set0_missing;  /* it has no set: no pipeline that takes one draws (draw_ready) */
     uint32_t              bind_calls;    /* pipelines bound this frame */
     bool                  cur_depth_rev; /* its depth class's convention (rhi_bound_depth_reversed) */
 
@@ -1412,6 +1432,7 @@ typedef struct {
     pipe_link          link;        /* how the pipeline was made */
     bool               whole_stage; /* created whole from the desc's vert_spv_whole */
     uint8_t            filter;      /* the texel filter it draws, an RHI_TEX_FILTER_* value */
+    uint64_t           numbers;     /* the id of a filter with numbers whose module it draws with, else 0 */
 } pipe_compiled;
 
 /* A link-time-optimized link waiting for its swap (lto_swap_ready): the
@@ -1518,6 +1539,11 @@ struct rhi_texture {
      * chain's input (rhi_bind_postfx_input) and not rewritten after. */
     VkDescriptorSet linear_set;
     VkDescriptorPool linear_set_pool;
+    /* The image as set 0 of a pipeline (image_set_layout), its colour and its
+     * depth, made at the first such bind (image_set). */
+    VkDescriptorSet set0[2];
+    VkDescriptorPool set0_pool[2];
+    VkSampler       sampler;    /* what `set` samples the colour with */
     bool            uploadable; /* a sampled image (create_sampled_image), not a render target */
     /* Created while a frame was recording: the UNDEFINED -> SHADER_READ_ONLY
      * transition is recorded into that frame's command buffer before its
@@ -3512,8 +3538,8 @@ static bool desc_pool_add(rhi_device *dev)
     }
     VkDescriptorPoolSize ps[4] = {
         { .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 4096 },
-        /* off_image sampled sets (per frame slot) + rhi_ubo pairs. */
-        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .descriptorCount = 64 },
+        /* rhi_ubo pairs, and one for each image that is bound at set 0 (image_set) */
+        { .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .descriptorCount = 2048 },
         /* binding 2 of every rhi_ubo set and rhi_ubo_data set */
         { .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 64 },
         /* the single binding of every rhi_create_ssbo, rhi_storage and
@@ -3573,13 +3599,14 @@ static bool desc_alloc(rhi_device *dev, VkDescriptorSetLayout layout,
  * shader does its own texelFetch indexing of the R16_UINT VRAM image, so no
  * GPU filtering applies. linear_sampler is the same with LINEAR filtering,
  * for high-res replacement art. Layouts: vram_set_layout (one
- * combined-image-sampler at binding 0, shared by every VRAM-sampling
- * pipeline), pair_set_layout (two at bindings 0 and 1), trio_set_layout
+ * combined-image-sampler at binding 0, every single image above set 0 and of
+ * a postfx pipeline), image_set_layout (the same at set 0 of every other
+ * pipeline, with a dynamic UBO at binding 1), pair_set_layout (two at bindings 0 and 1), trio_set_layout
  * (three at bindings 0 to 2), quad_set_layout (four at bindings 0 to 3), ubo_set_layout (two
  * dynamic UBOs, vertex and fragment visible, and a fragment-visible storage
  * buffer at binding 2) and ubo1_set_layout (one dynamic UBO). Records ubo_align (minUniformBufferOffsetAlignment, 256 when
  * the device reports 0) and max_desc_sets. The pool holds 4096
- * combined-image-samplers, 64 dynamic UBOs and 64 storage buffers in at
+ * combined-image-samplers, 2048 dynamic UBOs and 64 storage buffers in at
  * most 4160 sets, with
  * FREE_DESCRIPTOR_SET, because every rhi_texture, including each texture-pack
  * replacement, holds one set for its lifetime.
@@ -3626,6 +3653,14 @@ static bool create_descriptor_infra(rhi_device *dev)
     };
     if (vkCreateDescriptorSetLayout(dev->device, &li, NULL, &dev->vram_set_layout) != VK_SUCCESS) {
         RHI_LOG("vkCreateDescriptorSetLayout failed\n"); return false;
+    }
+    const VkDescriptorSetLayoutBinding ib[2] = {
+        b, { .binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+             .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT } };
+    li.bindingCount = 2;
+    li.pBindings = ib;
+    if (vkCreateDescriptorSetLayout(dev->device, &li, NULL, &dev->image_set_layout) != VK_SUCCESS) {
+        RHI_LOG("vkCreateDescriptorSetLayout (image) failed\n"); return false;
     }
     VkDescriptorSetLayoutBinding pb[2] = { b, b };
     pb[1].binding = 1;
@@ -3754,7 +3789,9 @@ static bool create_descriptor_infra(rhi_device *dev)
      * image as surfaces come into view, hundreds for a large level. The first
      * pool is sized for a large per-level pack; desc_alloc adds pools past
      * it. */
-    return desc_pool_add(dev);
+    if (!desc_pool_add(dev)) return false;
+    dev->filter_numbers = rhi_create_ubo(dev, RHI_FILTER_NUMBERS * 4u, RHI_FILTER_BLOCKS + 1u);
+    return dev->filter_numbers != NULL;
 }
 
 /** @brief Allocate and begin a one-time-submit command buffer for a one-off transfer.
@@ -5139,7 +5176,10 @@ static void device_objects_destroy(rhi_device *dev)
     if (dev->rt_ds_rp) vkDestroyRenderPass(dev->device, dev->rt_ds_rp, NULL);
     if (dev->rt_u32_rp) vkDestroyRenderPass(dev->device, dev->rt_u32_rp, NULL);
 
+    rhi_destroy_ubo(dev, dev->filter_numbers);
+    dev->filter_numbers = NULL;
     desc_pools_free(dev);
+    vkDestroyDescriptorSetLayout(dev->device, dev->image_set_layout, NULL);   /* VK_NULL_HANDLE is a no-op */
     if (dev->vram_set_layout) vkDestroyDescriptorSetLayout(dev->device, dev->vram_set_layout, NULL);
     if (dev->ubo_set_layout) vkDestroyDescriptorSetLayout(dev->device, dev->ubo_set_layout, NULL);
     if (dev->ubo_data_zero) { rhi_destroy_buffer(dev, dev->ubo_data_zero); dev->ubo_data_zero = NULL; }
@@ -5901,6 +5941,8 @@ static void frame_open(rhi_device *dev)
     dev->vsets[1][dev->frame].used = 0;
     dev->vsets[2][dev->frame].used = 0;
     dev->cur_layout = VK_NULL_HANDLE; /* a layout bound last frame may be retired */
+    dev->set0_tex = NULL;
+    dev->set0_missing = false;
     dev->frame_active = true;
     dev->draw_calls = 0;
     dev->bind_calls = 0;
@@ -7166,8 +7208,9 @@ static rhi_texture *create_sampled_image(rhi_device *dev, uint32_t width,
     if (!desc_alloc(dev, dev->vram_set_layout, &t->set, &t->set_pool)) {
         RHI_LOG("vram descriptor set allocation failed\n"); goto fail;
     }
+    t->sampler = levels > 1 ? dev->mip_sampler : dev->vram_sampler;
     VkDescriptorImageInfo dii = {
-        .sampler = levels > 1 ? dev->mip_sampler : dev->vram_sampler,
+        .sampler = t->sampler,
         .imageView = t->view,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
@@ -7323,6 +7366,7 @@ static bool rt_color_set(rhi_device *dev, rhi_texture *t, bool u32, bool srgb)
 {
     if (u32) return true;
     if (!rt_view_set(dev, t->view, &t->set, &t->set_pool)) return false;
+    t->sampler = dev->vram_sampler;
     if (!srgb) return true;
     VkImageViewCreateInfo vci = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = t->image,
@@ -7601,11 +7645,90 @@ rhi_texture *rhi_create_render_target_depth_readable(rhi_device *dev,
     return create_render_target_impl(dev, width, height, true, true, false, false);
 }
 
+static void     ubo_binding_write(rhi_device *dev, VkDescriptorSet set, uint32_t binding, const rhi_ubo *u);
+static uint32_t ubo_bound_offset(rhi_ubo *ubo, uint32_t block);
+
+/** @brief Return an image's set for set 0 of a pipeline, making it at the first bind there.
+ *
+ * It lives as long as the image, whose views and sampler do not change after
+ * the first present that draws with it.
+ * @param dev Device.
+ * @param tex The image.
+ * @param depth 1 for its depth, 0 for its colour.
+ * @return The set, or VK_NULL_HANDLE when it could not be allocated. */
+static VkDescriptorSet image_set(rhi_device *dev, rhi_texture *tex, int depth)
+{
+    if (tex->set0[depth]) return tex->set0[depth];
+    if (!desc_alloc(dev, dev->image_set_layout, &tex->set0[depth], &tex->set0_pool[depth])) {
+        RHI_LOG("image set allocation failed; what draws with the image is left out\n");
+        return VK_NULL_HANDLE;
+    }
+    color_set_write(dev, tex->set0[depth], depth ? tex->rt_depth_sample_view : tex->view, depth ? dev->vram_sampler : tex->sampler);
+    ubo_binding_write(dev, tex->set0[depth], 1, dev->filter_numbers);
+    return tex->set0[depth];
+}
+
+/** @brief Return the offset of the numbers of a filter, whose block is written at its first bind in a frame.
+ *
+ * Every submission comes by here, a picture's and an offline one's, so each
+ * reads the numbers in force when it was recorded. The blocks are given out
+ * anew in each frame; a filter past the last one draws with zeros. Block 0 is
+ * never written, so the start of the buffer is as good as its place in this
+ * frame, and a bind for a filter without numbers works nothing out.
+ * @param dev Device whose current frame records the bind.
+ * @param own The filter's id, or 0 for none.
+ * @return The dynamic offset into filter_numbers. */
+static uint32_t numbers_offset(rhi_device *dev, uint64_t own)
+{
+    uint32_t word[RHI_FILTER_NUMBERS];
+    int i = 0;
+    if (!own) return 0;
+    if (dev->given_serial != s_frame_serial) dev->given_n = 0;
+    dev->given_serial = s_frame_serial;
+    while (i < dev->given_n && dev->given[i] != own) i++;
+    if (i < dev->given_n) return ubo_bound_offset(dev->filter_numbers, (uint32_t)i + 1u);
+    if (i == RHI_FILTER_BLOCKS || !dev->numbers_of || !dev->numbers_of(own, word)) {
+        if (!dev->numbers_told) RHI_LOG("a texture filter draws without its numbers: %s\n", i == RHI_FILTER_BLOCKS ? "no block is left in this frame" : "nothing is known of them");
+        dev->numbers_told = true;
+        return 0;
+    }
+    dev->given[dev->given_n++] = own;
+    rhi_ubo_write(dev->filter_numbers, (uint32_t)i + 1u, word, sizeof word);
+    return ubo_bound_offset(dev->filter_numbers, (uint32_t)i + 1u);
+}
+
+void rhi_filter_numbers(rhi_device *dev, rhi_filter_numbers_fn of)
+{
+    if (dev) dev->numbers_of = of;
+}
+
+/** @brief Bind an image's colour or depth at a set of the bound pipeline; at set 0 of any but a postfx pipeline with the filter's numbers beside it.
+ *
+ * Where that set cannot be made, nothing is drawn with set 0 until a later bind has one.
+ * @param dev Device whose current frame records the bind.
+ * @param tex The image.
+ * @param depth 1 for its depth, 0 for its colour.
+ * @param set Descriptor set index. */
+static void bind_image(rhi_device *dev, rhi_texture *tex, int depth, uint32_t set)
+{
+    VkDescriptorSet s = depth ? tex->depth_set : tex->set;
+    uint32_t offset = 0, offsets = 0;
+    if (set == 0 && !dev->cur_postfx) {
+        s = image_set(dev, tex, depth);
+        offset = numbers_offset(dev, dev->cur_numbers);
+        offsets = 1;
+        dev->set0_tex = tex;
+        dev->set0_depth = depth;
+        dev->set0_numbers = dev->cur_numbers;
+        dev->set0_missing = !s;
+    }
+    if (s) vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS, dev->cur_layout, set, 1, &s, offsets, &offset);
+}
+
 void rhi_bind_depth_sampler(rhi_device *dev, rhi_texture *rt, uint32_t set)
 {
     if (!dev->frame_active || !rt || !rt->depth_set) return;
-    vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            dev->cur_layout, set, 1, &rt->depth_set, 0, NULL);
+    bind_image(dev, rt, 1, set);
 }
 
 void rhi_set_viewport(rhi_device *dev, int w, int h)
@@ -8806,6 +8929,20 @@ bool rhi_read_render_target_depth(rhi_device *dev, rhi_texture *rt, float *out,
     return true;
 }
 
+/** @brief Free every descriptor set of a texture, and have no later pipeline of this frame bind one again for its numbers. */
+static void texture_sets_free(rhi_device *dev, rhi_texture *tex)
+{
+    if (dev->set0_tex == tex) dev->set0_tex = NULL;
+    if (tex->set)       vkFreeDescriptorSets(dev->device, tex->set_pool, 1, &tex->set);
+    if (tex->srgb_set)  vkFreeDescriptorSets(dev->device, tex->srgb_set_pool, 1, &tex->srgb_set);
+    if (tex->linear_set) vkFreeDescriptorSets(dev->device, tex->linear_set_pool, 1, &tex->linear_set);
+    if (tex->depth_set) vkFreeDescriptorSets(dev->device, tex->depth_set_pool, 1, &tex->depth_set);
+    for (int i = 0; i < 2; i++)
+        if (tex->set0[i]) vkFreeDescriptorSets(dev->device, tex->set0_pool[i], 1, &tex->set0[i]);
+    for (int i = 0; i < RHI_TEX_STORE_SETS; i++)
+        if (tex->store_set[i]) vkFreeDescriptorSets(dev->device, tex->store_pool[i], 1, &tex->store_set[i]);
+}
+
 void rhi_destroy_texture(rhi_device *dev, rhi_texture *tex)
 {
     if (!tex) return;
@@ -8817,12 +8954,7 @@ void rhi_destroy_texture(rhi_device *dev, rhi_texture *tex)
         s_census.rt_live--;
         s_census.rt_dev_bytes -= tex->rt_dev_bytes;
     }
-    if (tex->set)       vkFreeDescriptorSets(dev->device, tex->set_pool, 1, &tex->set);
-    if (tex->srgb_set)  vkFreeDescriptorSets(dev->device, tex->srgb_set_pool, 1, &tex->srgb_set);
-    if (tex->linear_set) vkFreeDescriptorSets(dev->device, tex->linear_set_pool, 1, &tex->linear_set);
-    if (tex->depth_set) vkFreeDescriptorSets(dev->device, tex->depth_set_pool, 1, &tex->depth_set);
-    for (int i = 0; i < RHI_TEX_STORE_SETS; i++)
-        if (tex->store_set[i]) vkFreeDescriptorSets(dev->device, tex->store_pool[i], 1, &tex->store_set[i]);
+    texture_sets_free(dev, tex);
     if (tex->rt_depth_sample_view) vkDestroyImageView(dev->device, tex->rt_depth_sample_view, NULL);
     if (tex->init_pending)
         for (rhi_texture **pp = &dev->init_head; *pp; pp = &(*pp)->init_next)
@@ -9007,6 +9139,14 @@ static const void *stage_bytes(const uint32_t *words, size_t nw, const char *nam
     const void *spv = find_embedded_shader(name, out_n);
     if (!spv) RHI_LOG("no embedded shader: %s\n", name);
     return spv;
+}
+
+const uint32_t *rhi_embedded_words(const char *name, size_t *n)
+{
+    size_t bytes = 0;
+    const void *data = find_embedded_shader(name, &bytes);
+    *n = bytes / 4u;
+    return (const uint32_t *)data;
 }
 
 bool rhi_shader_available(const char *name)
@@ -9570,6 +9710,7 @@ static uint32_t pipeline_set_layouts(const rhi_device *dev, const rhi_pipeline_d
         n = rhi_max_u32(n, row->set + 1u);
     }
     pair_set_layouts(dev, desc, out);
+    if (!desc->postfx) out[0] = dev->image_set_layout;
     return n;
 }
 
@@ -11366,6 +11507,9 @@ static int pipeline_compile(rhi_device *dev, rhi_compile_job *job, VkPipelineCre
     if (job->tw[job->form] && job->variant.tex.own[job->form] && fault_form_due(stage_is_engines(job->desc.frag_stage))) return -1;
     const int r = pipeline_compile_stages(dev, &tw, flags, variant);
     job->out = tw.out;
+    /* Of the job, since the view holds no twins: without a filter's own module the engine's stage draws, which reads no numbers. */
+    const uint64_t own = job->variant.tex.own[job->form];
+    if (job->tw[job->form] && (own & RHI_OWN_NUMBERS)) job->out.numbers = own;
     return r;
 }
 
@@ -12076,7 +12220,10 @@ bool rhi_stage_twin_put(rhi_device *dev, uint64_t stage, uint64_t own, const uin
     if (was && was->state != TWIN_OUT) return true;
     stage_twin *t = malloc(sizeof *t + n * sizeof *words);
     if (!t) return false;
-    *t = (stage_twin){ .stage = stage, .own = own, .hash = rhi_pc_bytes_hash(words, n * 4),
+    /* Pipelines are shared by the content of their modules; two filters of one
+     * text that have numbers have a block each, and so a pipeline each. */
+    const uint64_t apart = own & RHI_OWN_NUMBERS ? own : 0u;
+    *t = (stage_twin){ .stage = stage, .own = own, .hash = rhi_pc_bytes_hash(words, n * 4) ^ apart,
                        .ids = rhi_pc_spec_ids(words, n * 4) & ids, .n = n };
     memcpy(t->words, words, n * sizeof *words);
     twin_drop(dev, was);
@@ -14885,6 +15032,21 @@ static void contract_set_write(rhi_device *dev, VkDescriptorSet set, const rhi_u
     vkUpdateDescriptorSets(dev->device, 3, wr, 0, NULL);
 }
 
+/** @brief Point one binding of a set at a uniform block set; the dynamic offset at bind time selects the block.
+ *
+ * @param dev Device.
+ * @param set The set.
+ * @param binding Its binding, a dynamic uniform buffer.
+ * @param u The block set. */
+static void ubo_binding_write(rhi_device *dev, VkDescriptorSet set, uint32_t binding, const rhi_ubo *u)
+{
+    const VkDescriptorBufferInfo bi = { .buffer = u->buf->buffer, .offset = 0, .range = u->block_size };
+    const VkWriteDescriptorSet w = {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = binding, .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, .pBufferInfo = &bi };
+    vkUpdateDescriptorSets(dev->device, 1, &w, 0, NULL);
+}
+
 rhi_ubo *rhi_create_ubo(rhi_device *dev, uint32_t block_size, uint32_t blocks)
 {
     if (!dev || block_size == 0 || blocks == 0) return NULL;
@@ -14918,21 +15080,12 @@ rhi_ubo *rhi_create_ubo(rhi_device *dev, uint32_t block_size, uint32_t blocks)
         free(u); return NULL;
     }
     contract_set_write(dev, u->set, u, dev->ubo_data_zero);
-    VkDescriptorBufferInfo bi = {
-        .buffer = u->buf->buffer, .offset = 0, .range = u->block_size,
-    };
 
     /* Second view of the same buffer through the single-binding layout, so a
      * block can also be bound at a set index outside the contract set. Its
      * absence is not fatal - rhi_ubo_bind_at simply becomes a no-op. */
     if (desc_alloc(dev, dev->ubo1_set_layout, &u->set1, &u->set1_pool)) {
-        VkWriteDescriptorSet w1 = {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = u->set1,
-            .dstBinding = 0, .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
-            .pBufferInfo = &bi,
-        };
-        vkUpdateDescriptorSets(dev->device, 1, &w1, 0, NULL);
+        ubo_binding_write(dev, u->set1, 0, u);
     } else {
         RHI_LOG("rhi_create_ubo: single-binding descriptor alloc failed\n");
         u->set1 = VK_NULL_HANDLE;
@@ -14959,6 +15112,17 @@ static void ubo_frame_sync(rhi_ubo *ubo)
 static size_t ubo_phys(const rhi_ubo *ubo, uint32_t block)
 {
     return ((size_t)ubo->dev->frame * RHI_UBO_GENS + ubo->gen[block]) * ubo->blocks + block;
+}
+
+/** @brief Mark a block as bound by a draw of this frame, so that a later write takes a new generation, and return its offset in the buffer.
+ *
+ * @param ubo Uniform block set.
+ * @param block Block index, in range. */
+static uint32_t ubo_bound_offset(rhi_ubo *ubo, uint32_t block)
+{
+    ubo_frame_sync(ubo);
+    ubo->bound[block] = 1;
+    return (uint32_t)ubo_phys(ubo, block) * ubo->block_size;
 }
 
 void rhi_ubo_write(rhi_ubo *ubo, uint32_t block, const void *data, uint32_t len)
@@ -15078,9 +15242,7 @@ void rhi_ubo_bind_at(rhi_device *dev, rhi_ubo *ubo, uint32_t set, uint32_t block
 {
     if (!dev || !ubo || !ubo->set1 || !dev->frame_active || !dev->cur_layout) return;
     if (block >= ubo->blocks) return;
-    ubo_frame_sync(ubo);
-    ubo->bound[block] = 1;
-    uint32_t off = (uint32_t)ubo_phys(ubo, block) * ubo->block_size;
+    const uint32_t off = ubo_bound_offset(ubo, block);
     vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
                             dev->cur_layout, set, 1, &ubo->set1, 1, &off);
 }
@@ -15826,8 +15988,7 @@ int rhi_bind_texture_storage2(rhi_device *dev, rhi_texture *tex, rhi_buffer *sto
 void rhi_bind_texture_set(rhi_device *dev, rhi_texture *tex, uint32_t set)
 {
     if (!dev || !tex || !dev->frame_active || !dev->cur_layout) return;
-    vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            dev->cur_layout, set, 1, &tex->set, 0, NULL);
+    bind_image(dev, tex, 0, set);
 }
 
 void rhi_blit_rt_to_offscreen(rhi_device *dev, rhi_texture *src)
@@ -15929,9 +16090,13 @@ void rhi_bind_pipeline_form(rhi_device *dev, rhi_pipeline *pipe, int form)
     dev->cur_layout = c->layout; /* for bind_vram / push_constants */
     dev->cur_pc_stages = c->pc_stages;
     dev->cur_filter = c->filter;
+    dev->cur_postfx = pipe->desc.postfx;
+    dev->cur_numbers = c->numbers;
     dev->bind_calls++;
     dev->cur_depth_rev = dev->depth_rev[pipe->desc.depth_class];
     vkCmdBindPipeline(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS, c->pipeline);
+    /* The image is bound once for many pipelines; the numbers beside it are one filter's. */
+    if (c->numbers && c->numbers != dev->set0_numbers && dev->set0_tex) bind_image(dev, dev->set0_tex, dev->set0_depth, 0);
     /* A pipeline holding depth bias static invalidates the dynamic value, so
      * the next depth_bias pipeline records the last factors again. */
     dev->bias_owed |= !pipe->desc.depth_bias;
@@ -15972,14 +16137,14 @@ void rhi_texture_set_filter_linear(rhi_device *dev, rhi_texture *tex)
     /* Rewrite the texture's (view, sampler) descriptor with the LINEAR
      * sampler. Only safe while the set is not in flight - call at load time,
      * before the texture's first frame. */
-    color_set_write(dev, tex->set, tex->view, dev->linear_sampler);
+    tex->sampler = dev->linear_sampler;
+    color_set_write(dev, tex->set, tex->view, tex->sampler);
 }
 
 void rhi_bind_vram(rhi_device *dev, rhi_texture *tex)
 {
     if (!dev->frame_active) return;
-    vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            dev->cur_layout, 0, 1, &tex->set, 0, NULL);
+    bind_image(dev, tex, 0, 0);
 }
 
 void rhi_bind_vram2(rhi_device *dev, rhi_texture *tex)
@@ -16119,9 +16284,18 @@ void rhi_push_constants(rhi_device *dev, const void *data, uint32_t size)
                        0, size, data);
 }
 
+/** @brief Return whether a draw can be recorded: inside a frame, and not with a set 0 that could not be made.
+ *
+ * The set bound before it may be another image's. A postfx pipeline's set 0 is of another layout.
+ * @param dev Device. */
+static bool draw_ready(const rhi_device *dev)
+{
+    return dev->frame_active && (!dev->set0_missing || dev->cur_postfx);
+}
+
 void rhi_draw(rhi_device *dev, uint32_t vertex_count, uint32_t first_vertex)
 {
-    if (!dev->frame_active) return;
+    if (!draw_ready(dev)) return;
     dev->draw_calls++;
     vkCmdDraw(dev->cmd[dev->frame], vertex_count, 1, first_vertex, 0);
 }
@@ -16129,7 +16303,7 @@ void rhi_draw(rhi_device *dev, uint32_t vertex_count, uint32_t first_vertex)
 void rhi_draw_instanced(rhi_device *dev, uint32_t vertex_count, uint32_t instance_count,
                         uint32_t first_vertex, uint32_t first_instance)
 {
-    if (!dev->frame_active) return;
+    if (!draw_ready(dev)) return;
     dev->draw_calls++;
     vkCmdDraw(dev->cmd[dev->frame], vertex_count, instance_count, first_vertex,
               first_instance);

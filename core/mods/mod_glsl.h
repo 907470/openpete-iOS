@@ -41,8 +41,7 @@ extern "C" {
  * openpete_psx_material.glsl (terrain that yields to a portal preview). */
 #define OPENPETE_MOD_GLSL_PORTAL_PREAMBLE "#define OP_PROFILE_PORTAL 1\n"
 /* The define that selects the actor profile of the walked scene half of
- * openpete_psx_material.glsl (the opaque moby group's tie-pull depth
- * export). */
+ * openpete_psx_material.glsl (the depth export of moby faces). */
 #define OPENPETE_MOD_GLSL_ACTOR_PREAMBLE "#define OP_PROFILE_ACTOR 1\n"
 
 /* The files one compile's include resolution probed: each path it read,

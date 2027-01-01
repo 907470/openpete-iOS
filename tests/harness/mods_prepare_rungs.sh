@@ -129,7 +129,7 @@ for m in file key disc info installed dot tilde path; do
     ps_silent "mode $m: no entry" 'probe: entered'
     case "$m" in dot | tilde)
         ps_says "mode $m: a pattern matches the path, and the line says why it is refused" \
-            'file_read asked for "src/(\.table|table~)", but a name that starts with a dot or ends in ~, and a file more than 16 folders deep, is never an input$' ;;
+            'file_read asked for "src/(\.table|table~)", but config.toml, whose settings `config` names, a name that starts with a dot or ends in ~, and a file more than 16 folders deep, is never an input$' ;;
     esac
 done
 ps_says "a bad output path is named" 'output_write refused "\.\./escape\.txt"'
@@ -465,6 +465,25 @@ if [ "$n" = 2 ]; then ok "it enters again"; else bad "a mod without a step enter
 n="$(sed '1,/plain: entered/d' "$PSL" | grep -c 'sim_neutral is obsolete')"
 if [ "$n" = 1 ]; then ok "a warning about its manifest comes once"; else bad "a warning about the manifest comes $n times in one reload"; fi
 
+cat > "$PSM/plain/src/main.c" <<PLAIN
+#include "openpete_mod_api.h"
+#include <stdio.h>
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    FILE* f = fopen("$PSM/entries", "ab");
+    if (!f) return 1;
+    fseek(f, 0, SEEK_END);
+    const long before = ftell(f);
+    fputc('x', f);
+    fclose(f);
+    api->log(self, 2, "plain: entry %ld", before + 1);
+    return before == 1;
+}
+PLAIN
+PS_FRAMES=900 ps_boot OPENPETE_MODS_CFG_APPLY=5:plain:x.y=2 OPENPETE_MODS_TOGGLE=10:plain:0,15:plain:1
+ps_says "a reload whose entry fails" 'plain: reload entry failed'
+ps_says "switched off and on, the mod enters again" 'plain: entry 3$'
+ps_says "and runs" 'hot reload: plain live$'
+
 fi # part store
 
 if part_on files; then
@@ -573,6 +592,10 @@ if [ "$(cut -f1,5 "$PS/served.tsv" | grep '^title_ui' | cut -f2 | sort -u | tail
    ! cut -f1,5 "$PS/served.tsv" | grep -q "^title_ui.*$made/"; then ok "the texture comes from the new one"
 else bad "textures of the last boot: $(cut -f1,5 "$PS/served.tsv" | sort -u | tr '\n\t' '; ')"; fi
 ps_silent "a sound only the old one had is not served" 'spyroCharge.wav replaces'
+printf '[gen]\nassets = 1\n' > "$PSP/config.toml"
+PS_FRAMES=6000 ps_boot OPENPETE_SFXPACK_LOG=1 OPENPETE_MODS_CFG_APPLY=20:prepare-probe:gen.refuse=1
+ps_says "a reload fails at the entry and no other follows" 'prepare-probe: reload entry failed'
+ps_silent "the files of a mod that runs no more are not served" 'spyroCharge.wav replaces'
 
 say "prepare step: savestates and the files of a result"
 ps_mods state

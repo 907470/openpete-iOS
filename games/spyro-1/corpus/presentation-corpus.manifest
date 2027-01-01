@@ -271,6 +271,9 @@ stone-hill-skip-fadein|1584|2||1584|--skip-to-level stone_hill
 # attract-scene-building@bilinear: the attract demo's VBL 13178, a building
 # close to the camera.
 attract-scene-building@bilinear|13178|2||13178|--texture-filter bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
+# attract-scene-building@xbr: the same moment under xbr, whose modules come with the program, so the
+# texels of every kind of surface in the picture decide on the edges drawn.
+attract-scene-building@xbr|13178|2||13178|--texture-filter xbr OPENPETE_TERRAIN_CACHE_FORCE=1
 
 # mod-postfx@crt-beans: mods/crt-beans over the docs-look pose. Its three
 # COMPOSITE passes read their inputs between pixels, so the row holds the

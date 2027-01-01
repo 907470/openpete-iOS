@@ -10,6 +10,7 @@
 #ifndef OPENPETE_MOD_FILTER_TEXT_H
 #define OPENPETE_MOD_FILTER_TEXT_H
 
+#include "mod_filter_params.h"
 #include "mod_mat_link.h"
 
 /* The refusal that says nothing of the file. */
@@ -30,6 +31,8 @@ typedef struct {
     int   texels;                           /* OP_TEXELS                                         */
     int   picks;                            /* OP_PICKS                                          */
     int   sees_t;                           /* whether op_filter gets the texels                 */
+    const openpete_mod_filter_param_t* param;   /* the numbers it reads by name                      */
+    int   params;
     char  t[32], at[32], w[32];             /* found: the names op_filter gives its arrays, cut  */
     int   line;                             /* the refusal's line, 0 for the text as a whole     */
     char  why[320];                         /* the refusal, "" for none                          */
@@ -45,7 +48,7 @@ int openpete_mod_filter_engine_name(const char* s, size_t len);
 
 /** @brief Hold a text against the rules; the refusal with the lowest line is reported.
  *
- * @param x The text, its first five fields filled and the rest zeroed.
+ * @param x The text, its fields up to params filled and the rest zeroed.
  * @return 0, or -1 when it breaks one. */
 int openpete_mod_filter_text_judge(openpete_mod_filter_text_t* x);
 

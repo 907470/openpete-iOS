@@ -25,7 +25,7 @@
 /** @brief Return the eight-hex-digit build component of a cache file name.
  *
  * FNV-1a 32 over the build string, then over every embedded SPIR-V blob's
- * name and bytes.
+ * name and the digest the build made of its bytes, which are not read.
  * @param build The engine build string, or NULL for "".
  * @param out Receives the component (9 bytes with the terminator). */
 void rhi_pcf_build_tag(const char *build, char out[9]);

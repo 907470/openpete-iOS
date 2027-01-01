@@ -93,7 +93,7 @@ typedef struct {
  * past.
  * @param l Record to initialise; has_marker, has_fault and ranges are written.
  * @param phys Physical device.
- * @param avail Its extension list.
+ * @param avail Its extension list, or NULL when it could not be read.
  * @param n The list's length.
  * @param mode OPENPETE_GPU_MARKS, or NULL.
  * @param out Receives the names to enable (room for two).

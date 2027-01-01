@@ -34,10 +34,10 @@ static void hold(const char *what, const nr_filter_plan *p, int terrain, int mob
     s_bad |= wrong;
 }
 
-/** @brief Hold what a mod's table makes: which channels share a form, whose filter each form has, how far each reads, and what each was before. */
+/** @brief Hold what a mod's table makes: which channels share a form, whose filter each form has, how far each reads, and what each was before; the lowest bit of a filter's id says that it reads numbers, whatever its key. */
 static void by_mod(void)
 {
-    static const openpete_filter_t narrow = { .footprint = OPENPETE_FILTER_2X2, .key = "00000000000000a1ff" }, wide = { .footprint = OPENPETE_FILTER_5X5, .key = "00000000000000b2ff" };
+    static const openpete_filter_t narrow = { .footprint = OPENPETE_FILTER_2X2, .key = "00000000000000a1ff" }, wide = { .footprint = OPENPETE_FILTER_5X5, .key = "00000000000000b2ff", .params = 1 };
     openpete_texture_filter_table_t t = { .serial = 9, .by_mod = 1, .filters = 2, .filter = { &wide, &narrow } };
     memset(t.channel, -1, sizeof t.channel);
     t.channel[OP_CHAN_MOBY] = t.channel[OP_CHAN_SHADOW] = 0;
@@ -46,7 +46,7 @@ static void by_mod(void)
     const int moby = nr_filter_form(&p.choice, (uint32_t)OP_CHAN_MOBY << 28), ground = nr_filter_form(&p.choice, (uint32_t)OP_CHAN_TERRAIN << 28);
     int wrong = p.table != 9 || p.tex.used != 7 || p.choice.form[OP_CHAN_PLAYER] != 0 || p.tex.terrain != ground || !nr_filter_plan_by_mod(&p);
     wrong |= p.choice.form[OP_CHAN_SHADOW] != moby || p.choice.form[OP_CHAN_TRACER] != ground || p.of[moby] != &wide || p.of[ground] != &narrow || p.of[0];
-    wrong |= p.tex.own[moby] != 0xb2 || p.tex.own[ground] != 0xa1 || p.tex.own[0] || p.tex.filter[moby] != B || p.tex.filter[ground] != B;
+    wrong |= p.tex.own[moby] != 0xb3 || p.tex.own[ground] != 0xa0 || p.tex.own[0] || p.tex.filter[moby] != B || p.tex.filter[ground] != B;
     wrong |= p.tex.reach[moby] != 2 || p.tex.reach[ground] != 1 || rhi_tex_forms_models_reach(p.tex) != 2;
     wrong |= nr_filter_plan_channels(&p, moby) != (1u << OP_CHAN_MOBY | 1u << OP_CHAN_SHADOW) || nr_filter_plan_channels(&p, ground) != (1u << OP_CHAN_TERRAIN | 1u << OP_CHAN_TRACER);
     if (wrong) printf("FAIL: a mod's table\n");

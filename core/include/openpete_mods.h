@@ -756,7 +756,9 @@ int         openpete_mods_count(void);
 const char* openpete_mods_id(int i);
 /** @brief Report whether the loaded mod with an id is currently enabled.
  *
- * Reads the live-toggle flag by a linear scan of the mod table by id.
+ * Reads the live-toggle flag by a linear scan of the mod table by id. A mod
+ * whose last reload failed after its registrations were gone counts as
+ * disabled until a reload succeeds, so nothing serves its files.
  * @param id Mod id, non-NULL.
  * @return 1 when enabled, 0 when disabled or when no loaded mod has the id. */
 int         openpete_mods_is_enabled(const char* id);
@@ -927,6 +929,7 @@ typedef struct {
     double      fval;   /* float */
     const char* sval;   /* string */
     int         secret; /* `secret = true`: a bug report lists the key, never its value */
+    int         live;   /* a texture filter of the mod reads it: openpete_mods_cfg_live sets it, and the value is the one the filter has */
 } openpete_mods_cfg_row_t;
 
 typedef struct openpete_mods_cfg_edit {
@@ -973,6 +976,24 @@ int openpete_mods_cfg_row(int mod_index, int row,
  *         the edits being saved, -1 for an index out of range, n <= 0, NULL edits, or a failed write. */
 int openpete_mods_cfg_apply(int mod_index, int n,
                             const openpete_mods_cfg_edit_t* edits);
+
+/** @brief Set a setting that a texture filter of the mod reads: the next picture has it, and nothing is loaded anew.
+ *
+ * The mod's C code reads the value it was loaded with until its next load.
+ * With @p save the value the filter has by then goes to config.toml at the
+ * next tick boundary, on the sim thread; one that is never let go does at the
+ * end of the game. Any thread may call it.
+ * @param mod_index Index into the loaded mod table.
+ * @param key The dotted key.
+ * @param value The value, brought into the row's range; a bool is 0 or not 0.
+ * @param save Whether to write it, as when a slider is let go.
+ * @return 1, or 0 when no filter of the mod reads the setting. */
+int openpete_mods_cfg_live(int mod_index, const char* key, double value, int save);
+
+/** @brief Save every setting set by openpete_mods_cfg_live that is still held, as when the Mods tab closes while a slider is dragged.
+ *
+ * The next tick boundary writes it. Any thread may call it. */
+void openpete_mods_cfg_live_end(void);
 
 /** @brief Copy the value a mod's setting gets once its files are there.
  *
@@ -1073,7 +1094,7 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick);
  * after each flip): no game-state sample, config schedule, hot reload or
  * canonical tick count. The paused game fiber is parked between ticks.
  * @param cpu Live game CPU, for the toggle hook. */
-void openpete_mods_toggle_drain_paused(CPUState* cpu);
+void openpete_mods_toggle_drain_paused(CPUState* cpu) OP_REQUIRES(sim);
 
 struct knob_desc;
 /** @brief Report whether a mod's host-control write is in force on a STRING row, and whose; any thread.
@@ -1509,9 +1530,9 @@ openpete_modset_verdict_t openpete_modset_compare(const char* saved,
 
 /** @brief Judge a stored modset tag against running members, leaving aside those a tag may lack.
  *
- * A tag may lack a member that is one for its level data files alone
- * (level_data_only): the v0.5 versions wrote no such mod into a tag, and a
- * savestate of theirs loads. The tag is compared with the members it names
+ * A tag of the v0.5 versions (may_lack) may lack a member that is one for its
+ * level data files alone (level_data_only): they wrote no such mod into a
+ * tag, and a savestate of theirs loads. The tag is compared with the members it names
  * and those it may not lack; the order events of the others are left out of
  * the order hash too. A tag that names such a member is compared with it,
  * so a state made with the mod does not load without it.
@@ -1520,19 +1541,22 @@ openpete_modset_verdict_t openpete_modset_compare(const char* saved,
  * @param n Their count.
  * @param ev Their order events, in session order.
  * @param ne The events' count.
+ * @param may_lack 1 for a tag whose writer left such members out, 0 to compare it with every member.
  * @param left_out Receives the ids of the members left aside, joined by ", "
  *        and truncated to @p cap; "" for none.
  * @param cap Size of @p left_out, at least 1.
  * @return The verdict; OPENPETE_MODSET_SET_DIFFERS when memory runs out. */
 openpete_modset_verdict_t openpete_modset_judge(const char* saved, const openpete_modset_member_t* m, int n,
-                                                const openpete_modset_event_t* ev, int ne, char* left_out, size_t cap);
+                                                const openpete_modset_event_t* ev, int ne, int may_lack,
+                                                char* left_out, size_t cap);
 
 /** @brief Judge a stored modset tag against the running modset through openpete_modset_judge.
  * @param saved The stored tag; NULL reads as "".
+ * @param may_lack As openpete_modset_judge's.
  * @param left_out Receives the ids of the running mods the tag lacks and may lack, "" for none.
  * @param cap Size of @p left_out, at least 1.
  * @return The verdict. */
-openpete_modset_verdict_t openpete_mods_modset_judge(const char* saved, char* left_out, size_t cap);
+openpete_modset_verdict_t openpete_mods_modset_judge(const char* saved, int may_lack, char* left_out, size_t cap);
 
 /* ── Draw service (core/mods/mod_draw.c) ───────────────────────────── */
 
@@ -2331,11 +2355,17 @@ void openpete_mods_registry_read_lock(void);
 /** @brief Release the registry read lock and clear the recorded reader thread. */
 void openpete_mods_registry_read_unlock(void);
 
-/* Draw-state variants a material can be built for. Index 5 is the DECAL
- * profile; see openpete_psx_decal.glsl for why that is a separate shading
- * contract rather than another blend class. */
-#define OPENPETE_MATERIAL_PIPE_VARIANTS 6
-#define OPENPETE_MATERIAL_PIPE_DECAL    5
+/* Draw-state variants a material can be built for, one cached pipeline each.
+ * The first OPENPETE_MATERIAL_PIPE_BLENDS are the scene's blend classes at
+ * their own numbers (openpete_scene_tri.blend): 0 opaque, then PSX ABR 0 to 3,
+ * average, additive, subtractive and quarter-additive. SKY is the portal sky:
+ * opaque, no depth write, stencil TEST against the aperture mask. DECAL is the
+ * moby-shadow profile; openpete_psx_decal.glsl says why it is a shading
+ * contract of its own and no blend class. */
+#define OPENPETE_MATERIAL_PIPE_BLENDS   5
+#define OPENPETE_MATERIAL_PIPE_SKY      5
+#define OPENPETE_MATERIAL_PIPE_DECAL    6
+#define OPENPETE_MATERIAL_PIPE_VARIANTS 7
 /* The shading contract a material's fragment stage is compiled against,
  * and the one a draw site's pipeline layout provides. SCENE is
  * openpete_psx_material.glsl (the walked scene, sky and portal sites);
@@ -2350,9 +2380,11 @@ void openpete_mods_registry_read_unlock(void);
 #define OPENPETE_MATERIAL_PORTAL_PIPES  7
 #define OPENPETE_MATERIAL_PORTAL_RIM    5
 #define OPENPETE_MATERIAL_PORTAL_RIM_MARK 6
-/* Actor-profile pipelines (OP_PROFILE_ACTOR, the opaque ACTOR group's
- * tie-pull depth export): [0] plain, [1] its stencil-MARK twin. */
-#define OPENPETE_MATERIAL_ACTOR_PIPES   2
+/* Actor-profile pipelines (OP_PROFILE_ACTOR): [0] the opaque ACTOR group's,
+ * [1] its stencil-MARK twin, [OPENPETE_MATERIAL_ACTOR_BLEND + b] the moby
+ * faces of blend class b, 1 and up, while the snap table holds an entry. */
+#define OPENPETE_MATERIAL_ACTOR_BLEND   1
+#define OPENPETE_MATERIAL_ACTOR_PIPES   (OPENPETE_MATERIAL_ACTOR_BLEND + OPENPETE_MATERIAL_PIPE_BLENDS)
 
 /* The moved constant tables of one fragment profile (mod_spv_cdata.h):
  * the std430 bytes the profile's SPIR-V reads at set 3 binding 2, and the
@@ -2487,14 +2519,11 @@ void openpete_mods_forms_trim(const struct openpete_filter* const* use, int n);
 typedef struct {
     const uint32_t* vert_spv; size_t vert_words;
     const uint32_t* frag_spv; size_t frag_words;
-    /* One cached pipeline per BLEND CLASS (0 opaque, 1 average, 2 additive,
-     * 3 subtract): a material reshades within whatever group it lands in and
-     * inherits that group's compositing, so one shader needs one pipeline per
-     * blend it is drawn under. */
+    /* One cached pipeline per OPENPETE_MATERIAL_PIPE_* variant: a material
+     * reshades within whatever group it lands in and inherits that group's
+     * compositing, so one shader needs one pipeline per blend class it is
+     * drawn under. */
     void** pipeline_slot[OPENPETE_MATERIAL_PIPE_VARIANTS];
-        /* [0..3] PSX blend classes, [4] portal sky (opaque, no depth
-         * write, stencil TEST against the aperture mask), [5] the decal
-         * profile (openpete_psx_decal.glsl). */
     void** pipeline_mark_slot;  /* stencil-MARK twin (hole-fill groups) */
     /* The portal profile of the fragment stage (OP_PROFILE_PORTAL; NULL
      * when the material has none) and its pipelines, indexed as
@@ -2503,8 +2532,8 @@ typedef struct {
     void** pipeline_portal_slot[OPENPETE_MATERIAL_PORTAL_PIPES];
     /* The actor profile of the fragment stage (OP_PROFILE_ACTOR; NULL when
      * the material has none: the opaque ACTOR group then draws the stock
-     * profile) and its pipelines, indexed as OPENPETE_MATERIAL_ACTOR_PIPES
-     * describes. */
+     * profile, a blended moby face the portal profile without the snap) and
+     * its pipelines, indexed as OPENPETE_MATERIAL_ACTOR_PIPES describes. */
     const uint32_t* frag_actor_spv; size_t frag_actor_words;
     void** pipeline_actor_slot[OPENPETE_MATERIAL_ACTOR_PIPES];
     /* The moved tables of the stock, portal and actor fragment profiles. */

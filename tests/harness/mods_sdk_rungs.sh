@@ -452,7 +452,9 @@ fi
 
 # ── S1e. every struct and union typedef of the decompilation compiles ────
 # The names are read from the decompilation's headers here, not from the
-# generator or its layout table, so a header the generator skips shows.
+# generator or its layout table, so a header the generator skips shows. A name
+# the SDK leaves to mods ("unpublished" in tools/game_struct_config.py) has to be
+# free: a mod that defines it for itself compiles.
 say "game types: one mod per struct or union typedef of $PG_GAME's include/"
 TYPE_INC="games/$PG_GAME/$PG_GAME/include"
 mkdir -p "$WORK/types"
@@ -479,9 +481,29 @@ mapfile -t TYPE_NAMES < <(find "$TYPE_INC" -name '*.h' -exec awk '
     /^typedef[ \t]+enum/ { open = 0 }
     open && /^}[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*;/ {
         gsub(/^}[ \t]*|[ \t]*;.*$/, ""); print; open = 0 }' {} + | sort -u)
+# own_type <type>: compile a mod that defines the name for itself.
+own_type() {
+    cat > "$WORK/types/own_$1.c" <<CEOF
+#include <openpete_mod_api.h>
+#include <openpete_sdk_wrappers.h>
+#include <openpete_game_structs.h>
+typedef struct { float left, top, right, bottom; } $1;
+int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
+    const $1 mine = {0};
+    api->log(self, OP_MOD_LOG_INFO, "%f", (double)mine.left);
+    return 0;
+}
+CEOF
+    "${DISP_CC[@]}" -fsyntax-only -I"$SDK_GAME_DIR" -I"$SDK_ROOT" \
+        "$WORK/types/own_$1.c" > "$WORK/types/own_$1.log" 2>&1
+}
+FREE_NAMES=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import game_struct_config as c
+print(" ".join(c.config(sys.argv[1]).get("unpublished", {})))' "$PG_GAME") || bad "game types: no list of free names"
 n_type=0; type_miss=()
 for t in "${TYPE_NAMES[@]}"; do
-    if type_mod "$t"; then n_type=$((n_type + 1)); else type_miss+=("$t"); fi
+    if [[ " $FREE_NAMES " == *" $t "* ]]; then
+        if own_type "$t"; then n_type=$((n_type + 1)); else type_miss+=("$t(own)"); fi
+    elif type_mod "$t"; then n_type=$((n_type + 1)); else type_miss+=("$t"); fi
 done
 if type_mod NoSuchGameType; then
     bad "game types: control: a type no header has compiled"

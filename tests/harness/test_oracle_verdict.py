@@ -257,6 +257,14 @@ class Verdicts(unittest.TestCase):
         got = found([f"[error] part{chr(97 + n)}: broken" for n in range(24)], 24, 0)
         self.assertEqual((len(got), got[-1][1]), (21, "and 4 more kinds of errors and warnings"))
 
+    @staticmethod
+    def with_slips(log, lines, totals=None):
+        """Return LOG with LINES before the music's summary and, behind it, the pacer's totals: TOTALS, or what the late loops among LINES come to."""
+        dropped = [int(m[2]) for line in lines if (m := re.search(ov.LATE_LOOP.pattern + "$", line)) and "[warn ]" in line]
+        events, periods = (len(dropped), sum(dropped)) if totals is None else totals
+        said = f"  2.0000 [info ] pacer: slip totals: sim {events} event(s) / {periods} period(s) discarded; render 9 event(s) / 9 period(s)\n" if events is not None else ""
+        return log.replace("music: summary", "".join(f"  1.0000 {line}\n" for line in lines) + said + "music: summary")
+
     def test_the_loop_of_a_windowed_run_comes_late(self):
         """That the loop came late for the wall clock is no complaint of the windowed row, in this one sentence, as a warning, and counted; in every other row it is."""
         slip = "[warn ] pacer: sim slip: host stalled 196.4 ms (dropped 11 VBL period(s) of wall time)"
@@ -265,8 +273,7 @@ class Verdicts(unittest.TestCase):
                 ("windowed", [slip + " again"], "0 error(s) and 1 ", ["the run says 1"]), ("windowed", [slip.replace("warn ", "error")], "1 error(s) and 0 ", ["the run says 1"]),
                 ("windowed", [slip, "[warn ] cd: lost"], "0 error(s) and 2 ", ["the run says 1 time(s): [warn] cd: lost"]), ("stock", [slip], "0 error(s) and 1 ", ["the run says 1"])):
             want, log = oracle_fake.healthy(row)
-            log = log.replace("said 0 error(s) and 0 ", "said " + said).replace("music: summary", "".join(f"  1.0000 {line}\n" for line in lines) + "music: summary")
-            found = [f["text"] for f in ov.judge(want, log)["findings"]]
+            found = [f["text"] for f in ov.judge(want, self.with_slips(log.replace("said 0 error(s) and 0 ", "said " + said), lines))["findings"]]
             self.assertEqual(len(found), len(texts), (row, lines, found))
             self.assertTrue(all(f.startswith(t) for f, t in zip(found, texts)), found)
 
@@ -327,9 +334,9 @@ class Verdicts(unittest.TestCase):
         """Ten times, and a second at most, are let pass; beyond that a run is a FAIL, or VACUOUS where its threads waited for a core as long as they ran; never a pass."""
         def said(count, longest, cores):
             """Return the result of a windowed run whose loop came late COUNT times, by LONGEST ms the last time, its log ended by CORES."""
-            slips = [f"  1.0000 [warn ] pacer: sim slip: host stalled {ms:.1f} ms (dropped 3 VBL period(s) of wall time)\n" for ms in [*[20] * (count - 1), longest][:count]]
+            slips = [f"[warn ] pacer: sim slip: host stalled {ms:.1f} ms (dropped 3 VBL period(s) of wall time)" for ms in [*[20] * (count - 1), longest][:count]]
             want, log = oracle_fake.healthy("windowed")
-            log = log.replace("said 0 error(s) and 0 ", f"said 0 error(s) and {count} ").replace("music: summary", "".join(slips) + "music: summary")
+            log = self.with_slips(log.replace("said 0 error(s) and 0 ", f"said 0 error(s) and {count} "), slips)
             return ov.judge(want, log + cores)
         quiet, three, full, less = self.cores("246.0", "30.0"), self.cores("106.0", "49.0"), self.cores("90.0", "90.0"), self.cores("90.0", "89.9")
         never = "\n[psx-oracle] cores: nothing was seen of the run's threads, over 1 s\n"
@@ -346,6 +353,24 @@ class Verdicts(unittest.TestCase):
             noted = [n for n in result["notes"] if n.startswith(f"windowed: the loop came late for the wall clock {count} time(s), by {float(longest if count else 0):.1f} ms at most; ")]
             self.assertEqual(len(noted), 1, result["notes"])
             self.assertIn({quiet: "waited 0.12 s for a core", "": "nothing says how long"}.get(cores, "for a core"), noted[0])
+
+    def test_the_late_lines_come_to_openpetes_totals(self):
+        """openpete's totals at its end name as many late loops and dropped periods as the lines do; a line that is gone or cut makes the run red."""
+        def said(lines, totals, warnings=None):
+            """Return the verdict of a windowed run with LINES, (ms, periods) each, and TOTALS, which counts WARNINGS, by default the lines."""
+            want, log = oracle_fake.healthy("windowed")
+            log = log.replace("said 0 error(s) and 0 ", f"said 0 error(s) and {len(lines) if warnings is None else warnings} ")
+            slips = [f"[warn ] pacer: sim slip: host stalled {ms} ms (dropped {periods} VBL period(s) of wall time)" for ms, periods in lines]
+            return ov.judge(want, self.with_slips(log, slips, totals))["verdict"]
+        three = [("334.3", 20), ("80.0", 4), ("67.0", 4)]
+        for lines, totals, verdict in ((three, (3, 28), "PASS"), (three[:1], (1, 20), "PASS"), ([], (0, 0), "PASS"), ([], (None, None), "PASS"),
+                                       (three[1:], (3, 28), "FAIL"), (three[:2], (3, 28), "FAIL"), ([], (3, 28), "FAIL"), (three, (None, None), "FAIL"),
+                                       ([("100.0", 5)], (1, 65), "FAIL"), (three[:1] * 2, (1, 20), "FAIL"), (three, (3, 27), "FAIL"), (three, (2, 28), "FAIL")):
+            self.assertEqual(said(lines, totals), verdict, (lines, totals))
+        want, log = oracle_fake.healthy("windowed")
+        log = self.with_slips(log, [], (0, 0))
+        twice = log.replace("  2.0000 [info ] pacer: slip totals", "  2.0000 [info ] pacer: slip totals: sim 0 event(s) / 0 period(s) discarded; \n  2.0000 [info ] pacer: slip totals")
+        self.assertEqual([ov.judge(want, x)["verdict"] for x in (log, twice)], ["PASS", "FAIL"])
 
     def test_the_share_of_scenes_between_ticks(self):
         """A windowed run with fewer than five scenes between ticks for 100 ticks is VACUOUS, not FAIL, also with none, and says first whether it lacked cores."""

@@ -106,6 +106,8 @@ typedef struct {
     openpete_mod_filters_t* f;
     openpete_mod_filter_t*  row;
     const toml_table_t*     t;
+    const toml_table_t*     root;
+    const char*             mod_id;
     char where[96];      /* how the line names the block */
 } row_t;
 
@@ -222,10 +224,23 @@ static int read_turned(row_t* r) {
     return 0;
 }
 
+/** @brief Read `params`.
+ *
+ * @return 0, or -1 after a refusal. */
+static int read_params(row_t* r) {
+    char why[240];
+    const int n = openpete_mod_filter_params_read(r->root, toml_table_in(r->t, "params"), r->row->param, why, sizeof why);
+    if (n < 0) return refuse(r->f, "%s: %s", r->where, why);
+    r->row->params = n;
+    if (n) snprintf(r->row->owner, sizeof r->row->owner, "%s", r->mod_id);
+    return 0;
+}
+
 /* The keys of a block, in the order of the manual's table: name first, since the lines name the block by it. */
 static const struct { const char* key; int required; int (*read)(row_t*); } k_keys[] = {
     { "name", 1, read_name }, { "shader", 1, read_shader }, { "footprint", 1, read_footprint }, { "picks", 1, read_picks },
-    { "sees", 1, read_sees }, { "sum", 0, read_sum }, { "hold", 0, read_hold }, { "turned", 0, read_turned }
+    { "sees", 1, read_sees }, { "sum", 0, read_sum }, { "hold", 0, read_hold }, { "turned", 0, read_turned },
+    { "params", 0, read_params }
 };
 #define FILTER_KEYS (int)(sizeof k_keys / sizeof *k_keys)
 
@@ -250,13 +265,15 @@ static int unknown_key(openpete_mod_filters_t* f, const char* where, const toml_
 
 /** @brief Read one [[filter]] block into the next row of the table.
  *
+ * @param root The manifest, whose [[config]] rows the block may name.
+ * @param mod_id The mod's id.
  * @param nth Its number, from 1.
  * @return 0, or -1 after a refusal. */
-static int read_filter(openpete_mod_filters_t* f, const toml_table_t* t, int nth) {
+static int read_filter(openpete_mod_filters_t* f, const toml_table_t* root, const char* mod_id, const toml_table_t* t, int nth) {
     const char* words[FILTER_KEYS];
     openpete_mod_filter_t row;
     memset(&row, 0, sizeof row);
-    row_t r = { f, &row, t, "" };
+    row_t r = { f, &row, t, root, mod_id, "" };
     snprintf(r.where, sizeof r.where, "[[filter]] block %d", nth);
     for (int k = 0; k < FILTER_KEYS; k++) words[k] = k_keys[k].key;
     int rc = toml_key_exists(t, "name") ? read_name(&r) : 0;
@@ -281,7 +298,7 @@ static int read_filter(openpete_mod_filters_t* f, const toml_table_t* t, int nth
 /** @brief Read every [[filter]] block.
  *
  * @return 0, or -1 after a refusal. */
-static int read_filters(openpete_mod_filters_t* f, const toml_table_t* root) {
+static int read_filters(openpete_mod_filters_t* f, const toml_table_t* root, const char* mod_id) {
     if (!toml_key_exists(root, "filter")) return 0;
     const toml_array_t* a = toml_array_in(root, "filter");
     const int n = a ? toml_array_nelem(a) : 0;
@@ -289,7 +306,7 @@ static int read_filters(openpete_mod_filters_t* f, const toml_table_t* root) {
     else return refuse(f, "a filter is a block that begins with [[filter]], in double brackets");
     if (!f->filter) return refuse(f, "out of memory");
     for (int i = 0; i < n; i++)
-        if (read_filter(f, toml_table_at(a, i), i + 1) != 0) return -1;
+        if (read_filter(f, root, mod_id, toml_table_at(a, i), i + 1) != 0) return -1;
     return 0;
 }
 
@@ -377,7 +394,7 @@ int openpete_mod_filters_read(const struct toml_table_t* root, const char* mod_n
     openpete_mod_filter_choice_clear(&out->choice);
     const int filters = toml_key_exists(root, "filter"), choice = toml_key_exists(root, "texture_filter");
     if (!filters && !choice) return 0;
-    if (read_filters(out, root) != 0) return -1;
+    if (read_filters(out, root, mod_id) != 0) return -1;
     if (!choice) return refuse(out, "[[filter]] without a [texture_filter]: the mod is no choice of the TEX FILTER row");
     return read_choice(out, root, mod_name, mod_id) == 0 ? 1 : -1;
 }

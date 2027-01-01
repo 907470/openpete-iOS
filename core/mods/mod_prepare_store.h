@@ -50,7 +50,7 @@ extern "C" {
 
 /** Why a file is no input under any pattern, for a sentence about it. */
 #define OPENPETE_PREP_NO_INPUT \
-    "a name that starts with a dot or ends in ~, and a file more than 16 folders deep, is never an input"
+    "config.toml, whose settings `config` names, a name that starts with a dot or ends in ~, and a file more than 16 folders deep, is never an input"
 
 /** A setting the mod declares. */
 typedef struct openpete_prep_setting {

@@ -46,7 +46,7 @@ static const char k_file[] =
  * @return Whether so many were made. */
 static int checked(long n, openpete_mod_filter_source_t* o) {
     s_left = n;
-    (void)openpete_mod_filter_source_check(k_file, strlen(k_file), OPENPETE_MOD_FILTER_2X2, 4, OPENPETE_MOD_FILTER_NOTHING, o);
+    (void)openpete_mod_filter_source_check(k_file, strlen(k_file), OPENPETE_MOD_FILTER_2X2, 4, OPENPETE_MOD_FILTER_NOTHING, NULL, 0, o);
     const int met = s_left < 0;
     s_left = -1;
     return met;

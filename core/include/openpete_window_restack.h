@@ -16,6 +16,20 @@ extern "C" {
  * @param win The SDL window. */
 void openpete_window_send_to_back(SDL_Window *win);
 
+/** @brief Return whether a window is minimized, or on its way back and still without its rectangle.
+ *
+ * On Win32 a restore that another process asks for with ShowWindow reaches
+ * the window in two parts, and its thread runs between them. The first
+ * clears the minimized style and activates the window, still at the
+ * minimized place with an empty client area; SDL clears
+ * SDL_WINDOW_MINIMIZED there. The second sets the rectangle the window had
+ * before, over any that was set since the first. The client area is empty
+ * exactly until then. Elsewhere this is SDL's flag. Call on the thread that
+ * owns the window.
+ * @param win The SDL window.
+ * @return true while a position, size, maximize or fullscreen switch would be lost. */
+bool openpete_window_minimized(SDL_Window *win);
+
 /** @brief Estimate, before the window exists, the decorations a resizable SDL window adds around its client area on this platform.
  *
  * Win32 only: AdjustWindowRectExForDpi over the style SDL gives a resizable

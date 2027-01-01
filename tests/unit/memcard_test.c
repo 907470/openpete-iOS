@@ -46,7 +46,8 @@
  *   backup  the copies in "backups" beside the card. A savestate load
  *           (openpete_memcard_state_loaded) stores the card as it stands,
  *           and the one from before a save the load fell into; a write into
- *           a block another program changed stores the card first. The
+ *           a block another program changed stores the card first. A file a
+ *           player put or renamed in a backup's folder stays. The
  *           cases save whole Spyro 2 records frame by frame and ask which
  *           valid records the card and the backups hold afterwards.
  */
@@ -1190,13 +1191,17 @@ static int bk_thin(void) {
         bk_seed(name, img);
     }
     bk_seed("2020-02-01-080000-1 good", img);
+    /* A backup past the kept ones in which the player left a note. */
+    snprintf(other, sizeof other, "%s/2020-02-07-080000-13/note.txt", s_bk_dir);
+    bk_text(other, k_words[1]);
     openpete_memcard_state_loaded();
     /* Stored now and 63 of 2099; the first of 2099; of 12 more days; the renamed one. */
     const int all = bk_with(-1);
     const int ok = all == 64 + 1 + 12 + 1 && bk_with(1) == 1 && bk_has("2099-03-01-120009-50") &&
                    !bk_has("2099-03-01-120008-49") && bk_has("2099-03-01-120000-41") &&
                    bk_has("2020-02-09-080000-17") && !bk_has("2020-02-08-080000-15") &&
-                   !bk_has("2020-02-20-080001-40") && bk_has("2020-02-01-080000-1 good");
+                   !bk_has("2020-02-20-080001-40") && bk_has("2020-02-01-080000-1 good") &&
+                   !bk_has("2020-02-07-080000-13/card1.mcr") && bk_has("2020-02-07-080000-13/note.txt");
     /* A card named "card1" beside "card1.mcr", in the other port. */
     snprintf(other, sizeof other, "%.*s", (int)(strlen(s_bk_card) - 4), s_bk_card);
     openpete_memcard_set_paths(NULL, other);
@@ -1736,6 +1741,33 @@ static int bk_unknown_entry(void) {
     return bk_has("2020-01-01-000000-1") && bk_with(1) == 1 ? 0 : fail("unknown entry: it was deleted");
 }
 
+/** @brief A backup's folder whose card the player renamed is left as it is, and what a killed store leaves is deleted.
+ * @return 0 when both hold. */
+static int bk_renamed(void) {
+    static const char* const mine[] = { "2020-01-01-000000-1/card1.mcr.manual", "2020-01-01-000000-1/card1.modsave",
+                                        "2020-01-01-000000-2/card1.modsave.manual", "2020-01-01-000000-3/card1.mcr.tmp-old",
+                                        "2020-01-01-000000-6/card1.mcr.tmp-2026", "2020-01-01-000000-6/card1.modsave",
+                                        "2020-01-01-000000-7/card1.mcr.tmp-2026-12-31" };
+    static const char* const left[] = { "2020-01-01-000000-4/card1.mcr.tmp-4711-12", "2020-01-01-000000-4/card1.modsave",
+                                        "2020-01-01-000000-5/card1.modsave.tmp-4711-11" };
+    char p[1100];
+    int kept = 0, gone = 0;
+    if (bk_start() != 0) return 1;
+    for (int i = 1; i <= 7; i++) {
+        snprintf(p, sizeof p, "%s/2020-01-01-000000-%d", s_bk_dir, i);
+        bk_mkdirs(p);
+    }
+    for (int i = 0; i < 10; i++) {
+        snprintf(p, sizeof p, "%s/%s", s_bk_dir, i < 7 ? mine[i] : left[i - 7]);
+        bk_text(p, k_words[0]);
+    }
+    openpete_memcard_state_loaded();
+    for (int i = 0; i < 7; i++) kept += bk_has(mine[i]);
+    gone = !bk_has("2020-01-01-000000-4") + !bk_has("2020-01-01-000000-5");
+    printf("backup: a renamed card's folder: files kept=%d of 7, folders of killed stores deleted=%d of 2\n", kept, gone);
+    return kept == 7 && gone == 2 ? 0 : fail("renamed: a player's file was deleted, or a killed store's stayed");
+}
+
 /** @brief Run one case in a child process, since the card module's slot state is process-wide.
  * @return The case's result. */
 static int run_case(int (*fn)(void)) {
@@ -1803,6 +1835,7 @@ int main(int argc, char** argv) {
     rc |= run_case(bk_put_back_other);
     rc |= run_case(bk_whole_image);
     rc |= run_case(bk_unknown_entry);
+    rc |= run_case(bk_renamed);
     printf(rc ? "memcard_test: FAILED\n" : "memcard_test: ok\n");
     return rc;
 }

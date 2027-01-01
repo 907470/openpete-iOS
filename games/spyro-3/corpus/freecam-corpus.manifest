@@ -283,6 +283,10 @@ sunrise_spring@bilinear | pos=(45559, 29220, 16378) yaw=1474 pitch=379 | | --tex
 # The ground drawn by the CPU walk, which filters each tile inside its own edges, past a portal whose inner rim is
 # terrain.
 sunrise_spring@bilinear-walk | pos=(25844, 47069, 20665) yaw=729 pitch=123 | | --texture-filter bilinear --terrain-cache 0
+# The same pose under two of the engine's other filters, whose modules come with the
+# program: jinc2 (sixteen texels, negative weights) and sharp-bilinear (four).
+sunrise_spring@jinc2 | pos=(45559, 29220, 16378) yaw=1474 pitch=379 | | --texture-filter jinc2 OPENPETE_TERRAIN_CACHE_FORCE=1
+sunrise_spring@sharp-bilinear | pos=(45559, 29220, 16378) yaw=1474 pitch=379 | | --texture-filter sharp-bilinear OPENPETE_TERRAIN_CACHE_FORCE=1
 # Affine texture mapping (--texture-mapping affine), the retained terrain cache
 # forced on: a roof below the camera, its sector's nearest vertex between
 # view-Z 16 and 80, where the game splits a triangle into 16. A sector baked

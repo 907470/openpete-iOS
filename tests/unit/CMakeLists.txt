@@ -772,6 +772,24 @@ if("spyro-2" IN_LIST OPENPETE_GAMES AND EXISTS ${_s2_generated})
     target_compile_definitions(s2_grid_relink_test_nomirror PRIVATE OPENPETE_PSX_RAM_MIRROR_END=0x00200000u)
 endif()
 
+# s2_boss_intro_test - Spyro 2's warp to a boss skips another boss's intro by
+# the guest's words alone, so also in a process that loaded a state saved
+# during the warp.
+if("spyro-2" IN_LIST OPENPETE_GAMES)
+    add_executable(s2_boss_intro_test
+        s2_boss_intro_test.c
+        ${CMAKE_SOURCE_DIR}/games/spyro-2/features/levelwarp.c)
+    target_include_directories(s2_boss_intro_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/games/common
+        ${CMAKE_SOURCE_DIR}/games
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${CMAKE_SOURCE_DIR}/core/include/psxrt)
+    target_link_libraries(s2_boss_intro_test PRIVATE SDL3::Headers)
+    set_target_properties(s2_boss_intro_test PROPERTIES C_STANDARD 11)
+    add_test(NAME s2_boss_intro_test COMMAND s2_boss_intro_test)
+    set_tests_properties(s2_boss_intro_test PROPERTIES TIMEOUT 30)
+endif()
+
 # div_semantics_test_<game> - the first div and divu statement of each
 # game's generated PSX.EXE_full.c, copied verbatim, run on R3000 results:
 # x/0 and 0x80000000 / -1 never trap and leave the hardware's LO and HI.
@@ -2007,6 +2025,7 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
     # loops, and the picks of every accepted file against the author's text.
     set(MOD_FILTER_SOURCE_SOURCES
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_params.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
@@ -2083,6 +2102,24 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         add_test(NAME mod_form_test
                  COMMAND mod_form_test ${_shader_dir}/sdk ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
         set_tests_properties(mod_form_test PROPERTIES LABELS "mods" TIMEOUT 600)
+        # mod_form_tsan - a combined module's compile on the pool beside a
+        # sync that makes the next one, under ThreadSanitizer.
+        add_executable(mod_form_test_tsan ${_form_srcs})
+        foreach(_p INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS SYSTEM_INCLUDE_DIRECTORIES)
+            get_target_property(_v mod_form_test ${_p})
+            if(_v)
+                set_target_properties(mod_form_test_tsan PROPERTIES ${_p} "${_v}")
+            endif()
+        endforeach()
+        target_compile_options(mod_form_test_tsan PRIVATE -fsanitize=thread -g -O1)
+        target_link_options(mod_form_test_tsan PRIVATE -fsanitize=thread)
+        set_target_properties(mod_form_test_tsan PROPERTIES
+            C_STANDARD 11 INTERPROCEDURAL_OPTIMIZATION OFF)
+        add_dependencies(mod_form_test_tsan spyro1_sdk_stage)
+        add_test(NAME mod_form_tsan
+                 COMMAND setarch ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:mod_form_test_tsan> -race ${_shader_dir}/sdk)
+        set_tests_properties(mod_form_tsan PROPERTIES LABELS "mods;tsan" TIMEOUT 600
+            ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1 exitcode=66")
     endif()
 
     # mod_filter_state_test - what each channel is drawn with as mods are
@@ -2095,9 +2132,12 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         ${CMAKE_SOURCE_DIR}/core/config/paths.c
         ${CMAKE_SOURCE_DIR}/core/config/texture_filter_choice.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_params.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_numbers.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_edit.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_macros.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
+        ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_builtin.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_pick.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_result.c
         ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_source.c
@@ -2339,6 +2379,7 @@ set_tests_properties(mod_mat_keys_test PROPERTIES LABELS "mods")
 add_executable(mod_filter_test
     mod_filter_test.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_filter.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_params.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_mat_keys.c
     ${CMAKE_SOURCE_DIR}/third_party/tomlc99/toml.c)
 target_include_directories(mod_filter_test PRIVATE
@@ -2369,13 +2410,15 @@ add_test(NAME mod_object_test COMMAND mod_object_test $<TARGET_FILE:mod_object_p
 set_tests_properties(mod_object_test PROPERTIES LABELS "mods")
 
 # mod_unpack_test - a zip mod's unpacked tree against its zip
-# (core/mods/mod_unpack.c): a whole tree is kept, one with an empty, cut or
-# missing file is unpacked again, the bytes are checked once against the zip's
-# CRC-32, and the player's files stay.
+# (core/mods/mod_unpack.c): a whole tree is kept, a file a loss of power left
+# is written again alone, edits stay, and the player's files outlive a stop at
+# each file call of an update, calls that fail and two starts at once (POSIX:
+# wrapped calls).
 add_executable(mod_unpack_test
     mod_unpack_test.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_unpack.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_object.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
     ${CMAKE_SOURCE_DIR}/core/host/remove_tree.c
     ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
     ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
@@ -2387,9 +2430,13 @@ target_include_directories(mod_unpack_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/mods
     ${CMAKE_SOURCE_DIR}/third_party/miniz)
 set_target_properties(mod_unpack_test PROPERTIES C_STANDARD 11)
+if(NOT WIN32)
+    target_link_options(mod_unpack_test PRIVATE
+        -Wl,--wrap=fopen,--wrap=rename,--wrap=mkdir,--wrap=remove,--wrap=rmdir,--wrap=stat,--wrap=fsync)
+endif()
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_unpack_scratch)
 add_test(NAME mod_unpack_test COMMAND mod_unpack_test ${CMAKE_CURRENT_BINARY_DIR}/mod_unpack_scratch)
-set_tests_properties(mod_unpack_test PROPERTIES LABELS "mods")
+set_tests_properties(mod_unpack_test PROPERTIES LABELS "mods" TIMEOUT 600)
 
 # mod_deps_test - the files a mod's sources include (core/mods/mod_deps.c):
 # the make rules GCC and clang print, Windows paths included, become the list
@@ -2992,6 +3039,17 @@ target_include_directories(nr_filter_plan_test PRIVATE
 set_target_properties(nr_filter_plan_test PROPERTIES C_STANDARD 11)
 add_test(NAME nr_filter_plan_test COMMAND nr_filter_plan_test)
 
+# nr_window_state_test - nr_window_state.c alone, over a stand-in for the window:
+# what is asked of a minimized window holds once it is restored.
+add_executable(nr_window_state_test nr_window_state_test.c
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_window_state.c)
+target_include_directories(nr_window_state_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/core/renderer/nr
+    ${CMAKE_SOURCE_DIR}/core/include
+    ${CMAKE_SOURCE_DIR}/third_party/SDL/include)
+set_target_properties(nr_window_state_test PROPERTIES C_STANDARD 11)
+add_test(NAME nr_window_state_test COMMAND nr_window_state_test)
+
 # nr_filter_form_test - nr_filter_form.c alone: when the presents of a material
 # and a mod's filter begin to count.
 add_executable(nr_filter_form_test nr_filter_form_test.c
@@ -3131,6 +3189,7 @@ endforeach()
 target_sources(nr_filter_twins_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_form.c
     ${CMAKE_SOURCE_DIR}/core/renderer/nr/nr_filter_plan.c
+    ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_builtin.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_filter_mark.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_twin.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_spv_cdata.c

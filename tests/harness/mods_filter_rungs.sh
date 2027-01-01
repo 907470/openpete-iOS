@@ -250,7 +250,7 @@ mod:ft-self $FT_ON
 mod:ft-self $FT_NONE, SWITCHED OFF
 mod:ft-plain $FT_ON
 mod:ft-self $FT_ON" "$out"
-if printf '%s\n' "$out" | grep -q 'choose in the hook: 0, offered: nearest bilinear mod:ft-plain $'; then
+if printf '%s\n' "$out" | grep -q 'choose in the hook: 0, offered: nearest bilinear sharp-bilinear jinc2 xbr mod:ft-plain $'; then
     ok "host control offers the built-ins and the mods that are on"
 else
     bad "offered: $(printf '%s\n' "$out" | grep -o 'choose in the .*')"
@@ -370,15 +370,35 @@ for id in ft-plain ft-gone ft-idle ft-other ft-wrong; do
         bad "$id: the row shows \"$seen\" (see $WORK/ft-menu.log), the file: $(sed -n '/^\[saved\]/,$p' "$WORK/ft-menu.toml" | paste -sd' ' -)"
     fi
 done
-ft_menu "$ft" "$WORK/ft-menu.toml" ft-gone "Right Right Right Right Right Left"
+ft_menu "$ft" "$WORK/ft-menu.toml" ft-gone "Right Right Right Right Right Right Right Right Left"
 seen="$(sed -n 's/.*menu: set: \[TEX FILTER\] = //p' "$WORK/ft-menu.log" | paste -sd, -)"
-if ft_ended "$(cat "$WORK/ft-menu.log")" && [ "${seen//-/ }" = "NEAREST,BILINEAR,FT PLAIN,FT WRONG,NEAREST,FT WRONG" ]; then
+if ft_ended "$(cat "$WORK/ft-menu.log")" && [ "${seen//-/ }" = "NEAREST,BILINEAR,SHARP BILINEAR,JINC2,XBR,FT PLAIN,FT WRONG,NEAREST,FT WRONG" ]; then
     ok "the row steps through the built-ins and the mods that are on; the missing mod leaves it with the first step"
 else
     bad "the row stepped through $seen"
 fi
 if grep -qx 'texture_filter = "mod:ft-wrong"' "$WORK/ft-menu.toml"; then ok "the last step is saved"
 else bad "saved: $(grep texture_filter "$WORK/ft-menu.toml")"; fi
+
+say "texture filters: OPENPETE_TEXFILTER over a saved choice that goes through a table"
+# ft_over <log> [NAME=VALUE]: a run with xbr in its config file, and one picture.
+ft_over() {
+    local log="$1" cfg="$WORK/ft-over.toml" root; shift
+    printf '[saved]\ntexture_filter = "xbr"\n' > "$cfg"
+    root="$(op_sandbox_run_root)" && op_sandbox_xdg "$root" &&
+    op_mem_run env OPENPETE_VIBRATION=0 OPENPETE_SANDBOX="$root" OPENPETE_CARD_DIR="$root/cards" "${OP_SANDBOX_XDG_ENV[@]}" "$@" \
+        timeout -k 10 300 "$BIN" --game "$PG_GAME" --headless --config "$cfg" --disc "$DISC" --disc-cache 0 --renderer vk --no-card \
+        --mute 1 --vibration 0 --screenshot-native-only --screenshot-on-frame $((600 + KEY0)) --screenshot-output "$WORK/ft-over.png" \
+        --frame-limit $((610 + KEY0)) > "$log" 2>&1
+    ft_end $? >> "$log"
+}
+ft_over "$WORK/ft-over.log"
+ft_over "$WORK/ft-over-named.log" OPENPETE_TEXFILTER=bilinear
+if ft_ended "$(cat "$WORK/ft-over.log")" && grep -q 'texture-filter -> mod filter' "$WORK/ft-over.log"; then ok "the saved xbr is drawn"
+else bad "the saved xbr was not drawn (see $WORK/ft-over.log)"; fi
+if ft_ended "$(cat "$WORK/ft-over-named.log")" && grep -q 'native: texture-filter: bilinear' "$WORK/ft-over-named.log" && ! grep -q 'texture-filter -> ' "$WORK/ft-over-named.log"; then
+    ok "the variable's bilinear is drawn in its place"
+else bad "the variable did not outrank the file (see $WORK/ft-over-named.log)"; fi
 
 say "texture filters: a filter that the last run stopped with"
 # ft_marked <log> <frames> <env...> - a run in a sandbox whose state directory holds a mark, with the options in FT_ARGS.

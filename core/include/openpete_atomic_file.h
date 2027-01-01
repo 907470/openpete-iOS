@@ -124,16 +124,16 @@ int op_atomic_rename(const char* src, const char* path, unsigned flags);
 
 /** @brief Replace directory dest with directory staged by renaming the previous tree aside.
  *
- * dest is renamed to `<dest>.old`, staged to dest, then the aside tree is
- * removed with @p rmtree. A failed second rename renames the aside tree
- * back. A process stopped between the two renames leaves `<dest>.old` and
- * no dest; the next call renames it back before replacing. On failure
- * @p staged is left for the caller to remove.
+ * dest is renamed to aside, then staged to dest. A failed second rename
+ * renames the aside tree back. A process stopped between the two renames
+ * leaves aside and no dest, which the caller puts back at its next start. On
+ * success the previous tree stands at aside and on failure staged stays; the
+ * caller removes either.
  * @param staged The new tree, on dest's filesystem.
  * @param dest The directory to replace; it may be absent.
- * @param rmtree Removes a directory tree, returning 0 on success; called on absent paths too.
+ * @param aside Where the previous tree goes, on dest's filesystem; absent before.
  * @return 0 when dest holds the staged tree, -1 with the previous tree in place otherwise. */
-int op_atomic_replace_dir(const char* staged, const char* dest, int (*rmtree)(const char*));
+int op_atomic_replace_dir(const char* staged, const char* dest, const char* aside);
 
 /** What op_file_read_whole found at a path. */
 typedef enum op_file_read {

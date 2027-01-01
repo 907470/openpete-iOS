@@ -824,7 +824,8 @@ that a check reads must be in the log once.
 An error or a warning in the run's log is a FAIL, named once a kind with its
 count. Two warnings are excused, each in one kind of run. In the windowed row:
 `pacer: sim slip: host stalled ...`, by which the pacer says that the loop came
-late for the wall clock. It does not say who held it up. Ten times and a second at
+late for the wall clock; their number and the periods they dropped have to be what openpete's `slip totals`
+say at its end. It does not say who held it up. Ten times and a second at
 most are let pass: on a quiet machine it was once, at the start, 339 ms at most. More is
 a FAIL, or, where the run's threads waited for a core at least a second for each second
 they ran, VACUOUS with `too-few-cores:`; want of cores never lets a run pass. In a run that was given mods

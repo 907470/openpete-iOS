@@ -386,7 +386,9 @@ vec4 op_material(vec4 base) { return vec4(mix(base.rgb, tint.rgb, tint.a), base.
 ```
 
 `base` = CLUT decode + perspective divide + PSX modulate + active HD texture
-replacement + fog; untextured = interpolated vertex colour. Helpers:
+replacement + fog; untextured = interpolated vertex colour. `base.a`: 0 =
+hole; ~0.5 = see-through on a (B+F)/2 face, untextured ones too; an HD-pack image's
+own alpha on a blended face (both were 1 up to v0.5.1); else 1. Return `base.a`, never a literal 1.0, or glass turns opaque. Helpers:
 `op_psx_shade()`, `op_pack_shade()` (samples the HD pack, falls back to
 stock; prefer it or the material seams against HD neighbours),
 `op_psx_texel(ivec2)`, `op_uv()`, `op_uv_exact()`, `op_color()`.

@@ -60,6 +60,17 @@ static openpete_mod_t*           g_self;
 #error "channel-gallery: no moby state offset for this game"
 #endif
 
+/* A moby class with faces that blend B + F/4, for the quarter-add row: a small
+ * glowing rock of Spyro 2's Hurricos, the butterfly bottle of Spyro 3. -2 is
+ * no class at all, for Spyro 1, where none is known. */
+#if OPENPETE_GAME_SPYRO2
+#define QUARTER_ADD_CLASS 56
+#elif OPENPETE_GAME_SPYRO3
+#define QUARTER_ADD_CLASS 563
+#else
+#define QUARTER_ADD_CLASS (-2)
+#endif
+
 /* Particle rows key on the kind alone (sel 0): the kinds a row names
  * carry no game class, so kind << 8 is their whole ident. */
 #define PART(kind) OP_PART_IDENT((kind), 0)
@@ -140,6 +151,10 @@ static row_t g_rows[] = {
   /* 24 */ { OP_CHAN_TRACER, OP_TRACER_RIBBON, -1, {1.00f, 0.50f, 0.10f}, 0, -1 },
   /* 25 */ { OP_CHAN_TRACER, OP_TRACER_MESH, -1, {0.40f, 1.00f, 0.30f}, 0, -1 },
   /* 26 */ { OP_CHAN_TRACER, OP_TRACER_ZAP, -1, {0.80f, 0.30f, 1.00f}, 0, -1 },
+  /* The quarter-additive blend. No selector names a blend mode, so the row
+   * keys a class whose faces use it; the tint reads faint because a quarter
+   * of the material's colour is added to the picture behind the face. */
+  /* 27 */ { OP_CHAN_MOBY, -1, QUARTER_ADD_CLASS, {0.20f, 1.00f, 1.00f}, 0, -1 },
 };
 #define NROWS ((int)(sizeof g_rows / sizeof g_rows[0]))
 #define REFINE_MOBY_ROW    19
@@ -232,14 +247,21 @@ static const row_text_t k_text[] = {
   /* 26 */ { "Tracers (zap) - known gap",
              "Known gap on Spyro 1: Zoe's zap is a Spyro 2 and 3 routine, so this "
              "row paints nothing." },
+  /* 27 */ { "Quarter-add moby - known gap",
+             "Known gap on Spyro 1: no moby class whose faces add a quarter of their "
+             "colour is known on this game, so this row keys none and paints nothing." },
 };
 #elif OPENPETE_GAME_SPYRO2 || OPENPETE_GAME_SPYRO3
 #if OPENPETE_GAME_SPYRO2
 #define GAME_NAME "Spyro 2"
 #define GLOW_EXAMPLE " (Sparx's glow on Spyro 2)"
+#define QUARTER_ADD_HELP "A small glowing rock of Hurricos (class 56), whose glow adds a " \
+                         "quarter of its colour to the picture behind it."
 #else
 #define GAME_NAME "Spyro 3"
 #define GLOW_EXAMPLE ""
+#define QUARTER_ADD_HELP "The butterfly bottle (class 563), whose glass adds a quarter " \
+                         "of its colour to the picture behind it."
 #endif
 /* Spyro 2 and Spyro 3 run the same draw routines at different
  * addresses, and the engine's feeders for them are shared, so one table
@@ -312,9 +334,12 @@ static const row_text_t k_text[] = {
   /* 24 */ { "Tracers (ribbon)", "The point-ring tracer ribbons." },
   /* 25 */ { "Tracers (mesh)",   "The indexed tracer meshes." },
   /* 26 */ { "Tracers (zap)",    "Zoe's zap." },
+  /* 27 */ { "Quarter-add moby", QUARTER_ADD_HELP " The tint reads faint there because "
+                                 "the material inherits that blend." },
 };
 #undef GAME_NAME
 #undef GLOW_EXAMPLE
+#undef QUARTER_ADD_HELP
 #else
 #error "channel-gallery: no row text for this game"
 #endif

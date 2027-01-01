@@ -87,6 +87,14 @@ compiles a module of its own from the source for the ground it retains
 names the two ways terrain is drawn). The log warns of such a material when it
 loads.
 
+Ship a material for mobys with its source too. A prebuilt module leaves the
+textured see-through faces of a moby as the game draws them. It colours the
+untextured ones, such as the faces of a gem, but a gem that is sunk into the
+ground then ends where the ground begins. A module built with v0.5.0 or
+v0.5.1 also draws an untextured (B+F)/2 face, such as the glass of Spyro 2's
+orbs, and a model's see-through face under an HD texture pack, opaque; build it
+again to keep them see-through.
+
 A module is held to the contract file it was built against and to every
 file that one includes: `openpete_shader_api.glsl`,
 `openpete_psx_material.glsl` or `openpete_psx_decal.glsl`, each with its
@@ -162,6 +170,12 @@ decides whether it applies.
 A material inherits its draw group's blend mode, depth policy, and draw
 order and changes colour math only. It cannot move, reorder, hide, or
 re-composite geometry. On an additive draw the output is still added.
+It reaches the faces of every blend mode: opaque, (B+F)/2, B+F, B-F and
+B+F/4, where B is the picture behind the face and F the face's colour. On a
+B+F/4 face, such as the glass of Spyro 3's butterfly bottles, a quarter of
+the output is added, so white brightens the picture by at most a quarter.
+Versions up to v0.5.1 draw a model's B+F/4 faces, and its untextured B-F
+faces, without the material.
 
 ### Declare a material in the manifest
 
@@ -352,9 +366,15 @@ vec4 op_material(vec4 base)          // base = the engine's own result
 `base` is the face as the engine would draw it: [CLUT](glossary.md#clut) decode, perspective
 divide, PSX modulation, and any installed HD texture replacement applied.
 For untextured draws it is the interpolated vertex colour. `base.a` is 0
-at a transparent texel. Return it unchanged unless the material means to
-change transparency: after the call the engine draws nothing where the
-returned alpha is 0, and any other alpha paints over the hole.
+at a transparent texel, about 0.5 where a (B+F)/2 face lets the picture behind
+it through, textured or not, and 1 on an untextured face of any other blend
+mode. Return it unchanged unless the material means to change transparency:
+after the call the engine draws nothing where the returned alpha is 0, and any
+other alpha paints over the hole. Only a (B+F)/2 face reads the alpha beyond
+that: 1 makes it opaque, and half of `base.a` lets three quarters of the picture
+behind it through. On a see-through face that shows an image of an HD texture
+pack, `base.a` is the image's own alpha. Up to v0.5.1 it was 1 on that face
+of a model, and on an untextured (B+F)/2 face.
 
 The engine owns `main()`. The stock fragment stage also runs the
 per-pixel surface verdicts that decide which surface exists at a pixel; a
@@ -453,8 +473,8 @@ nothing. A material that returns an alpha of its own there is as solid as
 with the filter off. Do not scale a colour by coverage yourself.
 
 A face that shows an image of an HD texture pack runs the material once.
-Each channel can have a filter of its own; in this release every channel has
-the player's setting, `--texture-filter`. A material shipped as a prebuilt
+The player picks the filter, `--texture-filter`; one from a mod can differ from
+channel to channel ([Which surfaces](texture-filters.md#which-surfaces)). A material shipped as a prebuilt
 `.spv` alone is not filtered; the log names it.
 
 The filtered form of your shader is compiled when it is first needed. A

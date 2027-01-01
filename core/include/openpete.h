@@ -411,13 +411,14 @@ typedef struct openpete_options {
      * swim). Boot-latched; display-only (see openpete_texture_mapping_t). */
     openpete_texture_mapping_t texture_mapping;
 
-    /* Texel filter (`--texture-filter nearest|bilinear|mod:ID`). The boot value;
+    /* Texel filter (`--texture-filter nearest|bilinear|sharp-bilinear|jinc2|xbr|mod:ID`). The boot value;
      * display-only (see openpete_texture_filter_t). The harness variable
      * OPENPETE_TEXFILTER ranks between a launch-tier value of this flag and
      * a file or saved one (openpete_native_render_init). */
     openpete_texture_filter_t texture_filter;
-    /* A mod's texture filters as the choice ("mod:<id>"), NULL for a built-in;
-     * texture_filter is NEAREST beside it (openpete_texture_filter.h). */
+    /* The choice where it goes through a table ("mod:<id>", "xbr"), NULL for
+     * nearest and bilinear; texture_filter is NEAREST beside it
+     * (openpete_texture_filter_by_table). */
     const char* texture_filter_mod;
 
     /* The shadows' shape (`--shadow-quality classic|high`). The boot value;

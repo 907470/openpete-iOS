@@ -1,8 +1,9 @@
 /* openpete_texture_filter.h - the texture filter the player chose, and what
  * a mod's choice draws each kind of surface with.
  *
- * The choice is one text: "nearest", "bilinear", or "mod:" and a mod's id. A
- * mod's choice is resolved on the sim thread at the end of a tick boundary,
+ * The choice is one text: a built-in's word (openpete_texture_filter_builtins),
+ * or "mod:" and a mod's id. Every choice but "nearest" and "bilinear", which the
+ * renderer's own stages hold, goes through a table. A mod's choice is resolved on the sim thread at the end of a tick boundary,
  * in the drain of a paused game and at launch, from the mods as they are
  * then, into one openpete_texture_filter_table_t. The renderer copies it and
  * learns no manifest, no mod and no name from anywhere else. */
@@ -30,7 +31,8 @@ enum { OPENPETE_FILTER_2X2, OPENPETE_FILTER_4X4, OPENPETE_FILTER_5X5 };
 /* What a filter looks at. */
 enum { OPENPETE_FILTER_NOTHING, OPENPETE_FILTER_TEXELS };
 
-/* One filter of a mod, checked and ready for a module. It is never changed
+/* One filter of a mod or of the engine (core/mods/mod_filter_builtin.h), checked
+ * and ready for a module. It is never changed
  * and never freed, so a pointer to it stays good for the session, over a
  * reload of its mod too. Two filters of equal content are one object. */
 typedef struct openpete_filter {
@@ -39,12 +41,15 @@ typedef struct openpete_filter {
     const char* spent;     /* GLSL, NULL for most filters: after a call of op_filter, whether it was cut
                             * short in a loop. What it left in w then means nothing, and the pixel is
                             * drawn as for weights without a sum                                         */
+    const char* builtin;   /* NULL for a mod's. Else the engine's own word for it: its stages with
+                            * the filter in them are embedded shaders, flt-<word>-<stage>               */
     int         footprint; /* OPENPETE_FILTER_2X2, _4X4, _5X5                                            */
     int         picks;     /* OP_PICKS                                                                   */
     int         sees;      /* OPENPETE_FILTER_NOTHING, _TEXELS                                           */
     int         light;     /* the colours are mixed as light                                             */
     int         turned;    /* the texels come turned towards the pixel's corner                          */
     float       hold;      /* 0 to 1                                                                     */
+    int         params;    /* the numbers it reads from its mod's settings (RHI_FILTER_NUMBERS at the most) */
     char        key[65];   /* SHA-256 of all of the above, in hex                                        */
 } openpete_filter_t;
 
@@ -58,12 +63,15 @@ static inline int openpete_filter_texels(int footprint) {
 
 /** @brief Return the number that stands for a filter wherever its modules and pipelines are kept: the first 16 digits of its key, never 0, which is the engine's own.
  *
+ * The lowest bit says that the filter reads numbers (RHI_OWN_NUMBERS).
  * @param f The filter, or NULL for the engine's.
  * @return The number. */
 static inline uint64_t openpete_filter_own(const openpete_filter_t* f) {
     uint64_t own = 0;
     for (int i = 0; f && i < 16; i++) own = own << 4 | (uint64_t)(f->key[i] <= '9' ? f->key[i] - '0' : f->key[i] - 'a' + 10);
-    return f && !own ? 1u : own;
+    own &= ~(uint64_t)1;
+    if (f && !own) own = 2u;
+    return f && f->params ? own | 1u : own;
 }
 
 /* Places by OP_CHAN_*, one more than the largest. */
@@ -73,15 +81,17 @@ static inline uint64_t openpete_filter_own(const openpete_filter_t* f) {
 /* Room for a mod's directory. */
 #define OPENPETE_TEXTURE_FILTER_DIR_MAX 1024
 
-/* What every channel is drawn with while a mod is the choice. Copied whole. */
+/* What every channel is drawn with while the choice goes through a table. Copied whole. */
 typedef struct openpete_texture_filter_table {
     uint32_t serial;       /* another one for every table that differs; 0 before the first           */
-    int      by_mod;       /* 0: a built-in is the choice (openpete_native_get_texture_filter), and
-                            * nothing below is set. 1: a mod is, and it decides every channel, also
-                            * where it cannot be drawn and every channel is nearest                  */
-    const void* mod;       /* the loader's object of the mod that is drawn, else NULL                */
+    int      by_mod;       /* 0: nearest or bilinear is the choice (openpete_native_get_texture_filter),
+                            * and nothing below is set. 1: a mod or another built-in is, and the table
+                            * decides every channel, also where it cannot be drawn and every channel
+                            * is nearest                                                             */
+    const void* mod;       /* the loader's object of the mod that is drawn, else NULL, as for a built-in */
     uint32_t load;         /* counts that object's loads: a reload makes another one                 */
-    char     id[64];       /* the mod's id, for a line in the log and for nothing else               */
+    char     id[64];       /* the mod's id or the built-in's (openpete_mod_filter_choice_id), for lines
+                            * in the log and for the mark's note of what the player let draw        */
     char     dir[OPENPETE_TEXTURE_FILTER_DIR_MAX];   /* its directory, where the stages of the engine that
                             * draw its filters have their cache; "" while no mod is drawn            */
     int      filters;      /* how many of filter[] are in use                                        */
@@ -91,6 +101,21 @@ typedef struct openpete_texture_filter_table {
     int      tried;        /* the player let what the mark holds of this mod draw: materials that
                             * were held from its filters are asked for again                         */
 } openpete_texture_filter_table_t;
+
+/* The most numbers one filter reads. */
+#define OPENPETE_TEXTURE_FILTER_NUMBERS 8
+
+/** @brief Return a count that rises with every change of a number that a filter reads (core/mods/mod_filter_numbers.h); any thread.
+ *
+ * @return The count. */
+uint32_t openpete_texture_filter_numbers_changes(void);
+
+/** @brief Copy the numbers in force of one filter; any thread.
+ *
+ * @param own The filter's id (openpete_filter_own).
+ * @param word Receives them as the shader reads them, 0 behind the last.
+ * @return 1, or 0 for a filter that has none. */
+int openpete_texture_filter_numbers(uint64_t own, uint32_t word[OPENPETE_TEXTURE_FILTER_NUMBERS]);
 
 /** @brief Copy the table in force; any thread.
  *
@@ -184,21 +209,49 @@ static inline const char* openpete_texture_filter_mod_of(const char* choice) {
     return strncmp(choice, OPENPETE_TEXTURE_FILTER_MOD, p) == 0 ? choice + p : NULL;
 }
 
+/* One value that the TEX FILTER row offers. */
+typedef struct {
+    char choice[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];   /* the value, as openpete_texture_filter_choose takes it */
+    char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];    /* what the menus show for it                            */
+} openpete_texture_filter_offer_t;
+
+/* The choices every game has without a mod, in the order the menus show. */
+#define OPENPETE_TEXTURE_FILTER_BUILTINS 5
+
+/** @brief Return the built-in choices, OPENPETE_TEXTURE_FILTER_BUILTINS of them.
+ *
+ * @return The first. */
+static inline const openpete_texture_filter_offer_t* openpete_texture_filter_builtins(void) {
+    static const openpete_texture_filter_offer_t k_builtin[OPENPETE_TEXTURE_FILTER_BUILTINS] = {
+        { "nearest", "NEAREST" }, { "bilinear", "BILINEAR" }, { "sharp-bilinear", "SHARP BILINEAR" }, { "jinc2", "JINC2" }, { "xbr", "xBR" }
+    };
+    return k_builtin;
+}
+
+/** @brief Return whether a choice goes through a table: every one but the two that the renderer's own stages hold.
+ *
+ * @param choice A valid choice.
+ * @return 1 or 0. */
+static inline int openpete_texture_filter_by_table(const char* choice) {
+    return strcmp(choice, "nearest") != 0 && strcmp(choice, "bilinear") != 0;
+}
+
 /** @brief Report whether a text can be the choice: a built-in's name, or "mod:" and an id that a mod can have, installed or not.
  *
  * @param choice The text; NULL is none.
  * @return 1 or 0. */
 static inline int openpete_texture_filter_valid(const char* choice) {
     if (!choice) return 0;
-    if (strcmp(choice, "nearest") == 0 || strcmp(choice, "bilinear") == 0) return 1;
+    for (int i = 0; i < OPENPETE_TEXTURE_FILTER_BUILTINS; i++)
+        if (strcmp(choice, openpete_texture_filter_builtins()[i].choice) == 0) return 1;
     const char* id = openpete_texture_filter_mod_of(choice);
     return id && strlen(choice) < OPENPETE_TEXTURE_FILTER_CHOICE_MAX && openpete_mod_id_valid(id);
 }
 
 /** @brief Choose the texture filter; any thread.
  *
- * A built-in is handed to the renderer at once, as a mod is at the next
- * tick boundary. A mod's id is kept whether or not the mod is there.
+ * Nearest and bilinear are handed to the renderer at once, every other choice
+ * at the next tick boundary. A mod's id is kept whether or not the mod is there.
  * @param choice The text.
  * @return 0, or -1 for a text that is no choice, with nothing changed. */
 int openpete_texture_filter_choose(const char* choice);
@@ -220,12 +273,6 @@ unsigned openpete_texture_filter_touched(void);
  *
  * @return The count, never 0. */
 unsigned openpete_texture_filter_choices(void);
-
-/* One value that the TEX FILTER row offers. */
-typedef struct {
-    char choice[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];   /* the value, as openpete_texture_filter_choose takes it */
-    char label[OPENPETE_TEXTURE_FILTER_CHOICE_MAX];    /* what the menus show for it                            */
-} openpete_texture_filter_offer_t;
 
 /* What the sync found out about the choice and the mods, for the menus. */
 typedef struct {

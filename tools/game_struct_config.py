@@ -116,6 +116,9 @@ GAMES = {
         # SpuVoiceAttr pointer.
         "psyq_stubs": ["libspu.h"],
         "psyq_opaque": {"libspu.h": ["SpuVoiceAttr"]},
+        # Types the SDK header leaves out: a mod that defines the name for
+        # itself would not compile beside them.
+        "unpublished": {"Rect": "a name many mods have for a type of their own"},
         "empty_stubs": [],
         "unk_offset_re": r"(?:.*\.)?unk_?([0-9A-Fa-f]+)",
         "unk_offset_bases": {},

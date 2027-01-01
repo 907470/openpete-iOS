@@ -41,11 +41,26 @@ echo x >> "$FAKE/exe-tries"
 [[ ! -e "$FAKE/starts" ]] || (( $(wc -l < "$FAKE/exe-tries") <= $(cat "$FAKE/starts") )) || echo 1 > "$FAKE/exe-refusals"
 refuse exe-refusals
 rm -f "$FAKE/min" "$FAKE/restore"
-clip=""
-while (( $# )); do [[ $1 == --record ]] && clip=${2//\\//}; shift; done
+clip="" full=""
+while (( $# )); do [[ $1 == --record ]] && clip=${2//\\//}; [[ $1 == --fullscreen ]] && full=1; shift; done
+until_file() { for _ in $(seq 200); do [[ -e $1 ]] && return; sleep 0.05; done; }
+state() { echo "[info ] native: window state ($1): minimized=$2 fullscreen=$3 pixels=$4 window=$4 driver=windows"; }
+if [[ -n $full ]]; then
+    echo "launcher device 1 created on window 2 (640x448)"
+    size=2560x1440
+    if (( $(wc -l < "$FAKE/exe-tries") > 1 )); then
+        size=$(cat "$FAKE/restored-size")
+        until_file "$FAKE/min"; echo "surface extent 0x0"
+        state bring-up "$(cat "$FAKE/bringup-minimized" 2>/dev/null || echo 1)" 0 640x448
+        echo "loop: frame=1 prims_last=1"
+        until_file "$FAKE/restore"; echo "[rhi/vk] swapchain: 3 images"
+        sleep 0.3
+    fi
+    state exit 0 1 "$size"
+    exit 0
+fi
 echo "level playable - presents resume"
 [[ -z $clip ]] || echo "record: armed"
-until_file() { for _ in $(seq 200); do [[ -e $1 ]] && return; sleep 0.05; done; }
 until_file "$FAKE/min"; echo "surface extent 0x0"
 until_file "$FAKE/restore"; echo "[rhi/vk] swapchain: 3 images"
 sleep 0.3
@@ -128,8 +143,8 @@ class LaunchTest(Scratch):
 class RecordMinimizeTest(Scratch):
     """check_record_minimize.sh end to end over stand-ins."""
 
-    def check(self, **counts):
-        """(rc, last line, output, exe launches) of the check, the FAKE state files preset from counts."""
+    def check(self, *args, **counts):
+        """(rc, last line, output, exe launches) of the check run with args, the FAKE state files preset from counts."""
         t = f"{self.d}/tree"
         fake = f"{self.d}/fake"
         os.makedirs(fake)
@@ -149,7 +164,7 @@ class RecordMinimizeTest(Scratch):
         env.update(FAKE=fake, PATH=f"{self.d}/bin:{os.environ['PATH']}", WIN_LAUNCH_TRIES="3", WIN_LAUNCH_WAIT_S="0",
                    OPENPETE_BENCH_DIR=f"{self.d}/bench", OPENPETE_SANDBOX_PARENT=f"{self.d}/sandbox",
                    OPENPETE_SANDBOX_CACHE=f"{self.d}/cache")
-        p = subprocess.run(["bash", f"{t}/tests/harness/check_record_minimize.sh"], env=env, stdout=subprocess.PIPE,
+        p = subprocess.run(["bash", f"{t}/tests/harness/check_record_minimize.sh", *args], env=env, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, timeout=120)
         tries = 0
         if os.path.exists(f"{fake}/exe-tries"):
@@ -161,6 +176,19 @@ class RecordMinimizeTest(Scratch):
         rc, last, out, tries = self.check()
         self.assertEqual((rc, tries), (0, 2), out)
         self.assertTrue(last.startswith("check_record_minimize: PASS"), out)
+
+    def test_fullscreen(self):
+        rc, last, out, tries = self.check("--fullscreen", restored_size="2560x1440")
+        self.assertEqual((rc, tries), (0, 3), out)
+        self.assertTrue(last.startswith("check_record_minimize: PASS"), out)
+
+    def test_fullscreen_lost_size(self):
+        rc, last, out, _ = self.check("--fullscreen", restored_size="656x471")
+        self.assertEqual((rc, last), (1, "check_record_minimize: FAIL"), out)
+
+    def test_fullscreen_minimized_too_late(self):
+        rc, last, out, _ = self.check("--fullscreen", restored_size="2560x1440", bringup_minimized=0)
+        self.assertEqual((rc, last), (2, "check_record_minimize: VACUOUS"), out)
 
     def test_exe_refused_once(self):
         rc, last, out, tries = self.check(exe_refusals=1)

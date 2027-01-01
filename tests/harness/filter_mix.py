@@ -14,6 +14,7 @@ NAMES = {"nearest": NEAR, "bilinear": BOUND, "3sf": FREE, "4ib": INT_ART}
 
 work = sys.argv[1]
 MIX = {t: dict(e.split(":") for e in text.split(",")) for t, text in zip(("mixa", "mixb", "mixc", "whole"), sys.argv[2:6])}
+WALKED = {"walked": True, "cached": False}[sys.argv[6]]      # how the legs were asked to draw the ground
 MIX["shared"] = MIX["mixa"]
 MIX["free"] = {c: "3sf" for c in CHANNELS}
 MIX["ground4"] = {"terrain": "4ib"}
@@ -131,6 +132,12 @@ def judge_pixels(v, tag):
         f"{same} as nearest, {wrong} wrong{f' (by up to {worst})' if wrong else ''}")
 
 
+def judge_ground(v):
+    """The ground was drawn as the legs were asked to: baked, or walked and never baked."""
+    n = v.bakes("near")
+    say(n == 0 if WALKED else n > 0, f"{v.name}: {'walked' if WALKED else 'retained'} ground was asked for, {'no count of' if n < 0 else n} bakes")
+
+
 def judge_counts(v, tags):
     """Each channel's triangles went through the table's filter."""
     total = None
@@ -138,8 +145,11 @@ def judge_counts(v, tags):
         rows = v.counts(tag)
         why = []
         seen = Counter()
+        kept = sum(runs for (c, _), (runs, tris, *_) in rows.items() if c == "terrain" and not tris)
+        if "terrain" in filtered(tag) and bool(kept) == WALKED: why.append(f"{kept} runs of retained ground")
         for (c, f), (runs, tris, _, bare) in rows.items():
             seen[c] += tris
+            if c == "terrain": seen["terrain runs"] += runs      # nearest counts walked and retained ground together
             if c not in CHANNELS:
                 why.append(f"{tris} triangles {c}")
                 continue
@@ -169,7 +179,7 @@ def judge_pipes(v):
     for tag in ("mixb", "moby"):
         say(v.pipes(tag, True) == v.pipes("near", True) and v.bakes(tag) == v.bakes("near"),
             f"{v.name}: {tag}: sharp ground has nearest's {sum(v.pipes('near', True).values())} pipelines and {v.bakes('near')} bakes")
-    if v.bakes("near") < 1: return      # the walked ground reads no table
+    if WALKED: return      # the walked ground reads no table
     base = v.tables("near")
     for tag in ("mixa", "terrain", "mixb", "moby"):
         n, ground = v.tables(tag), "terrain" in filtered(tag)
@@ -180,6 +190,7 @@ views = [line for line in sys.stdin.read().split("\n") if line.strip()]
 say(bool(views), f"{len(views)} view(s) to judge")
 for line in views:
     view = View(*line.split("|"))
+    judge_ground(view)
     judge_channels(view)
     if view.full:
         for mix in ("mixa", "mixb"): judge_pixels(view, mix)

@@ -144,8 +144,8 @@ typedef struct {
     uint32_t*   spv_portal;
     size_t      spv_portal_words;
     /* The same source compiled with OP_PROFILE_ACTOR, the walked scene half
-     * the opaque ACTOR group draws (the tie-pull depth export). NULL like
-     * spv_ter. */
+     * whose main() writes the depth of the opaque ACTOR group and of the blended
+     * faces the sunk-pickup snap reaches. NULL like spv_ter. */
     uint32_t*   spv_actor;
     size_t      spv_actor_words;
     /* OPENPETE_MATERIAL_CONTRACT_* of the stock profile, read from its
@@ -611,7 +611,8 @@ static size_t compile_cached(const cache_slot_t* s, const openpete_mod_glsl_inpu
  * The retained terrain pipelines take flat per-face varyings instead of a
  * per-draw push block (OP_PROFILE_TERRAIN); terrain that yields to a portal
  * preview draws through the portal profile (OP_PROFILE_PORTAL); the opaque
- * ACTOR group draws through the actor profile (OP_PROFILE_ACTOR). The source
+ * ACTOR group, and a blended moby face while the sunk-pickup snap holds an
+ * entry, draw through the actor profile (OP_PROFILE_ACTOR). The source
  * is the same source: only the profile define differs. Anything that is not
  * a material fragment (postfx, decal, mesh vertex stages) has one profile
  * and gets neither. A failed profile is logged and left NULL; its draws stay
@@ -1638,7 +1639,7 @@ const uint32_t* openpete_mods_shader_spv_portal(int handle, size_t* words) {
     return sh->spv_portal;
 }
 
-/** @brief Return the actor profile of a material fragment (OP_PROFILE_ACTOR), the walked scene half the opaque ACTOR group draws.
+/** @brief Return the actor profile of a material fragment (OP_PROFILE_ACTOR), the walked scene half with a depth export, for moby faces.
  *
  * @param handle Shader handle.
  * @param words Receives the word count.
@@ -2419,12 +2420,12 @@ typedef struct {
 enum { CHAIN_TEXT = 0, CHAIN_CLAIMED, CHAIN_READY, CHAIN_FAILED };
 
 static chain_module_t* s_chain_mods[CHAIN_MODULES];
-static int      s_chain_mod_n;
+static atomic_int s_chain_mod_n;         /* written by a sync alone; read by a compile without the registry lock */
 static int      s_chain_installed = -1;   /* published module, or -1 */
 static unsigned s_chain_seen_gen;         /* material table generation last synced */
 static int      s_chain_seen;
 static unsigned s_chain_set_gen;
-static SDL_ThreadID s_chain_sync_tid;     /* the thread of the last sync, for the compile's log line */
+static _Atomic(SDL_ThreadID) s_chain_sync_tid;  /* the thread of the last sync, for the compile's log line */
 static int      s_chain_want = -1;        /* the module the newest sync asked for, or -1 */
 static unsigned s_chain_reused;           /* syncs served by a module already built */
 static atomic_uint s_chain_glslang;       /* combined-module glslang compiles */
@@ -3494,7 +3495,8 @@ static void chain_sync_locked(void) {
     cm->vvar_shader[0] = -1;
     cm->vvar_n = 1;
     cm->generation = slot_generation_next();
-    s_chain_mods[s_chain_mod_n++] = cm;
+    s_chain_mods[cm->set.module] = cm;
+    s_chain_mod_n++;
     s_chain_want = cm->set.module;
     mod_mat_chain_pending_set(1);
     OPL_INFO_F("mods", "material composition: combined module %d built: %d scene member shader(s), %d case(s), "

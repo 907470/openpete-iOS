@@ -402,6 +402,16 @@ static void texture_filter_values(void) {
               (taken ? o.texture_filter_mod && !strcmp(o.texture_filter_mod, want) : !o.texture_filter_mod),
               "%s from the config file: %s", toml, o.texture_filter_mod ? o.texture_filter_mod : "none");
     }
+    static const char* const own[] = { "sharp-bilinear", "jinc2", "xbr" };
+    for (size_t i = 0; i < sizeof own / sizeof own[0]; i++) {
+        const char* const args[] = { "--no-config", "--texture-filter", own[i] };
+        char toml[60];
+        snprintf(toml, sizeof toml, "texture_filter = '%s'\n", own[i]);
+        CHECK(parse(&o, 3, args) == OPENPETE_EXIT_OK && o.texture_filter_mod && !strcmp(o.texture_filter_mod, own[i]) &&
+              o.texture_filter == OPENPETE_TEXTURE_FILTER_NEAREST, "%s typed: %s", own[i], o.texture_filter_mod ? o.texture_filter_mod : "none");
+        CHECK(parse_cfg(&o, toml, 0, NULL) == OPENPETE_EXIT_OK && o.texture_filter_mod && !strcmp(o.texture_filter_mod, own[i]),
+              "%s from the config file: %s", own[i], o.texture_filter_mod ? o.texture_filter_mod : "none");
+    }
     CHECK(parse_cfg(&o, "texture_filter = \"soft\"\n", 0, NULL) == OPENPETE_EXIT_OK && !o.texture_filter_mod &&
           o.texture_filter == OPENPETE_TEXTURE_FILTER_NEAREST, "an unknown word from the config file gives the default");
 }

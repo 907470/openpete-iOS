@@ -55,17 +55,24 @@ resolution pixelation is off unless you set it.
 ## Texture filter
 
 The original draws each texture as sharp square dots, which show up close.
-`bilinear` blends the four nearest dots at every pixel, so textures look
-smooth instead.
+A filter draws something else between them:
+
+| Value | What you see | Needs |
+| --- | --- | --- |
+| `nearest` | The square dots, as on the PSX. | nothing |
+| `bilinear` | Smooth, a little blurred: the four nearest dots are blended at every pixel. | little |
+| `sharp-bilinear` | Square dots with clean edges, which keep an even width and do not crawl when the camera moves. Far away the same as `bilinear`. | little |
+| `jinc2` | Smooth and crisper than `bilinear`, out of sixteen dots. | more; a strong graphics card at high resolutions |
+| `xbr` | Slanted edges and curves in a texture drawn as lines, and flat areas left as they are. | more; a strong graphics card at high resolutions |
 
 | | |
 | --- | --- |
-| Settings menu | **TEX FILTER**: **NEAREST**, **BILINEAR**, and mods |
+| Settings menu | **TEX FILTER**: **NEAREST**, **BILINEAR**, **SHARP BILINEAR**, **JINC2**, **XBR**, and mods |
 | Dev overlay | **Texture filter** |
-| Flag | `--texture-filter nearest\|bilinear\|mod:ID` <!-- id: knob:texture_filter home --> |
+| Flag | `--texture-filter nearest\|bilinear\|sharp-bilinear\|jinc2\|xbr\|mod:ID` <!-- id: knob:texture_filter home --> |
 | Default | `nearest` (sharp) <!-- id: knob:texture_filter --> |
 
-It covers the level, Spyro and the other characters, reflections on metal,
+Every filter covers the level, Spyro and the other characters, reflections on metal,
 flames, sparkles and other effects, and the `classic` [shadows](#shadows) of
 the other characters. What a [mod](../customizing/mods.md) paints on them is
 filtered with them. Menus, text and flat pictures stay sharp.
@@ -73,10 +80,12 @@ filtered with them. Menus, text and flat pictures stay sharp.
 A mod can bring texture filters of its own. While it is on it is one more
 choice, listed by its label, or as `mod:` and its id for the flag and the
 config file. It alone then decides which surfaces are filtered and how; one
-choice is active at a time. The choice is kept in your settings when the mod
+choice is active at a time. The choice is kept in your settings when the filter
 cannot be used, the picture is drawn as with `nearest`, and the menu says why, as
 does the mod's row in the [Mods tab](../playing/dev-overlay.md#files-a-mod-makes)
-while the mod is on:
+while the mod is on. **COMPILING**, **SHADER ERROR**, **NOT ENOUGH MEMORY** and the
+two that begin with **STOPPED THE GAME** can also show for `sharp-bilinear`,
+`jinc2` and `xbr`:
 
 | The menu shows | |
 | --- | --- |
@@ -84,15 +93,15 @@ while the mod is on:
 | **SWITCHED OFF** | The mod is there and not on. A mod switched on while playing is off again at the next start, unless your list of enabled mods names it. |
 | **NOT LOADED** | The mod is on and could not be loaded, for one because a mod that it needs is missing. The log says why. |
 | **NOT FOR THIS GAME** | The mod is for another Spyro game. |
-| **COMPILING** | The mod's filters are being compiled for the graphics card. The picture stays as it was meanwhile, and the game goes on. The first time this can take up to about a minute on a small machine; later the filter changes at once and the word does not appear. After the start of the game everything is drawn as with `nearest` until then. What another mod paints on a character or on the ground follows a little later than the rest. |
-| **SHADER ERROR** | One of the mod's filters has a mistake, or the graphics driver does not accept it. The log says which, and names the file and the line of a mistake. |
+| **COMPILING** | The filters are being compiled for the graphics card. The picture stays as it was meanwhile, and the game goes on. The first time this can take up to about a minute on a small machine; later the filter changes at once and the word does not appear. After the start of the game everything is drawn as with `nearest` until then. What another mod paints on a character or on the ground follows a little later than the rest. |
+| **SHADER ERROR** | A filter of the mod has a mistake, or the graphics driver does not accept it. The log says which, and names the file and the line of a mistake. |
 | **NOT ENOUGH MEMORY** | The graphics memory or the computer's memory ran out while the filters were prepared. Choose the filter again to try once more. |
 | **NO FILTER** | The mod is on and brings no texture filter, or its description of them has a mistake, which the log names. |
-| **STOPPED THE GAME** | The game or the computer stopped right after one of the mod's filters was drawn for the first time, so it is not drawn. Press {{ key("key:host.menu_select") }} <!-- id: key:host.menu_select --> or Cross on the row, or **Try it** in the dev overlay, to draw it in this session; if that goes well, it is drawn at the next start too. Other values and other mods can be chosen as always. |
+| **STOPPED THE GAME** | The game or the computer stopped right after the filter, or one of the mod's, was drawn for the first time, so it is not drawn. Press {{ key("key:host.menu_select") }} <!-- id: key:host.menu_select --> or Cross on the row, or **Try it** in the dev overlay, to draw it in this session; if that goes well, it is drawn at the next start too. Other values and other mods can be chosen as always. |
 | **STOPPED THE GAME WITH** and a name | The same, but it happened with one surface that the named mod paints. That surface alone is drawn as with `nearest`, everything else with the filter. The same key, button or **Try it** draws it with the filter again. |
 | **SET BY** and a name | A mod changed the setting. It returns to **YOUR OWN** choice when that mod goes off, and what you choose here wins. |
 
-What `bilinear` does not change:
+What no filter changes:
 
 - The outlines of characters, and shapes cut out of a texture such as the rim
   of a wing, keep their steps. [Supersampling](#supersampling) smooths
@@ -113,7 +122,7 @@ What `bilinear` does not change:
 - A mod's material that brings its own vertex shader, or that comes without the
   source of its shader, stays sharp; the log names it.
 
-It costs most on integrated graphics. On a handheld with Intel graphics each
+Filters cost most on integrated graphics. With `bilinear`, on a handheld with Intel graphics, each
 picture took the GPU 17% to 33% longer at 1080p in seven test views, the most
 where the ground fills the picture. At 2880 by 1800, with the extended level of
 detail, that handheld drew 65 to 100 pictures a second in place of 82 to 120 in
@@ -123,6 +132,12 @@ camera is close to him. If a small machine gets too slow, set such a cap
 ([Frame rate](smoothness.md#frame-rate)) or lower the
 [resolution](#resolution). On an RTX 4090 at 2560 by 1440 each picture took 4%
 to 13% longer in three test views.
+
+`sharp-bilinear` took that handheld 9% to 10% longer than `bilinear` in two
+test views at 1080p. With `jinc2` or `xbr` a picture took its GPU about 12 ms at
+most in five test views at 1080p; 60 pictures a second leave 16.7 ms. With a mod
+on that changes the ground, `jinc2` can fall below 60 pictures a second on
+integrated graphics: there it took 24 ms, and `xbr` 14 ms.
 
 A change applies while the game runs: the old picture keeps drawing until the
 new pipelines are ready. The first change can take about half a minute on a

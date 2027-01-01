@@ -109,11 +109,11 @@ the order). `~` and 16 more digits stand behind the order when a mutative mod
 runs with files its [`[prepare]`](#prepare) step made; a state saved with other
 files, or while a level data file of the mod's folder stood in place of a made
 one, is refused with `MODSET MISMATCH (generated files differ)`. A savestate written before the order was recorded carries a
-tag without the `v2:` prefix and loads under the same mods in any order. A
-savestate that does not name a mod which is mutative for its level data files
-alone still loads with the mod on, since v0.5.1 and older versions did not
-record such a mod; a log line names it. One made with the mod is refused
-without it. Asset replacements other than level data, shaders, `draw_text`,
+tag without the `v2:` prefix and loads under the same mods in any order. v0.5.1
+and older versions did not record a mod which is mutative for its level data
+files alone: a savestate of theirs loads with such a mod on, and a log line
+names it. Any other savestate is refused when it was made without the mod, and
+one made with the mod is refused without it. Asset replacements other than level data, shaders, `draw_text`,
 `ui_status`, and `notify` never write guest RAM. The obsolete key
 `sim_neutral` has the opposite sense; it is still read when `sim_mutative`
 is absent, and the load logs a warning naming the `sim_mutative` line to
@@ -154,7 +154,9 @@ grouped and tooltipped. Apply writes the edit into `config.toml` with
 comments preserved and reloads the mod at the next tick boundary, so the
 entry point re-reads the values through `api->config_*`. An edit to a key that
 [`[prepare]`](#prepare) lists waits until the files for it are made
-([Settings that take part](prepare.md#settings-that-take-part)). A mod shipped as
+([Settings that take part](prepare.md#settings-that-take-part)). A row that a
+texture filter reads acts while it is dragged and is saved when it is let go,
+without Apply and without a reload ([A slider](texture-filters.md#a-slider)). A mod shipped as
 a prebuilt object without `src/` is reloaded the same way.
 
 ``` toml
@@ -232,13 +234,13 @@ and a call of the step for anything else is refused and fails it.
 **`files`.** The list replaces the default: with `files = ["data/*.png"]` an
 edit to a source no longer makes the files again. The log warns when a compiled
 source matches no pattern. `*` and `?` stand for part of one name, `**` for any
-number of folders. `files = ["**"]` takes in `config.toml` and `mod.toml`, so
-that a change of any setting makes the files again.
+number of folders. `files = ["**"]` takes in `mod.toml`.
 
-No pattern matches a name that starts with a dot or ends in `~`, which editors
-use for files of their own (a name that ends in `.c` is matched all the same),
-or a file more than 16 folders deep. `file_read` refuses such a path, and a
-pattern that spells one fails the step.
+No pattern matches the mod's `config.toml`: name the settings that the step
+reads in `config`. Nor does one match a name that starts with a dot or ends in
+`~`, which editors use for files of their own (a name that ends in `.c` is
+matched all the same), or a file more than 16 folders deep. `file_read` refuses
+such a path, and a pattern that spells one fails the step.
 
 **`discs`.** Each name is the running game or stands in `requires_games` or
 `optional_games`. The list replaces the default, so a step that also reads the

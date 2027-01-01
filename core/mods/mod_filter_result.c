@@ -33,18 +33,22 @@ static void hash(const char* s, size_t len, char out[HEX + 1]) {
 
 /** @brief Name a block's result: two blocks of one file with other keys have one each. */
 static void path_of(const char* mod_dir, const openpete_mod_filter_t* row, char out[PATH_CAP]) {
-    char suffix[64];
-    snprintf(suffix, sizeof suffix, ".%d-%d-%d" EXTENSION, row->footprint, row->picks, row->sees);
+    char suffix[96], params[OPENPETE_MOD_FILTER_PARAMS_TEXT], is[HEX + 1] = "";
+    openpete_mod_filter_params_text(row->owner, row->param, row->params, params);
+    if (row->params) hash(params, strlen(params), is);
+    snprintf(suffix, sizeof suffix, ".%d-%d-%d%s%.16s" EXTENSION, row->footprint, row->picks, row->sees, row->params ? "-" : "", is);
     openpete_mods_shader_cache_path(mod_dir, row->shader, suffix, out, PATH_CAP);
 }
 
 void openpete_mod_filter_result_key(const char* src, size_t len, const openpete_mod_filter_t* row, char out[65]) {
-    char keys[160];
+    char keys[160], params[OPENPETE_MOD_FILTER_PARAMS_TEXT];
     const int n = snprintf(keys, sizeof keys, "%s %d %d %d", openpete_mod_filter_checker(), row->footprint, row->picks, row->sees);
     openpete_sha256_ctx c;
     uint8_t digest[32];
     openpete_sha256_init(&c);
+    openpete_mod_filter_params_text(row->owner, row->param, row->params, params);
     openpete_sha256_update(&c, keys, (size_t)n + 1);
+    openpete_sha256_update(&c, params, strlen(params));
     openpete_sha256_update(&c, src, len);
     openpete_sha256_final(&c, digest);
     openpete_sha256_hex(digest, out);
@@ -61,7 +65,7 @@ static int result_parse(const char* s, size_t len, openpete_mod_filter_source_t*
     long text = 0;
     memset(&got, 0, sizeof got);
     openpete_mod_filter_notes_t* o = &got.notes;
-    if (sscanf(s, "%d %ld %d %d %d %d %d %d %d%n", &got.line, &text, &o->counted, &o->counted_line, &o->counted_turns, &o->past_line, &o->past_index, &o->past_size, &o->bare_line, &at) != 9 ||
+    if (sscanf(s, "%d %ld %d %d %d %d %d %d %d %d%n", &got.line, &text, &o->counted, &o->counted_line, &o->counted_turns, &o->past_line, &o->past_index, &o->past_size, &o->bare_line, &o->idle, &at) != 10 ||
         s[at] != '\n')
         return 0;
     const char* body = s + at + 1;
@@ -105,8 +109,8 @@ void openpete_mod_filter_result_write(const char* mod_dir, const openpete_mod_fi
     char path[PATH_CAP], is[HEX + 1];
     char* s = (char*)malloc(cap);
     if (!s) return;
-    const int n = snprintf(s + HEAD, cap - HEAD, "%d %ld %d %d %d %d %d %d %d\n%s%s", r->line, r->text ? (long)strlen(body) : -1L, o->counted, o->counted_line, o->counted_turns,
-                           o->past_line, o->past_index, o->past_size, o->bare_line, body, spent);
+    const int n = snprintf(s + HEAD, cap - HEAD, "%d %ld %d %d %d %d %d %d %d %d\n%s%s", r->line, r->text ? (long)strlen(body) : -1L, o->counted, o->counted_line, o->counted_turns,
+                           o->past_line, o->past_index, o->past_size, o->bare_line, o->idle, body, spent);
     hash(s + HEAD, (size_t)n, is);
     memcpy(s, key, HEX);
     memcpy(s + HEX + 1, is, HEX);

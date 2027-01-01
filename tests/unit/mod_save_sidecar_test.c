@@ -5,6 +5,8 @@
  *               the mount and at the save: a save leaves it byte-identical;
  *               once readable again, the next save merges the file's
  *               snapshots with the ones made meanwhile.
+ *   saved again five saves of one index while the file cannot be read, one
+ *               record saved twice: the next write keeps the four last saved.
  *   sequence    two processes mount one card's sidecar; A saves index 1,
  *               then B saves index 2: the file holds both, and index 0
  *               from before. Both save index 3 (A, then B): B's snapshot
@@ -843,6 +845,19 @@ static void case_unreadable(void) {
            "(index 0 \"%s\", 1 \"%s\", 2 \"%s\")\n", tags_at(0), tags_at(1), tags_at(2));
 }
 
+/** @brief Saves made while the file cannot be written are merged in the order of their last save: one saved again is newer than those between. */
+static void case_saved_again(void) {
+    reset_files();
+    mount();
+    save(0, 'z', 0);
+    chmod(s_side, 0200);
+    for (const char* c = "abcda"; *c; c++) save(0, (uint8_t)*c, 0);
+    chmod(s_side, 0600);
+    save(0, 'e', 0);
+    CHECK(!strcmp(tags_at(0), "eadc"), "saved again: index 0 \"%s\", want \"eadc\"", tags_at(0));
+    printf("saved again: index 0 \"%s\"\n", tags_at(0));
+}
+
 /** @brief Two processes on one card in sequence: A saves index 1, then B saves index 2; both then save index 3. */
 static void case_sequence(void) {
     reset_files();
@@ -967,6 +982,7 @@ int main(int argc, char** argv) {
     case_due();
     case_older_again();
     case_unreadable();
+    case_saved_again();
     case_sequence();
     case_concurrent();
     reset_files();

@@ -921,7 +921,10 @@
    "schema_type": "enum",
    "vocab": [
     "nearest",
-    "bilinear"
+    "bilinear",
+    "sharp-bilinear",
+    "jinc2",
+    "xbr"
    ],
    "aliases": [],
    "type": "string",
@@ -934,7 +937,10 @@
    "mod_surface": true,
    "tokens": [
     "nearest",
-    "bilinear"
+    "bilinear",
+    "sharp-bilinear",
+    "jinc2",
+    "xbr"
    ],
    "section": "Display",
    "block": "release",

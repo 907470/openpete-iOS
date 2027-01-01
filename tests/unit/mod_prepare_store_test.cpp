@@ -570,7 +570,15 @@ static void check_key() {
     put(dir + "/data/.own.c", "1");
     look(in, g);
     check(openpete_prep_key_file(g.key, "data/.own.c", sha) == 1, "a .c file counts whatever its name starts with");
-    for (const char* pattern : {"data/.table.wav", "data/*~", ".build/**"}) {
+    in.files = {"**"};
+    put(dir + "/data/config.toml", "a = 1\n");
+    const std::string unset = key_of(in);
+    put(dir + "/config.toml", "a = 1\n");
+    check(key_of(in) == unset, "a setting written to config.toml leaves the key of its files as it is");
+    look(in, g);
+    check(openpete_prep_key_file(g.key, "config.toml", sha) == -2, "no pattern covers config.toml");
+    check(openpete_prep_key_file(g.key, "data/config.toml", sha) == 1, "one below a folder is a file as any other");
+    for (const char* pattern : {"data/.table.wav", "data/*~", ".build/**", "config.toml"}) {
         in.files = {pattern};
         check(look(in, g) == OPENPETE_PREP_ERROR && std::strstr(g.why, "never an input"), std::string("a pattern that spells one is an error: ") + pattern);
     }

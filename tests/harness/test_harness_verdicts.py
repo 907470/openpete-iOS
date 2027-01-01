@@ -3,7 +3,8 @@
 
 oracle_mutants.py on made-up tests, test_level_memory.py with a stand-in for
 the gate, check_vk_validation.sh with a stand-in for openpete and for the
-validation layer, and the texture filters' checks on made-up runs and pictures. No game runs."""
+validation layer, the texture filters' checks on made-up runs and pictures, and
+check_state_roundtrip.sh and check_levelwarp_progress.sh on made-up logs. No game runs."""
 # mem-claim-guard: no-launch, rumble-guard: no-launch, xvfb-guard: no-launch (a stub stands in for openpete)
 import contextlib
 import io
@@ -189,7 +190,7 @@ if end == "gone" and which == "mod:filter-example": sys.exit(64)
 if which != "bilinear": print(f"texture filter table 1: {which} terrain=smooth\\ntexture-filter -> mod filter 0")
 print("bound-words: presents=1 models_filter=1")
 image = Image.new("RGB", (8, 4))
-rows = {"mod:filter-moved": (0, 1, 2), "mod:filter-both": {"terrain.frag.spv": (0,), "terrain_nofold.frag.spv": (1,)}.get(plant, ())}
+rows = {"mod:filter-moved": (0, 1, 2), "mod:filter-number": (3,), "mod:filter-literal": (3,), "mod:filter-both": {"terrain.frag.spv": (0,), "terrain_nofold.frag.spv": (1,)}.get(plant, ())}
 for y in rows.get(which, ()):
     for x in range(8): image.putpixel((x, y), (255, 255, 255))
 image.save(arg["--screenshot-output"].replace(".png", "-vk.png"))
@@ -249,8 +250,10 @@ class Filters(unittest.TestCase):
         said = subprocess.run(["bash", "-c", text], cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True, check=True).stdout
         self.assertIn("FAIL the legs of a first enable did not run", said)
 
-    def mix(self, change, views="v|1|full|", legs=("terrain", "mixa")):
-        """Judge a view of white pictures in which 30 pixels of some legs have another colour; return the lines."""
+    def mix(self, change, views="v|1|full|", legs=("terrain", "mixa"), ground="cached", log=""):
+        """Judge a view of white pictures in which 30 pixels of some legs have another colour; return the lines.
+
+        LOG is every leg's log, or a function that gives a leg's."""
         import numpy as np
         from PIL import Image
         channels = "terrain moby player flame particle shadow tracer".split()
@@ -259,8 +262,8 @@ class Filters(unittest.TestCase):
                 pixels = np.full((8, 8, 3), 255, np.uint8)
                 if tag in legs: pixels.reshape(-1, 3)[:30] = change
                 Image.fromarray(pixels).save(f"{d}/v.{tag}.1-vk.png")
-                Path(d, f"v.{tag}.log").touch()
-            run = subprocess.run([sys.executable, "tests/harness/filter_mix.py", d, "terrain:bilinear", "moby:bilinear", "moby:3sf", "moby:bilinear"],
+                Path(d, f"v.{tag}.log").write_text(log(tag) if callable(log) else log)
+            run = subprocess.run([sys.executable, "tests/harness/filter_mix.py", d, "terrain:bilinear", "moby:bilinear", "moby:3sf", "moby:bilinear", ground],
                                  cwd=ROOT, input=views, stdout=subprocess.PIPE, text=True, check=False)
         return run.returncode, run.stdout.splitlines()
 
@@ -271,6 +274,120 @@ class Filters(unittest.TestCase):
         self.assertEqual(verdict(self.mix((200, 200, 200), legs=("mixa",))[1]), "FAIL")
         code, lines = self.mix(0, views="\n")
         self.assertEqual((code, len(lines)), (1, 1), lines)
+
+    def test_ground_that_was_not_drawn(self):
+        """A log without the count of bakes, without a leg's runs of retained ground or of the other ground is a failure."""
+        bakes = {"cached": "tercache: bakes=7 grow=0\n", "walked": "tercache: bakes=0 grow=0\n"}
+        runs = {"cached": "runs=12 tris=0", "walked": "runs=12 tris=90"}
+        art = {"cached": 2, "walked": 7}      # how each ground names the bilinear filter
+
+        def said(ground, drawn, count=True, without=(), other=""):
+            """Return the verdicts on the ground, on mixa's counts and on terrain's; WITHOUT has no runs of the ground."""
+            def log(tag):
+                on = {"mixa": art[drawn], "terrain": art[drawn]}.get(tag, 0)
+                row = f"filter-channel: terrain filter={on} {runs[drawn]} blended=0 bare=0\n"
+                return (bakes[drawn] if count else "") + other + ("" if tag in without else row)
+            lines = self.mix(0, views="v|1|terrain|", ground=ground, log=log)[1]
+            return [next(line.split()[1] for line in lines if text in line)
+                    for text in (" ground was asked for", " mixa: ", " terrain: ")]
+        for ground in ("cached", "walked"):
+            self.assertEqual(said(ground, ground), ["ok"] * 3)
+            self.assertEqual(said(ground, ground, count=False)[0], "FAIL")
+            self.assertEqual(said(ground, "walked" if ground == "cached" else "cached"), ["FAIL"] * 3)
+        player = "filter-channel: player filter=0 runs=1 tris=5 blended=0 bare=0\n"
+        self.assertEqual(said("cached", "cached", without=("terrain",), other=player)[2], "FAIL")
+
+    def test_a_leg_without_neighbour_tables(self):
+        """Retained ground that is filtered without a neighbour table is a failure, also where no bake is counted."""
+        for log in ("tercache: bakes=7 grow=0\n", ""):
+            lines = self.mix(0, log=log)[1]
+            self.assertTrue(any("FAIL" in line and "mixa: 0 neighbour tables" in line for line in lines), lines)
+
+
+class CreateFailure(unittest.TestCase):
+    """The surface leg of check_vk_create_failure.sh on made-up ends of its run."""
+
+    def surface(self, code, log):
+        """Return the leg's verdict on a run that ended with CODE and left LOG."""
+        text = (ROOT / "tests/harness/check_vk_create_failure.sh").read_text()
+        judge = text[text.index("verdict() {"):text.index("# --- instance")]
+        leg = text[text.index("# --- surface"):text.index("# --- lost")]
+        begin, end = leg.index("op_mem_run"), leg.index("rc=$?")
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "end.log").write_text(log)
+            run = judge + leg[:begin] + f'(cp "$OUT/end.log" "$log"; exit {code})\n' + leg[end:]
+            said = subprocess.run(["bash", "-uc", run], env=dict(os.environ, OUT=d), stdout=subprocess.PIPE, text=True, check=True).stdout
+        return said.split("verdict=")[1].split(":")[0].strip()
+
+    def test_only_a_whole_run_skips(self):
+        """The leg skips for a run with a surface that came to its end, and for no other."""
+        end = "openpete-exit: reason=frame-limit code=0\n"
+        refused = ("device creation failed: The window's Vulkan surface could not be created: none\n"
+                   "SDL_Vulkan_CreateSurface failed\ncontinuing on PsyCross's GL window\n")
+        self.assertEqual(self.surface(0, end), "SKIP")
+        self.assertEqual(self.surface(0, refused + end), "PASS")
+        for code, log in ((1, "FATAL: device lost\nopenpete-exit: reason=device-lost code=1\n"), (124, ""), (137, ""), (0, ""), (1, end)):
+            self.assertEqual(self.surface(code, log), "FAIL", (code, log))
+
+
+# A stand-in for openpete under check_state_roundtrip.sh: the hash log of 300
+# frames, and of a rewind leg what REWIND makes of them.
+HASH_GAME = """#!/usr/bin/env python3
+import sys
+rows = [(n, n + 500, f"{{n:016x}}") for n in range(1, 301)]
+if "--state-stress-rewind" in sys.argv: rows = {rewind}
+with open(sys.argv[sys.argv.index("--gameplay-hash-log") + 1], "w") as out:
+    for row in [("frame", "vbl", "fnv1a64"), *rows]: print(*row, sep=",", file=out)
+"""
+REPLAYED = "rows[:200] + rows[50:]"
+# The log of a warp that kept the player's progress.
+WARP = """levelwarp: harness: warp to level 11 at frame 900
+[state] vbl=1400 frame=899 lvl=10 gs=0 demo=0 gems=5 orbs=1 talismans=0 lives=4 levelgems=7 collected=8 orbmask=9 x=1 y=2 z=3
+levelwarp: leaving level 10 for 11
+levelwarp: arrived in level 11 at vbl=2000
+[state] vbl=2001 frame=1500 lvl=11 gs=0 demo=0 gems=5 orbs=1 talismans=0 lives=4 levelgems=7 collected=8 orbmask=9 x=1 y=2 z=3
+"""
+
+
+class CutShort(unittest.TestCase):
+    """check_state_roundtrip.sh and check_levelwarp_progress.sh on a run whose output is not whole."""
+
+    def run_on(self, stub, script, *args):
+        """Run a harness with STUB as its openpete; return the exit code and the output."""
+        with tempfile.TemporaryDirectory() as d:
+            here = Path(d)
+            (here / "disc.cue").touch()
+            (here / "openpete").write_text(stub)
+            (here / "openpete").chmod(0o755)
+            env = dict(os.environ, OPENPETE_BIN=str(here / "openpete"), OPENPETE_DISC=str(here / "disc.cue"), TMPDIR=d,
+                       LEVELWARP_PROGRESS_OUT=str(here / "warp"))
+            run = subprocess.run([ROOT / "tests/harness" / script, *args], cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, check=False)
+            return run.returncode, run.stdout
+
+    def test_a_rewind_log_without_the_run(self):
+        """A hash log of one row repeated, of frames the clean run has not, or cut short is red; a rewound one is green."""
+        row = ("check_state_roundtrip.sh", "--row", "artisans-lp-waterfall.bk2")
+        for rewind, want in ((REPLAYED, 0), ("rows[:1] * 101", 1), ("[(n + 300, v, h) for n, v, h in rows] * 2", 1),
+                             (f"({REPLAYED})[:-1]", 1)):
+            with self.subTest(rewind=rewind):
+                code, said = self.run_on(HASH_GAME.format(rewind=rewind), *row)
+                self.assertEqual((code, "-> PASS" in said), (want, want == 0), said)
+
+    def test_a_rewind_log_of_a_row_without_gameplay(self):
+        """A row that replays nothing still has to log every frame."""
+        for rewind, want in (("rows", True), ("[]", False)):
+            with self.subTest(rewind=rewind):
+                said = self.run_on(HASH_GAME.format(rewind=rewind), "check_state_roundtrip.sh", "--game", "spyro-2", "--row", "s2-format-card.bk2")[1]
+                self.assertEqual("none replayed PASS" in said, want, said)
+
+    def test_a_warp_log_that_cannot_be_read(self):
+        """A last state line cut inside a field, or without one, is red."""
+        for log, want in ((WARP, 0), (WARP[:WARP.rindex("=8")], 1), (WARP.replace("gems=5 ", ""), 1)):
+            with self.subTest(log=log[-60:]):
+                code, said = self.run_on(f"#!/usr/bin/env bash\ncat <<'EOF'\n{log}\nEOF\n", "check_levelwarp_progress.sh",
+                                         "--filter=sf_orb_to_idol_springs")
+                self.assertEqual((code, "PASS (1 rows" in said), (want, want == 0), said)
 
 
 if __name__ == "__main__":
