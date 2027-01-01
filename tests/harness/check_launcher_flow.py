@@ -131,6 +131,9 @@ Cases:
   ingest-retry  A byte-altered copy of a disc passes the serial check and fails to build: nothing calls the
             original redundant, the copy is removed, and the pad adds the good disc from the empty box, which
             plays; an older failed entry does not refuse the good disc and is removed once it has built.
+  ingest-remains  A headless --ingest whose build is forced to fail, into a library folder of the disc's that was
+            there without a meta.toml: what the folder held stays, the image given from there too, and what
+            the ingest put beside it goes.
   ingest-held  An image of a game the library already holds is refused before the copy, with a
             message naming the library's entry, and the library is left as it was: by a headless
             --ingest (non-zero exit), and by a drop on the selector (the selector returns and a
@@ -3320,6 +3323,35 @@ def case_error_build(a):
     return verdict("error-build", bad, ", ".join(f"{k} {v}" for k, v in counts.items()))
 
 
+def case_ingest_remains(a):
+    """A failed build of a disc added into a folder that was there takes back what the ingest put in it, and no more."""
+    need_first_boot(a)
+    d0 = cl.case_dir(a.out, "ingest-remains")
+    given = truncated_image(d0, "s2", "spyro-2")[:-len("cue")] + "bin"
+    with open(given, "rb") as f:
+        image = f.read()
+    bad = []
+    for tag, held in (("disc", {"disc.bin": image, "other.txt": b"keep"}), ("other", {"other.txt": b"keep"})):
+        d = os.path.join(d0, tag)
+        e = os.path.join(d, "data", "openpete", "library", hashlib.sha256(image).hexdigest()[:16])
+        os.makedirs(e)
+        for name, data in held.items():
+            with open(os.path.join(e, name), "wb") as f:
+                f.write(data)
+        src = os.path.join(e, "disc.bin") if "disc.bin" in held else given
+        rc, log = headless(a, d, "ingest", ["--ingest", src, "--frame-limit", "1"], {"OPENPETE_RECOMP_BUILD_FAIL": "1"})
+        left = {}
+        for name in os.listdir(e) if os.path.isdir(e) else []:
+            if os.path.isfile(os.path.join(e, name)):
+                with open(os.path.join(e, name), "rb") as f:
+                    left[name] = f.read()
+        if rc != 3 or "held no meta.toml; completed" not in log or "build failed at the read step" not in log:
+            bad.append(f"{tag}: exit {rc}, the folder was not completed or the build did not fail")
+        if left != held:
+            bad.append(f"{tag}: the folder holds {sorted(left)}, it held {sorted(held)}")
+    return verdict("ingest-remains", bad)
+
+
 def error_anchors():
     """The (id, anchor) rows of OPENPETE_ERROR_IDS, and the anchors the troubleshooting page holds (<a id=...>)."""
     with open(os.path.join(ROOT, "core", "include", "openpete_error_ids.h")) as f:
@@ -3532,6 +3564,7 @@ CASES = {"startup": case_startup, "resolution": case_resolution, "multi-install"
          "mods-chip": case_mods_chip, "close-x": case_close_x, "unsupported-mark": case_unsupported_mark,
          "quit-page-sigterm": case_quit_page_sigterm, "error-refuse": case_error_refuse,
          "error-staged": case_error_staged, "error-build": case_error_build, "ingest-retry": case_ingest_retry,
+         "ingest-remains": case_ingest_remains,
          "error-link": case_error_link, "cursor-handoff": case_cursor_handoff}
 
 

@@ -84,13 +84,13 @@ static void book_unlock(rhi_loss_book *b) OP_RELEASE_CAP(s_book_lock) OP_NO_THRE
 }
 
 /** @brief Return whether an extension list holds a name.
- * @param avail The list.
+ * @param avail The list, or NULL when it could not be read.
  * @param n Its length.
  * @param name Extension name.
  * @return true when listed. */
 static bool listed(const VkExtensionProperties *avail, uint32_t n, const char *name)
 {
-    for (uint32_t i = 0; i < n; i++)
+    for (uint32_t i = 0; avail && i < n; i++)
         if (!strcmp(avail[i].extensionName, name)) return true;
     return false;
 }

@@ -3394,7 +3394,7 @@ if(OPENPETE_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/CMake
                                 sky-cache sky-reveal
                                 preview preview-validation preview-hold preview-stop
                                 quit-copy quit-translate quit-build quit-assets quit-mods quit-east-once
-                                quit-east-twice quit-escape quit-close quit-page-sigterm error-refuse error-staged error-build ingest-retry
+                                quit-east-twice quit-escape quit-close quit-page-sigterm error-refuse error-staged error-build ingest-retry ingest-remains
                                 error-link mods-chip close-x cursor-handoff exit-return exit-return-env exit-return-step exit-return-live-step exit-direct exit-close exit-fullscreen unsupported-mark)
             add_test(NAME launcher_flow_${_launcher_case}
                      COMMAND ${Python3_EXECUTABLE}

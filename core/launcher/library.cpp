@@ -483,15 +483,21 @@ bool identify(const char* given, const fs::path& bin) {
  * keeps whatever else it holds.
  * @param tmp The ingest directory: disc.bin, disc.cue and meta.toml.
  * @param entry The entry's directory.
+ * @param added Receives what was not there before, in the order its removal takes: the directory, or
+ *        the files of a completed one, meta.toml first, and the marker a failed build would leave.
  * @return The error, clear on success. */
-std::error_code install_entry(const fs::path& tmp, const fs::path& entry) {
+std::error_code install_entry(const fs::path& tmp, const fs::path& entry, std::vector<fs::path>& added) {
     std::error_code ec;
     if (!fs::exists(entry, ec)) {
         fs::rename(tmp, entry, ec);
+        added = {entry};
         return ec;
     }
+    if (const fs::path marker = marker_path(entry.string().c_str()); !fs::exists(marker, ec)) added = {marker};
     for (const char* name : {"disc.bin", "disc.cue", "meta.toml"}) {
-        fs::rename(tmp / op_fs_path(name), entry / op_fs_path(name), ec);
+        const fs::path file = entry / op_fs_path(name);
+        if (!fs::exists(file, ec)) added.insert(added.begin(), file);
+        fs::rename(tmp / op_fs_path(name), file, ec);
         if (ec) return ec;
     }
     OPL_INFO_F("library", "entry %s held no meta.toml; completed from this copy", entry.filename().string().c_str());
@@ -510,8 +516,10 @@ std::error_code install_entry(const fs::path& tmp, const fs::path& entry) {
  * @param tmp The ingest directory, holding disc.bin.
  * @param entry The entry's directory.
  * @param sha The copy's SHA-256 in hex.
+ * @param added Receives what this put into the library (install_entry).
  * @return true when the entry is in place. */
-bool add_entry(const char* given, const fs::path& bin, const fs::path& tmp, const fs::path& entry, const char* sha) {
+bool add_entry(const char* given, const fs::path& bin, const fs::path& tmp, const fs::path& entry, const char* sha,
+               std::vector<fs::path>& added) {
     Meta m;
     m.dir = tmp;
     m.label = label_for(sha, bin);
@@ -523,7 +531,7 @@ bool add_entry(const char* given, const fs::path& bin, const fs::path& tmp, cons
     if (!write_cue(tmp)) why = "disc.cue could not be written";
     else if (!write_meta(m)) why = "meta.toml could not be written";
     if (why.empty())
-        if (const std::error_code ec = install_entry(tmp, entry)) why = "the library install failed: " + ec.message();
+        if (const std::error_code ec = install_entry(tmp, entry, added)) why = "the library install failed: " + ec.message();
     if (why.empty()) {
         std::fprintf(stderr, "[library] added %s (%s)\n", m.label.c_str(), sha);
         return true;
@@ -565,10 +573,10 @@ bool entry_held(const char* given, const fs::path& entry, const char* sha) {
  * stops it and removes the ingest directory; no entry is installed.
  * @param given The image path from --ingest or a drop.
  * @param entry Receives the entry directory.
- * @param added Set when this ingest made the entry; false when its content was already in the library.
+ * @param added Receives what this ingest put into the library (install_entry); empty when the content was already there.
  * @return true on success; false after logging the failure. */
-bool ingest(const char* given, fs::path& entry, bool& added) {
-    added = false;
+bool ingest(const char* given, fs::path& entry, std::vector<fs::path>& added) {
+    added.clear();
     s_refusal = {};
     fs::path bin = locate_bin(op_fs_path(given));
     if (bin.empty()) {
@@ -617,8 +625,7 @@ bool ingest(const char* given, fs::path& entry, bool& added) {
         fs::remove_all(tmp, ec);
         return entry_held(given, entry, sha);
     }
-    added = add_entry(given, bin, tmp, entry, sha);
-    return added;
+    return add_entry(given, bin, tmp, entry, sha, added);
 }
 
 /** @brief Tell the player a disc image they added is redundant, once its game has built from the library's copy.
@@ -966,9 +973,9 @@ std::string marker_step(const Meta& m) {
     return step;
 }
 
-/** @brief Remove a library entry, its disc copy and its modules with it, and log the outcome.
+/** @brief Remove a library entry, its disc copy and its modules with it, or one file of it, and log the outcome.
  *
- * @param dir The entry's directory.
+ * @param dir The entry's directory, or the file.
  * @param why The reason, for the log. */
 void remove_entry(const fs::path& dir, const char* why) {
     std::error_code ec;
@@ -998,24 +1005,25 @@ void remove_failed_of(const std::string& game, const fs::path& keep) {
  * the player's original called redundant. A disc this ingest added that did
  * not build is removed: the copy can only fail again, the player still holds
  * the image they just gave (nothing has called it redundant), and the empty
- * box takes another disc by click, key, pad or drop. An entry that was already
+ * box takes another disc by click, key, pad or drop. What a completed
+ * directory held before stays, the image given from there too. An entry that was already
  * in the library stays, marked: it may be the only copy left, and its box
  * retries it. A build stopped by a quit writes no marker and is left for the
  * next launch.
  * @param m The entry.
- * @param added true when this ingest made the entry.
+ * @param added What this ingest put into the library (install_entry), empty for an entry that was there.
  * @param rc prepare_entry's status.
  * @return true when the game can start. */
-bool conclude_ingest(const Meta& m, bool added, int rc) {
+bool conclude_ingest(const Meta& m, const std::vector<fs::path>& added, int rc) {
     if (rc == 0) {
         remove_failed_of(m.game, m.dir);
-        if (added) note_original_redundant(m);
+        if (!added.empty()) note_original_redundant(m);
         return true;
     }
     if (launcher_quit_taken()) return false;
     const std::string step = marker_step(m);
-    if (added) remove_entry(m.dir, "the disc added to the library did not build");
-    panel_entry_failed(m, !added, step);
+    for (const fs::path& p : added) remove_entry(p, "the disc added to the library did not build");
+    panel_entry_failed(m, added.empty(), step);
     return false;
 }
 
@@ -1032,7 +1040,7 @@ void panel_refusal() {
 void ingest_drop(const char* path) {
     fs::path entry;
     Meta m;
-    bool added = false;
+    std::vector<fs::path> added;
     if (!ingest(path, entry, added) || !read_meta(entry, m)) {
         if (launcher_quit_taken()) return;
         OPL_ERROR_F("library", "the dropped image %s could not be added to the library", path);
@@ -1149,7 +1157,7 @@ int pick_pass(openpete_options_t* opts, bool screens, bool& direct, Meta& chosen
 int resolve_ingest(openpete_options_t* opts, bool screens, char* module_path_out, size_t module_path_cap) {
     fs::path entry;
     Meta m;
-    bool added = false;
+    std::vector<fs::path> added;
     if (!ingest(opts->ingest_path, entry, added) || !read_meta(entry, m)) {
         if (launcher_quit_taken()) return LAUNCHER_LIB_QUIT;
         if (!screens) return s_refusal.before_copy ? LAUNCHER_LIB_REFUSED : LAUNCHER_LIB_FAILED;
@@ -1274,7 +1282,7 @@ int library_resolve(openpete_options_t* opts, char* module_path_out, size_t modu
     if (opts->ingest_path) {
         fs::path entry;
         Meta m;
-        bool added = false;
+        std::vector<fs::path> added;
         if (!ingest(opts->ingest_path, entry, added) || !read_meta(entry, m))
             return launcher_quit_taken() ? LAUNCHER_LIB_QUIT
                  : s_refusal.before_copy ? LAUNCHER_LIB_REFUSED : LAUNCHER_LIB_FAILED;

@@ -252,6 +252,14 @@ static void timers_off(void) { setenv("OPENPETE_BUGREPORT_GPU", "0", 1); rhi_dev
 static void all_off(void) { setenv("OPENPETE_GPU_MARKS", "0", 1); at_poll(); }
 static void on_cpu(void) { rhi_device *d = up(ALL | FK_OFFER_CPU); fprintf(stderr, "enabled=%u\n", fakevk_enabled()); frame(d); }
 static void refused(void) { rhi_device *d = up(ALL | FK_OFFER_REFUSE); fprintf(stderr, "enabled=%u\n", fakevk_enabled()); frame(d); fakevk_lose(); frame(d); }
+/* The list could not be read for want of memory: its length is known and nothing else. */
+static void no_list(void)
+{
+    up(ALL);
+    rhi_loss l;
+    const char *out[2];
+    fprintf(stderr, "of a missing list: %u\n", rhi_loss_exts(&l, (VkPhysicalDevice)(uintptr_t)1, NULL, 5, "1", out));
+}
 static void asked_for(void) { up(ALL); fprintf(stderr, "enabled=%u\n", fakevk_enabled()); }
 
 /* The report never holds the run's end. */
@@ -355,6 +363,7 @@ static const struct { const char *name; void (*run)(void); int reports; const ch
     { "on_cpu", on_cpu, 0, { "enabled=0", "buffer_marker=declined" }, { 0 } },
     { "refused", refused, 1, { "trying without the loss-report extensions", "enabled=0", "fault records: extension off" }, { 0 } },
     { "asked_for", asked_for, 0, { "enabled=7", "buffer_marker=enabled device_fault=enabled ranges=on\n" }, { 0 } },
+    { "no_list", no_list, 0, { "of a missing list: 0" }, { 0 } },
     { "never_answers", never_answers, 1, { "did not answer in 2000 ms", "stuck=1 waited_ms=2000", "destroyed=0", "completed 3" }, { "driver's fault" } },
     { "shot_stuck", shot_stuck, 1, { "queued=0", "did not answer in 2000 ms", "stuck=1 ready=-1" }, { 0 } },
     { "shot_answered", shot_answered, 1, { "queued=0", "stuck=0 ready=0" }, { 0 } },

@@ -1006,6 +1006,7 @@ struct rhi_device {
     rhi_texture          *set0_tex;      /* the image at set 0 in this frame, or NULL */
     int                   set0_depth;    /* its depth is bound, not its colour */
     uint64_t              set0_numbers;  /* the filter whose numbers stand beside it */
+    bool                  set0_missing;  /* it has no set: no pipeline that takes one draws (draw_ready) */
     uint32_t              bind_calls;    /* pipelines bound this frame */
     bool                  cur_depth_rev; /* its depth class's convention (rhi_bound_depth_reversed) */
 
@@ -5941,6 +5942,7 @@ static void frame_open(rhi_device *dev)
     dev->vsets[2][dev->frame].used = 0;
     dev->cur_layout = VK_NULL_HANDLE; /* a layout bound last frame may be retired */
     dev->set0_tex = NULL;
+    dev->set0_missing = false;
     dev->frame_active = true;
     dev->draw_calls = 0;
     dev->bind_calls = 0;
@@ -7658,7 +7660,7 @@ static VkDescriptorSet image_set(rhi_device *dev, rhi_texture *tex, int depth)
 {
     if (tex->set0[depth]) return tex->set0[depth];
     if (!desc_alloc(dev, dev->image_set_layout, &tex->set0[depth], &tex->set0_pool[depth])) {
-        RHI_LOG("image set allocation failed; the bind is dropped\n");
+        RHI_LOG("image set allocation failed; what draws with the image is left out\n");
         return VK_NULL_HANDLE;
     }
     color_set_write(dev, tex->set0[depth], depth ? tex->rt_depth_sample_view : tex->view, depth ? dev->vram_sampler : tex->sampler);
@@ -7702,6 +7704,7 @@ void rhi_filter_numbers(rhi_device *dev, rhi_filter_numbers_fn of)
 
 /** @brief Bind an image's colour or depth at a set of the bound pipeline; at set 0 of any but a postfx pipeline with the filter's numbers beside it.
  *
+ * Where that set cannot be made, nothing is drawn with set 0 until a later bind has one.
  * @param dev Device whose current frame records the bind.
  * @param tex The image.
  * @param depth 1 for its depth, 0 for its colour.
@@ -7717,6 +7720,7 @@ static void bind_image(rhi_device *dev, rhi_texture *tex, int depth, uint32_t se
         dev->set0_tex = tex;
         dev->set0_depth = depth;
         dev->set0_numbers = dev->cur_numbers;
+        dev->set0_missing = !s;
     }
     if (s) vkCmdBindDescriptorSets(dev->cmd[dev->frame], VK_PIPELINE_BIND_POINT_GRAPHICS, dev->cur_layout, set, 1, &s, offsets, &offset);
 }
@@ -16272,9 +16276,18 @@ void rhi_push_constants(rhi_device *dev, const void *data, uint32_t size)
                        0, size, data);
 }
 
+/** @brief Return whether a draw can be recorded: inside a frame, and not with a set 0 that could not be made.
+ *
+ * The set bound before it may be another image's. A postfx pipeline's set 0 is of another layout.
+ * @param dev Device. */
+static bool draw_ready(const rhi_device *dev)
+{
+    return dev->frame_active && (!dev->set0_missing || dev->cur_postfx);
+}
+
 void rhi_draw(rhi_device *dev, uint32_t vertex_count, uint32_t first_vertex)
 {
-    if (!dev->frame_active) return;
+    if (!draw_ready(dev)) return;
     dev->draw_calls++;
     vkCmdDraw(dev->cmd[dev->frame], vertex_count, 1, first_vertex, 0);
 }
@@ -16282,7 +16295,7 @@ void rhi_draw(rhi_device *dev, uint32_t vertex_count, uint32_t first_vertex)
 void rhi_draw_instanced(rhi_device *dev, uint32_t vertex_count, uint32_t instance_count,
                         uint32_t first_vertex, uint32_t first_instance)
 {
-    if (!dev->frame_active) return;
+    if (!draw_ready(dev)) return;
     dev->draw_calls++;
     vkCmdDraw(dev->cmd[dev->frame], vertex_count, instance_count, first_vertex,
               first_instance);

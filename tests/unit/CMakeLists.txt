@@ -2084,6 +2084,24 @@ if(OPENPETE_BUILD_GLSLANG AND TARGET openpete-spyro1)
         add_test(NAME mod_form_test
                  COMMAND mod_form_test ${_shader_dir}/sdk ${CMAKE_CURRENT_SOURCE_DIR}/data/mod-filter)
         set_tests_properties(mod_form_test PROPERTIES LABELS "mods" TIMEOUT 600)
+        # mod_form_tsan - a combined module's compile on the pool beside a
+        # sync that makes the next one, under ThreadSanitizer.
+        add_executable(mod_form_test_tsan ${_form_srcs})
+        foreach(_p INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS SYSTEM_INCLUDE_DIRECTORIES)
+            get_target_property(_v mod_form_test ${_p})
+            if(_v)
+                set_target_properties(mod_form_test_tsan PROPERTIES ${_p} "${_v}")
+            endif()
+        endforeach()
+        target_compile_options(mod_form_test_tsan PRIVATE -fsanitize=thread -g -O1)
+        target_link_options(mod_form_test_tsan PRIVATE -fsanitize=thread)
+        set_target_properties(mod_form_test_tsan PROPERTIES
+            C_STANDARD 11 INTERPROCEDURAL_OPTIMIZATION OFF)
+        add_dependencies(mod_form_test_tsan spyro1_sdk_stage)
+        add_test(NAME mod_form_tsan
+                 COMMAND setarch ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:mod_form_test_tsan> -race ${_shader_dir}/sdk)
+        set_tests_properties(mod_form_tsan PROPERTIES LABELS "mods;tsan" TIMEOUT 600
+            ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1 exitcode=66")
     endif()
 
     # mod_filter_state_test - what each channel is drawn with as mods are

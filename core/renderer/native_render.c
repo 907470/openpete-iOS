@@ -21010,7 +21010,8 @@ static int nr_chain_compiled(int m, int now) {
  * the compile pool in the live present (nr_chain_compiled). Until
  * then the previously installed set, or none, stays: the walks treat the
  * new members as absent. A set with a failed compile or pipeline never
- * installs. Under a texture filter that covers model faces a set that replaces
+ * installs, but for the actor profile's of a blended class, which the draws
+ * do without (nr_material_snaps). Under a texture filter that covers model faces a set that replaces
  * another waits for its filtered twins too, so that no face loses the filter
  * for a while; the first one draws plain until they come. */
 static void nr_chain_install(void) {
@@ -21035,6 +21036,8 @@ static void nr_chain_install(void) {
         /* A pending slot is waited on, not asked: asking counts a stock draw. */
         if (*nr_material_slot(d, r) == OPENPETE_POSTFX_PIPE_PENDING) { ready = 0; continue; }
         void* v = nr_material_pipe(d, r);
+        /* Blended mobys do without the actor profile (nr_material_snaps). */
+        if (v == PFX_PIPE_FAILED && r->kind == NR_MAT_ACTOR && r->blend_class) continue;
         ready &= nr_pipe_of(v) != NULL;
         failed |= v == PFX_PIPE_FAILED;
     }

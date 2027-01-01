@@ -2420,12 +2420,12 @@ typedef struct {
 enum { CHAIN_TEXT = 0, CHAIN_CLAIMED, CHAIN_READY, CHAIN_FAILED };
 
 static chain_module_t* s_chain_mods[CHAIN_MODULES];
-static int      s_chain_mod_n;
+static atomic_int s_chain_mod_n;         /* written by a sync alone; read by a compile without the registry lock */
 static int      s_chain_installed = -1;   /* published module, or -1 */
 static unsigned s_chain_seen_gen;         /* material table generation last synced */
 static int      s_chain_seen;
 static unsigned s_chain_set_gen;
-static SDL_ThreadID s_chain_sync_tid;     /* the thread of the last sync, for the compile's log line */
+static _Atomic(SDL_ThreadID) s_chain_sync_tid;  /* the thread of the last sync, for the compile's log line */
 static int      s_chain_want = -1;        /* the module the newest sync asked for, or -1 */
 static unsigned s_chain_reused;           /* syncs served by a module already built */
 static atomic_uint s_chain_glslang;       /* combined-module glslang compiles */
@@ -3495,7 +3495,8 @@ static void chain_sync_locked(void) {
     cm->vvar_shader[0] = -1;
     cm->vvar_n = 1;
     cm->generation = slot_generation_next();
-    s_chain_mods[s_chain_mod_n++] = cm;
+    s_chain_mods[cm->set.module] = cm;
+    s_chain_mod_n++;
     s_chain_want = cm->set.module;
     mod_mat_chain_pending_set(1);
     OPL_INFO_F("mods", "material composition: combined module %d built: %d scene member shader(s), %d case(s), "

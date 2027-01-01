@@ -249,8 +249,10 @@ class Filters(unittest.TestCase):
         said = subprocess.run(["bash", "-c", text], cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True, check=True).stdout
         self.assertIn("FAIL the legs of a first enable did not run", said)
 
-    def mix(self, change, views="v|1|full|", legs=("terrain", "mixa")):
-        """Judge a view of white pictures in which 30 pixels of some legs have another colour; return the lines."""
+    def mix(self, change, views="v|1|full|", legs=("terrain", "mixa"), ground="cached", log=""):
+        """Judge a view of white pictures in which 30 pixels of some legs have another colour; return the lines.
+
+        LOG is every leg's log, or a function that gives a leg's."""
         import numpy as np
         from PIL import Image
         channels = "terrain moby player flame particle shadow tracer".split()
@@ -259,8 +261,8 @@ class Filters(unittest.TestCase):
                 pixels = np.full((8, 8, 3), 255, np.uint8)
                 if tag in legs: pixels.reshape(-1, 3)[:30] = change
                 Image.fromarray(pixels).save(f"{d}/v.{tag}.1-vk.png")
-                Path(d, f"v.{tag}.log").touch()
-            run = subprocess.run([sys.executable, "tests/harness/filter_mix.py", d, "terrain:bilinear", "moby:bilinear", "moby:3sf", "moby:bilinear"],
+                Path(d, f"v.{tag}.log").write_text(log(tag) if callable(log) else log)
+            run = subprocess.run([sys.executable, "tests/harness/filter_mix.py", d, "terrain:bilinear", "moby:bilinear", "moby:3sf", "moby:bilinear", ground],
                                  cwd=ROOT, input=views, stdout=subprocess.PIPE, text=True, check=False)
         return run.returncode, run.stdout.splitlines()
 
@@ -271,6 +273,60 @@ class Filters(unittest.TestCase):
         self.assertEqual(verdict(self.mix((200, 200, 200), legs=("mixa",))[1]), "FAIL")
         code, lines = self.mix(0, views="\n")
         self.assertEqual((code, len(lines)), (1, 1), lines)
+
+    def test_ground_that_was_not_drawn(self):
+        """A log without the count of bakes, without a leg's runs of retained ground or of the other ground is a failure."""
+        bakes = {"cached": "tercache: bakes=7 grow=0\n", "walked": "tercache: bakes=0 grow=0\n"}
+        runs = {"cached": "runs=12 tris=0", "walked": "runs=12 tris=90"}
+        art = {"cached": 2, "walked": 7}      # how each ground names the bilinear filter
+
+        def said(ground, drawn, count=True, without=(), other=""):
+            """Return the verdicts on the ground, on mixa's counts and on terrain's; WITHOUT has no runs of the ground."""
+            def log(tag):
+                on = {"mixa": art[drawn], "terrain": art[drawn]}.get(tag, 0)
+                row = f"filter-channel: terrain filter={on} {runs[drawn]} blended=0 bare=0\n"
+                return (bakes[drawn] if count else "") + other + ("" if tag in without else row)
+            lines = self.mix(0, views="v|1|terrain|", ground=ground, log=log)[1]
+            return [next(line.split()[1] for line in lines if text in line)
+                    for text in (" ground was asked for", " mixa: ", " terrain: ")]
+        for ground in ("cached", "walked"):
+            self.assertEqual(said(ground, ground), ["ok"] * 3)
+            self.assertEqual(said(ground, ground, count=False)[0], "FAIL")
+            self.assertEqual(said(ground, "walked" if ground == "cached" else "cached"), ["FAIL"] * 3)
+        player = "filter-channel: player filter=0 runs=1 tris=5 blended=0 bare=0\n"
+        self.assertEqual(said("cached", "cached", without=("terrain",), other=player)[2], "FAIL")
+
+    def test_a_leg_without_neighbour_tables(self):
+        """Retained ground that is filtered without a neighbour table is a failure, also where no bake is counted."""
+        for log in ("tercache: bakes=7 grow=0\n", ""):
+            lines = self.mix(0, log=log)[1]
+            self.assertTrue(any("FAIL" in line and "mixa: 0 neighbour tables" in line for line in lines), lines)
+
+
+class CreateFailure(unittest.TestCase):
+    """The surface leg of check_vk_create_failure.sh on made-up ends of its run."""
+
+    def surface(self, code, log):
+        """Return the leg's verdict on a run that ended with CODE and left LOG."""
+        text = (ROOT / "tests/harness/check_vk_create_failure.sh").read_text()
+        judge = text[text.index("verdict() {"):text.index("# --- instance")]
+        leg = text[text.index("# --- surface"):text.index("# --- lost")]
+        begin, end = leg.index("op_mem_run"), leg.index("rc=$?")
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "end.log").write_text(log)
+            run = judge + leg[:begin] + f'(cp "$OUT/end.log" "$log"; exit {code})\n' + leg[end:]
+            said = subprocess.run(["bash", "-uc", run], env=dict(os.environ, OUT=d), stdout=subprocess.PIPE, text=True, check=True).stdout
+        return said.split("verdict=")[1].split(":")[0].strip()
+
+    def test_only_a_whole_run_skips(self):
+        """The leg skips for a run with a surface that came to its end, and for no other."""
+        end = "openpete-exit: reason=frame-limit code=0\n"
+        refused = ("device creation failed: The window's Vulkan surface could not be created: none\n"
+                   "SDL_Vulkan_CreateSurface failed\ncontinuing on PsyCross's GL window\n")
+        self.assertEqual(self.surface(0, end), "SKIP")
+        self.assertEqual(self.surface(0, refused + end), "PASS")
+        for code, log in ((1, "FATAL: device lost\nopenpete-exit: reason=device-lost code=1\n"), (124, ""), (137, ""), (0, ""), (1, end)):
+            self.assertEqual(self.surface(code, log), "FAIL", (code, log))
 
 
 if __name__ == "__main__":
