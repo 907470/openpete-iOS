@@ -117,9 +117,11 @@ OP_TYPES = {
     "CYCLE_DOWN": {"int", "enum"},
 }
 # Settings-menu rows that name no knob: the overlay entry is navigation, the
-# exit row returns to the launcher, and the mod rows act on the mod set.
+# exit row returns to the launcher, the mod rows act on the mod set, and the
+# row of a prepare run shows its progress.
 MENU_EXEMPT = {
     "menu.advanced": "UI_NAV",
+    "menu.modfiles": "the progress of a prepare run",
     "menu.quit": "the launcher return",
     "menu.modsel": "mod set",
     "menu.moden": "mod set",
