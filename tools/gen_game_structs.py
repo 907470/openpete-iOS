@@ -447,7 +447,15 @@ def main():
         blocks.append(scalar_typedef(args.include, globs, name) + "\n")
     for _, text in P.psyq_types(stubs):
         blocks.append(transform_body(P.psx_prefixed(text, psyq_names)) + "\n")
+    unpublished = cfg.get("unpublished", {})
+    for name in unpublished:
+        users = [t for t in order if t != name and re.search(rf"\b{name}\b", bodies[t])]
+        if name not in order or users:
+            raise SystemExit(f"[game-structs] ERROR: {name} is unpublished and "
+                             + (f"a member of {users}" if users else "in no header"))
     for name in order:
+        if name in unpublished:
+            continue
         body = transform_body(P.psx_prefixed(bodies[name], psyq_names))
         # Named tag matching the typedef: COMPLETES the opaque forward
         # declarations the natural-signature wrappers emit (their
@@ -470,6 +478,8 @@ def main():
         if paths != [f for f, _ in fields]:
             raise SystemExit(f"[game-structs] ERROR: {name} member paths differ "
                              f"from the toml; regenerate struct_layout.toml")
+        if name in unpublished:
+            continue
         asserts.append(f'_Static_assert(sizeof({emit_name}) == {size:#x}, '
                        f'"{emit_name} size drifted");')
         for f, off in fields:
@@ -523,7 +533,7 @@ def main():
         "#endif /* OPENPETE_GAME_STRUCTS_H */\n",
         encoding="utf-8")
     print(f"[game-structs] wrote {args.out} "
-          f"({len(order)} structs + {len(psyq_names)} PSYQ types, "
+          f"({len(order) - len(unpublished)} structs + {len(psyq_names)} PSYQ types, "
           f"{len(asserts)} pins)")
     return 0
 

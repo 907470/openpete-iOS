@@ -65,6 +65,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 sys.path.insert(0, str(REPO / "tools"))
 import psyq_types as P  # noqa: E402
+import game_struct_config as GS  # noqa: E402
 import gen_mod_sdk as SDK  # noqa: E402  overlay naming and alias rules
 
 # The games with reference pages. A game has a mod SDK when the build
@@ -1228,7 +1229,10 @@ def gen_structs(structs_header: Path, linker: SourceLinker,
             emit(name, body)
 
     if layout_toml and layout_toml.exists():
-        t = layout_toml.read_text(encoding="utf-8")
+        # A type the SDK leaves to mods is probed but stands on no page.
+        unpublished = GS.config(layout_toml.parent.parent.name).get("unpublished", {})
+        t = "".join(b for b in re.split(r"(?m)^(?=\[\[)", layout_toml.read_text(encoding="utf-8"))
+                    if not re.search(rf'^name = "(?:{"|".join(unpublished) or "(?!)"})"$', b, re.M))
         n_toml = (len(re.findall(r"^size = ", t, re.M))
                   + len(re.findall(r", offset = ", t)))   # bit rows carry no pin
         if n_toml != n_pins:

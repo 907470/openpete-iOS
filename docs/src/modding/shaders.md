@@ -473,8 +473,8 @@ nothing. A material that returns an alpha of its own there is as solid as
 with the filter off. Do not scale a colour by coverage yourself.
 
 A face that shows an image of an HD texture pack runs the material once.
-Each channel can have a filter of its own; in this release every channel has
-the player's setting, `--texture-filter`. A material shipped as a prebuilt
+The player picks the filter, `--texture-filter`; one from a mod can differ from
+channel to channel ([Which surfaces](texture-filters.md#which-surfaces)). A material shipped as a prebuilt
 `.spv` alone is not filtered; the log names it.
 
 The filtered form of your shader is compiled when it is first needed. A
