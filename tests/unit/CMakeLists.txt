@@ -2373,13 +2373,15 @@ add_test(NAME mod_object_test COMMAND mod_object_test $<TARGET_FILE:mod_object_p
 set_tests_properties(mod_object_test PROPERTIES LABELS "mods")
 
 # mod_unpack_test - a zip mod's unpacked tree against its zip
-# (core/mods/mod_unpack.c): a whole tree is kept, one with an empty, cut or
-# missing file is unpacked again, the bytes are checked once against the zip's
-# CRC-32, and the player's files stay.
+# (core/mods/mod_unpack.c): a whole tree is kept, a file a loss of power left
+# is written again alone, edits stay, and the player's files outlive a stop at
+# each file call of an update, calls that fail and two starts at once (POSIX:
+# wrapped calls).
 add_executable(mod_unpack_test
     mod_unpack_test.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_unpack.c
     ${CMAKE_SOURCE_DIR}/core/mods/mod_object.c
+    ${CMAKE_SOURCE_DIR}/core/config/paths.c
     ${CMAKE_SOURCE_DIR}/core/host/remove_tree.c
     ${CMAKE_SOURCE_DIR}/core/host/atomic_file.c
     ${CMAKE_SOURCE_DIR}/core/host/env_rows.c
@@ -2391,9 +2393,13 @@ target_include_directories(mod_unpack_test PRIVATE
     ${CMAKE_SOURCE_DIR}/core/mods
     ${CMAKE_SOURCE_DIR}/third_party/miniz)
 set_target_properties(mod_unpack_test PROPERTIES C_STANDARD 11)
+if(NOT WIN32)
+    target_link_options(mod_unpack_test PRIVATE
+        -Wl,--wrap=fopen,--wrap=rename,--wrap=mkdir,--wrap=remove,--wrap=rmdir,--wrap=stat,--wrap=fsync)
+endif()
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod_unpack_scratch)
 add_test(NAME mod_unpack_test COMMAND mod_unpack_test ${CMAKE_CURRENT_BINARY_DIR}/mod_unpack_scratch)
-set_tests_properties(mod_unpack_test PROPERTIES LABELS "mods")
+set_tests_properties(mod_unpack_test PROPERTIES LABELS "mods" TIMEOUT 600)
 
 # mod_deps_test - the files a mod's sources include (core/mods/mod_deps.c):
 # the make rules GCC and clang print, Windows paths included, become the list

@@ -50,17 +50,19 @@ it. The [Examples](reference/examples.md) page lists them first.
 An `<id>.zip` with `mod.toml` at the archive root, or inside a single
 top-level directory that wraps every entry (the layout "zip the folder"
 produces), loads the same way: the engine unpacks it under `mods/.unpacked/<id>/` and skips the unpack while
-the zip's hash is unchanged and every file is still there in full. A file
-that is missing, or shorter than in the zip, brings a fresh unpack at the next
-start and one line in the log, and so does one whose content is not the zip's
-at the one start that reads them all. Edits to unpacked files are lost that
-way: to change a mod, unzip it into `mods/<id>/` and edit that copy. When a
-folder and a zip have the same ID, the folder loads and the zip is ignored.
+the zip's hash is unchanged and the unpacked `mod.toml` is there. A file that a
+loss of power left empty, cut short or zero in part is written again from the
+zip, with one line in the log; no other file is touched. An edit of an unpacked
+file lasts until the zip changes, when the whole folder is replaced: to change
+a mod, unzip it into `mods/<id>/` and edit that copy. When a folder and a zip
+have the same ID, the folder loads and the zip is ignored.
 
 A zip mod's directory is `mods/.unpacked/<id>/`, so its `data/`
 (`api->data_dir()`) and the `config.toml` the Mods tab writes live there. Both
-outlast a fresh unpack and a new version of the zip: `data/` moves into the new
-tree, and so does a `config.toml` the player changed.
+outlast a new version of the zip: `data/` moves into the new tree, and a
+`config.toml` the player changed is copied there. Any other file the mod or the
+player wrote in the folder goes with the old version, so a mod writes its files
+to `data/`.
 
 Files that a mod makes from the player's disc stand in no mod folder: the
 [prepare step](prepare.md) writes them, and openpete keeps them in `cache/prepared/`.

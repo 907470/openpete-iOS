@@ -169,8 +169,9 @@ object a mod without `src/` ships) and `data/` (per-player state).
 The engine runs a zip mod from `mods/.unpacked/<id>/` and replaces that
 tree when the zip changes. The mod's `data/` directory and a
 `config.toml` the player edited in the Mods tab
-([Getting started](getting-started.md#directory-layout)) move into the new
-tree, so `data_dir` returns the same path with the same files. Files the
+([Getting started](getting-started.md#directory-layout)) are carried into the
+new tree, so `data_dir` returns the same path with the same files. Any other
+file the mod wrote in its folder is gone after that. Files the
 new zip ships under `data/` are added where the player's `data/` has no
 entry of that name. A `config.toml` the player left as shipped is
 replaced by the new zip's.
