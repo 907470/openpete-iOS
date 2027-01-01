@@ -66,7 +66,8 @@ void openpete_card_backup_save_end(openpete_card_save_t* save);
  * backups and the first of each of the 14 latest days that have one, the
  * shared folder its newest 8; the rest is deleted after a store. An
  * operation stores at most two images, so none it stored or found is
- * deleted by it. Save records that cannot be read or written are logged and
+ * deleted by it. Only files of the names a store writes are deleted, and none
+ * in a folder without a card that holds another file. Save records that cannot be read or written are logged and
  * left out. A failure is logged once until a store succeeds.
  * @param save The slot's save.
  * @param slot Card slot, 0 or 1, for the log.

@@ -195,21 +195,58 @@ static int cb_open(cb_folder_t* d, const char* card_path, int shared)
     return cb_scan(d);
 }
 
-/** @brief Delete a backup: the files in its folder whose names begin with the card's or its save records', which includes what a killed write left, then the folder when nothing else is in it. */
-static void cb_delete(const cb_folder_t* d, const cb_entry_t* e)
+/** @brief Report whether a name is a file's own or that of a temporary a killed write of it left (openpete_atomic_file.h). */
+static int cb_is_file(const char* name, const char* file)
 {
-    char dir[CB_PATH_MAX], p[CB_PATH_MAX + 300], rec[CB_PATH_MAX + 16];
-    cb_entry_path(d, e, 0, dir);
+    static const char tmp[] = ".tmp-", digits[] = "0123456789";
+    const size_t n = strlen(file);
+    if (strncmp(name, file, n) != 0) return 0;
+    name += n;
+    if (*name == '\0') return 1;
+    if (strncmp(name, tmp, sizeof tmp - 1) != 0) return 0;
+    name += sizeof tmp - 1;
+    const size_t pid = strspn(name, digits);
+    if (!pid || name[pid] != '-') return 0;
+    name += pid + 1;
+    const size_t serial = strspn(name, digits);
+    return serial && name[serial] == '\0';
+}
+
+/** @brief Go through a backup's folder for the files a store writes: the card, its save records and their temporaries.
+ * @param d The folder of backups.
+ * @param dir The backup's folder.
+ * @param del Nonzero to delete those files.
+ * @return The number of other files in it, or -1 when it cannot be read. */
+static int cb_sweep(const cb_folder_t* d, const char* dir, int del)
+{
+    char p[CB_PATH_MAX + 300], rec[CB_PATH_MAX + 16];
+    int others = 0;
     openpete_modsave_path(rec, sizeof rec, d->leaf);
     DIR* in = opendir(dir);
-    if (!in) return;
+    if (!in) return -1;
     const struct dirent* f;
     while ((f = readdir(in)) != NULL) {
-        if (strncmp(f->d_name, d->leaf, strlen(d->leaf)) != 0 && strncmp(f->d_name, rec, strlen(rec)) != 0) continue;
+        if (strcmp(f->d_name, ".") == 0 || strcmp(f->d_name, "..") == 0) continue;
+        if (!cb_is_file(f->d_name, d->leaf) && !cb_is_file(f->d_name, rec)) { others++; continue; }
+        if (!del) continue;
         snprintf(p, sizeof p, "%s/%s", dir, f->d_name);
         remove(p);
     }
     closedir(in);
+    return others;
+}
+
+/** @brief Delete a backup's files, then its folder when nothing else is in it.
+ *
+ * A folder without the card that holds a file no store writes is left as it
+ * is: the player renamed the card there, and the save records beside it
+ * belong to it. */
+static void cb_delete(const cb_folder_t* d, const cb_entry_t* e)
+{
+    char dir[CB_PATH_MAX];
+    cb_entry_path(d, e, 0, dir);
+    if (!e->whole && cb_sweep(d, dir, 0) != 0) return;
+    (void)cb_sweep(d, dir, 1);
     (void)CB_RMDIR(dir);
 }
 

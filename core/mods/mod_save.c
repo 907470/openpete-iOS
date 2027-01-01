@@ -400,16 +400,18 @@ static int put_has(const ms_table_t* t, int i, const ms_snap_t* s) {
     return 0;
 }
 
-/** @brief Note that this process put snapshot @p s at index @p i; past MS_CAP keys the oldest is forgotten, as the list evicts it. */
+/** @brief Note that this process put snapshot @p s at index @p i, as its newest; past MS_CAP keys the oldest is forgotten, as the list evicts it. */
 static void mark_put(ms_table_t* t, int i, const ms_snap_t* s) {
-    if (put_has(t, i, s)) return;
-    if (t->n_put[i] == MS_CAP) {
-        memmove(&t->put[i][0], &t->put[i][1], (MS_CAP - 1) * sizeof t->put[i][0]);
+    uint32_t k = 0;
+    while (k < t->n_put[i] && !snap_is(s, &t->put[i][k])) k++;
+    if (k == MS_CAP) k = 0;
+    if (k < t->n_put[i]) {
         t->n_put[i]--;
+        memmove(&t->put[i][k], &t->put[i][k + 1], (t->n_put[i] - k) * sizeof t->put[i][0]);
     }
-    ms_key_t* k = &t->put[i][t->n_put[i]++];
-    memcpy(k->hash, s->hash, 32);
-    memcpy(k->lineage, s->lineage, 16);
+    ms_key_t* key = &t->put[i][t->n_put[i]++];
+    memcpy(key->hash, s->hash, 32);
+    memcpy(key->lineage, s->lineage, 16);
 }
 
 /** @brief Note that this process cleared index @p i: the file's snapshots there are dropped at the next write. */
